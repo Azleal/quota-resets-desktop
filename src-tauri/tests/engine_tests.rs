@@ -458,7 +458,7 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         decide_probe_step(
             &buf_after_trust,
             ProbeStepState {
-                elapsed: std::time::Duration::from_millis(750),
+                elapsed: std::time::Duration::from_millis(2600),
                 sent_trust: true,
                 need_pre_cmd: true,
                 ..Default::default()
@@ -499,7 +499,7 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         decide_probe_step(
             &buf_after_clear,
             ProbeStepState {
-                elapsed: std::time::Duration::from_millis(1300),
+                elapsed: std::time::Duration::from_millis(3300),
                 sent_trust: true,
                 need_pre_cmd: true,
                 sent_pre_cmd: true,
@@ -521,18 +521,18 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         ),
         ProbeStepAction::SendSlash
     );
-    // When initial /usage occurred before slash commands finished reloading, retry once at >=3.5s
+    // When initial /usage occurred before slash commands finished reloading, retry once at >=4.2s
     assert_eq!(
         decide_probe_step(
             &buf_after_clear,
             ProbeStepState {
-                elapsed: std::time::Duration::from_secs(6),
+                elapsed: std::time::Duration::from_secs(7),
                 sent_trust: true,
                 need_pre_cmd: true,
                 sent_pre_cmd: true,
                 pre_cmd_elapsed: Some(std::time::Duration::from_secs(5)),
                 sent_slash: true,
-                slash_elapsed: Some(std::time::Duration::from_secs(4)),
+                slash_elapsed: Some(std::time::Duration::from_millis(4500)),
                 ..Default::default()
             }
         ),

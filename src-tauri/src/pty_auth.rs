@@ -384,7 +384,7 @@ pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepActi
         || (!lower.contains("files in this folder") && !lower.contains("contents of this project"));
     let prompt_ready = trust_resolved
         && (state.elapsed >= Duration::from_millis(5500)
-            || (state.elapsed >= Duration::from_millis(700)
+            || (state.elapsed >= Duration::from_millis(if state.need_pre_cmd { 2500 } else { 700 })
                 && (lower.contains("? for shortcuts") || lower.contains("claude"))));
 
     if state.need_pre_cmd && !state.sent_pre_cmd && prompt_ready {
@@ -446,7 +446,7 @@ pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepActi
             && !lower.contains("% remaining")
             && state
                 .slash_elapsed
-                .map(|d| d >= Duration::from_millis(3500))
+                .map(|d| d >= Duration::from_millis(4200))
                 .unwrap_or(false)
         {
             return ProbeStepAction::RetrySlash;
