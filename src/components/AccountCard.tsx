@@ -1,7 +1,13 @@
 import { MESSAGES, formatCountdown, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
-import type { AccountView, WindowStatus } from "../types";
-import { ProviderIcon } from "./ProviderIcon";
+import type { AccountView, QuotaBucketInfo, WindowStatus } from "../types";
+import { IconBolt, IconKey, IconRefresh, IconSliders } from "./CardActionIcons";
+import {
+  QuotaBucketMeter,
+  QuotaGroupRow,
+  formatFullTime,
+  formatShortTime,
+} from "./QuotaGroupRow";
 
 export interface AccountCardProps {
   account: AccountView;
@@ -23,22 +29,9 @@ const STATUS_MSG_KEY: Record<WindowStatus, keyof (typeof MESSAGES)["zh"]> = {
   unknown: "statusUnknown",
 };
 
-function formatShortTime(iso: string | null, locale: Locale): string | null {
-  if (!iso) return null;
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return null;
-  return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(new Date(ms));
-}
-
-function formatFutureCountdown(iso: string | null): string | null {
-  if (!iso) return null;
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return null;
-  const diffSec = Math.max(0, Math.floor((ms - Date.now()) / 1000));
-  return formatCountdown(diffSec);
+function makeFallbackBucket(id: string, label: string, pct: number | null): QuotaBucketInfo | null {
+  if (pct === null) return null;
+  return { id, label, remainingPercent: pct, resetAt: null, unstarted: false };
 }
 
 export function AccountCard({
@@ -52,92 +45,161 @@ export function AccountCard({
   onEdit,
   onResetBreaker,
 }: AccountCardProps) {
-  const isBusy = busyAction !== null;
   const t = MESSAGES[locale];
   const meta = PROVIDER_META_MAP[account.providerId];
   const accent = theme === "light" ? meta.accentLight : meta.accentDark;
-  const lastProbeText = formatShortTime(account.lastProbeAt, locale);
-  const lastWarmupText = formatShortTime(account.lastWarmupAt, locale);
+  const isBusy = busyAction !== null;
+
+  const shortProbe = formatShortTime(account.lastProbeAt, locale, false);
+  const fullProbe = formatFullTime(account.lastProbeAt, locale);
+  const shortWarmup = formatShortTime(account.lastWarmupAt, locale, false);
+  const fullWarmup = formatFullTime(account.lastWarmupAt, locale);
+  const fullReset = formatFullTime(account.nextResetAt, locale);
+
   const wsLeaf = account.workspaceDir?.split(/[/\\]/).filter(Boolean).pop();
+  const profileHint = [
+    account.isolationEnvVar,
+    account.workspaceDir ?? account.isolationDir,
+  ]
+    .filter(Boolean)
+    .join(": ");
+
+  const countdownLabel = account.supportsAutoWarmup
+    ? formatCountdown(account.remainingSeconds)
+    : t.fixedWeeklyBadge;
+  const statusText =
+    account.supportsAutoWarmup && countdownLabel !== "--"
+      ? `${t[STATUS_MSG_KEY[account.status]]} · ${countdownLabel}`
+      : t[STATUS_MSG_KEY[account.status]];
+
+  const fallback5h = makeFallbackBucket("fallback-5h", "5h", account.remainingPercent);
+  const fallbackWeekly = makeFallbackBucket("fallback-wk", "weekly", account.weeklyRemainingPercent);
+
+  const probeTitle = shortProbe
+    ? `${t.probeUsageHint} (${t.lastProbeShort}: ${fullProbe ?? shortProbe})`
+    : t.probeUsageHint;
+  const triggerTitle = shortWarmup
+    ? `${t.triggerNowHint} (${t.lastWarmupShort}: ${fullWarmup ?? shortWarmup})`
+    : t.triggerNowHint;
 
   return (
     <article className="account-card" style={{ ["--card-accent" as string]: accent }}>
-      <div className="card-head">
-        <div className="card-title-group">
-          <ProviderIcon providerId={account.providerId} color={accent} size={24} />
-          <div>
-            <div className="card-title-row">
-              <span className="card-name">{account.alias}</span>
-              {account.planTier ? <span className="tier-badge">{account.planTier}</span> : null}
-              {account.accountEmail ? (
-                <span className="identity-chip tabular">{account.accountEmail}</span>
-              ) : null}
-            </div>
-            <div className="card-vendor">
-              {meta.displayName}
-              {wsLeaf ? ` · ${wsLeaf}` : ` · ${t.isolationDefault}`}
-            </div>
-          </div>
+      <header className="card-head">
+        <div className="card-identity">
+          <span className="card-name">{account.alias}</span>
+          {account.planTier ? (
+            <span className="tier-badge">{account.planTier}</span>
+          ) : (
+            <span className="tier-badge pending" title={t.tierPendingHint}>
+              {t.tierPending}
+            </span>
+          )}
+          <span className="identity-inline tabular" title={profileHint || undefined}>
+            {account.accountEmail ?? t.emailPending}
+            {" · "}
+            {wsLeaf ?? t.isolationDefault}
+          </span>
         </div>
 
         <div className="card-head-right">
-          <span className={`status-pill status-${account.status}`}>
-            {t[STATUS_MSG_KEY[account.status]]}
-          </span>
-          {account.supportsAutoWarmup ? (
-            <span className="card-countdown-inline tabular">
-              {formatCountdown(account.remainingSeconds)}
-            </span>
-          ) : (
-            <span className="card-countdown-inline tabular">Auto Weekly</span>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={`${account.alias} ${t.editBtn}`}
-            title={t.editBtn}
-            onClick={() => onEdit(account)}
+          <span
+            className={`status-pill status-${account.status} tabular`}
+            title={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
           >
-            ⚙
-          </button>
-        </div>
-      </div>
+            {statusText}
+          </span>
 
-      <div className="account-meta-strip">
-        <div className="meta-kv">
-          <span className="meta-k">{t.accountEmailLabel}</span>
-          <span className="meta-v tabular">
-            {account.accountEmail ?? (locale === "zh" ? "授权登录后自动读取" : "Detected after login")}
-          </span>
+          <div className="card-actions-inline">
+            {account.supportsAutoWarmup ? (
+              <button
+                type="button"
+                className="primary-btn compact"
+                disabled={isBusy}
+                title={triggerTitle}
+                onClick={() => onTriggerNow(account.id)}
+              >
+                {busyAction === "triggering" ? (
+                  <span className="btn-inline-loading">
+                    <span className="spinner-dot" aria-hidden="true" />
+                    {t.triggeringLabel}
+                  </span>
+                ) : (
+                  <span className="btn-inline-loading">
+                    <IconBolt />
+                    {t.triggerNow}
+                  </span>
+                )}
+              </button>
+            ) : null}
+
+            {!account.sessionHealthy && account.supportsAuthShell ? (
+              <button
+                type="button"
+                className="primary-btn compact"
+                disabled={isBusy}
+                title={t.reauthHint}
+                onClick={() => onStartAuth(account)}
+              >
+                <span className="btn-inline-loading">
+                  <IconKey />
+                  {t.reauthRequiredBtn}
+                </span>
+              </button>
+            ) : null}
+
+            {account.supportsAutoWarmup ? (
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={isBusy}
+                aria-label={`${account.alias} ${t.probeUsageBtn}`}
+                title={busyAction === "probing" ? t.probingLabel : probeTitle}
+                onClick={() => onProbeUsage(account.id)}
+              >
+                <IconRefresh className={busyAction === "probing" ? "icon-spin" : undefined} />
+              </button>
+            ) : null}
+
+            {account.sessionHealthy && account.supportsAuthShell ? (
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={isBusy}
+                aria-label={`${account.alias} ${t.authLoginBtn}`}
+                title={t.authLoginHint}
+                onClick={() => onStartAuth(account)}
+              >
+                <IconKey />
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={isBusy}
+              aria-label={`${account.alias} ${t.editBtn}`}
+              title={t.editBtnHint}
+              onClick={() => onEdit(account)}
+            >
+              <IconSliders />
+            </button>
+          </div>
         </div>
-        <div className="meta-kv">
-          <span className="meta-k">{locale === "zh" ? "订阅档位" : "Plan Tier"}</span>
-          <span className="meta-v tabular">
-            {account.planTier ?? (locale === "zh" ? "授权登录后自动识别" : "Auto-detected")}
-          </span>
-        </div>
-        <div className="meta-kv">
-          <span className="meta-k">{locale === "zh" ? "最近探测" : "Last Probe"}</span>
-          <span className="meta-v tabular">{lastProbeText ?? "--"}</span>
-        </div>
-        <div className="meta-kv">
-          <span className="meta-k">{locale === "zh" ? "最近激活" : "Last Warmup"}</span>
-          <span className="meta-v tabular">{lastWarmupText ?? "--"}</span>
-        </div>
-      </div>
+      </header>
 
       {!account.sessionHealthy ? (
-        <div className="breaker-alert">
+        <div className="card-inline-alert danger" role="alert">
           <span>{t.sessionNeedReauth}</span>
         </div>
       ) : null}
 
       {account.circuitBroken ? (
-        <div className="breaker-alert">
+        <div className="card-inline-alert danger" role="alert">
           <span>{account.circuitReason ?? "Circuit breaker active"}</span>
           <button
             type="button"
-            className="pill-btn"
+            className="pill-btn compact"
+            disabled={isBusy}
             onClick={() => onResetBreaker(account.id)}
           >
             {t.resetBreakerBtn}
@@ -146,173 +208,51 @@ export function AccountCard({
       ) : null}
 
       {account.autoBlockReason && !account.circuitBroken ? (
-        <div className="policy-alert">{account.autoBlockReason}</div>
+        <div className="card-inline-alert warn">{account.autoBlockReason}</div>
       ) : null}
 
       {account.quotaGroups.length > 0 ? (
-        <div className="quota-groups-list">
-          {account.quotaGroups.map((group) => {
-            const p5 = group.fiveHour;
-            const pw = group.weekly;
-            const p5Countdown = p5 ? formatFutureCountdown(p5.resetAt) : null;
-            const p5ResetTime = p5 ? formatShortTime(p5.resetAt, locale) : null;
-            const pwCountdown = pw ? formatFutureCountdown(pw.resetAt) : null;
-            const pwResetTime = pw ? formatShortTime(pw.resetAt, locale) : null;
-            const modelList = group.modelsSummary
-              ? group.modelsSummary
-                  .split(",")
-                  .map((m) => m.trim())
-                  .filter(Boolean)
-              : [];
-
-            return (
-              <div key={group.groupName} className="quota-group-block">
-                <div className="quota-group-header">
-                  <div className="quota-group-name">{group.groupName}</div>
-                  {modelList.length > 0 ? (
-                    <div className="model-tags-row">
-                      {modelList.map((modelName) => (
-                        <span key={modelName} className="model-tag">
-                          {modelName}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="quota-buckets-grid">
-                  <div className="quota-bucket-card">
-                    <div className="quota-bucket-top">
-                      <span className="stat-label">{t.remaining5hLabel}</span>
-                      {p5 ? (
-                        <strong className="tabular">{p5.remainingPercent.toFixed(1)}%</strong>
-                      ) : (
-                        <span className="hint-text">--</span>
-                      )}
-                    </div>
-                    {p5 ? (
-                      <>
-                        <div className="quota-meter-track" aria-hidden="true">
-                          <div
-                            className="quota-meter-fill"
-                            style={{
-                              width: `${Math.max(0, Math.min(100, p5.remainingPercent))}%`,
-                              background: accent,
-                            }}
-                          />
-                        </div>
-                        <div className="quota-bucket-sub tabular">
-                          {p5.unstarted ? (
-                            <span className="unstarted-badge">{t.unstartedWindow}</span>
-                          ) : (
-                            <span>
-                              {p5Countdown ? `${p5Countdown} · ` : ""}
-                              {p5ResetTime ? `${locale === "zh" ? "重置" : "Resets"} ${p5ResetTime}` : ""}
-                            </span>
-                          )}
-                        </div>
-                      </>
-                    ) : null}
-                  </div>
-
-                  <div className="quota-bucket-card">
-                    <div className="quota-bucket-top">
-                      <span className="stat-label">{t.remainingWeeklyLabel}</span>
-                      {pw ? (
-                        <strong className="tabular">{pw.remainingPercent.toFixed(1)}%</strong>
-                      ) : (
-                        <span className="hint-text">--</span>
-                      )}
-                    </div>
-                    {pw ? (
-                      <>
-                        <div className="quota-meter-track" aria-hidden="true">
-                          <div
-                            className="quota-meter-fill"
-                            style={{
-                              width: `${Math.max(0, Math.min(100, pw.remainingPercent))}%`,
-                              background: accent,
-                            }}
-                          />
-                        </div>
-                        <div className="quota-bucket-sub tabular">
-                          {pwCountdown ? `${pwCountdown} · ` : ""}
-                          {pwResetTime ? `${locale === "zh" ? "重置" : "Resets"} ${pwResetTime}` : ""}
-                        </div>
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+        <div className="quota-table">
+          {account.quotaGroups.map((group) => (
+            <QuotaGroupRow
+              key={group.groupName}
+              group={group}
+              accent={accent}
+              locale={locale}
+            />
+          ))}
         </div>
-      ) : account.remainingPercent !== null || account.weeklyRemainingPercent !== null ? (
-        <div className="quota-pct-row tabular">
-          {account.remainingPercent !== null ? (
-            <span>
-              {t.remaining5hLabel}: <strong>{account.remainingPercent.toFixed(1)}%</strong>
-            </span>
-          ) : null}
-          {account.weeklyRemainingPercent !== null ? (
-            <span>
-              {t.remainingWeeklyLabel}: <strong>{account.weeklyRemainingPercent.toFixed(1)}%</strong>
-            </span>
-          ) : null}
+      ) : fallback5h || fallbackWeekly ? (
+        <div className="quota-table">
+          <div className="quota-row">
+            <div className="quota-row-group">
+              <div className="quota-group-name">{meta.displayName}</div>
+            </div>
+            <QuotaBucketMeter
+              label={t.remaining5hShort}
+              bucket={fallback5h}
+              accent={accent}
+              locale={locale}
+            />
+            <QuotaBucketMeter
+              label={t.remainingWeeklyShort}
+              bucket={fallbackWeekly}
+              accent={accent}
+              locale={locale}
+            />
+          </div>
         </div>
       ) : null}
 
-      <div className="card-actions">
-        {account.supportsAutoWarmup ? (
-          <>
-            <button
-              type="button"
-              className="primary-btn small"
-              disabled={isBusy}
-              title={
-                locale === "zh"
-                  ? "立刻发送 1 条极简消息启动 5 小时滚动窗口倒计时"
-                  : "Send a minimal message now to start the 5h rolling window countdown"
-              }
-              onClick={() => onTriggerNow(account.id)}
-            >
-              {busyAction === "triggering" ? (
-                <span className="btn-inline-loading">
-                  <span className="spinner-dot" aria-hidden="true" />
-                  {locale === "zh" ? "激活中..." : "Triggering..."}
-                </span>
-              ) : (
-                t.triggerNow
-              )}
-            </button>
-            <button
-              type="button"
-              className="pill-btn"
-              disabled={isBusy}
-              onClick={() => onProbeUsage(account.id)}
-            >
-              {busyAction === "probing" ? (
-                <span className="btn-inline-loading">
-                  <span className="spinner-dot" aria-hidden="true" />
-                  {locale === "zh" ? "探测中..." : "Probing..."}
-                </span>
-              ) : (
-                t.probeUsageBtn
-              )}
-            </button>
-          </>
-        ) : null}
-        {account.supportsAuthShell ? (
-          <button
-            type="button"
-            className={!account.sessionHealthy ? "primary-btn small" : "pill-btn"}
-            disabled={isBusy}
-            onClick={() => onStartAuth(account)}
-          >
-            {account.sessionHealthy ? t.authLoginBtn : t.reauthRequiredBtn}
-          </button>
-        ) : null}
-      </div>
+      <footer className="card-micro-foot tabular">
+        <span title={fullProbe ?? undefined}>
+          {t.lastProbeShort} {shortProbe ?? "--"}
+        </span>
+        <span aria-hidden="true">·</span>
+        <span title={fullWarmup ?? undefined}>
+          {t.lastWarmupShort} {shortWarmup ?? "--"}
+        </span>
+      </footer>
     </article>
   );
 }

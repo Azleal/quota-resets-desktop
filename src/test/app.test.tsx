@@ -81,7 +81,7 @@ function makeSnapshot(): DashboardSnapshot {
         quotaGroups: [
           {
             groupName: "Gemini Models",
-            modelsSummary: "Gemini 4 Neon, Gemini 4 Hydrogen",
+            modelsSummary: "Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Carbon",
             warmupModel: null,
             fiveHour: {
               id: "gemini-5h",
@@ -300,10 +300,12 @@ describe("Quota Resets Desktop UI & Security", () => {
     render(<App api={api} />);
 
     expect(await screen.findByText("Claude Main")).toBeInTheDocument();
-    expect(screen.getAllByText("alice@example.com").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/alice@example\.com/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Claude Max").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Gemini Models")).toBeInTheDocument();
-    expect(screen.getByText("Gemini 4 Neon")).toBeInTheDocument();
+    expect(screen.getAllByText("Gemini 4 Neon").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Gemini 4 Carbon")).toBeInTheDocument();
+    expect(screen.getByLabelText("Gemini Models (+1)")).toBeInTheDocument();
     expect(screen.getByText("Claude and GPT models")).toBeInTheDocument();
     expect(screen.getByText("Claude Opus 5.5")).toBeInTheDocument();
     expect(screen.getByText("Claude Sonnet 5.5")).toBeInTheDocument();
@@ -313,7 +315,7 @@ describe("Quota Resets Desktop UI & Security", () => {
     // Templates / Schedules nav item must be removed
     expect(screen.queryByRole("button", { name: "Schedules" })).not.toBeInTheDocument();
 
-    // Open Auth-Only PTY modal & verify loading feedback while /usage probe runs
+    // Open Auth-Only PTY modal via compact icon button & verify loading feedback while /usage probe runs
     let resolveProbe!: (val: { dashboard: DashboardSnapshot; summary: string; authRequired: boolean }) => void;
     (api.probeAccountUsage as ReturnType<typeof vi.fn>).mockImplementationOnce(
       () =>
@@ -321,7 +323,7 @@ describe("Quota Resets Desktop UI & Security", () => {
           resolveProbe = resolve;
         }),
     );
-    fireEvent.click(screen.getAllByRole("button", { name: "Auth Login" })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Claude Main Auth Login" }));
     expect(await screen.findByText("Auth-Only PTY")).toBeInTheDocument();
     await waitFor(() => {
       expect(api.startAuthSession).toHaveBeenCalledWith(
@@ -342,10 +344,11 @@ describe("Quota Resets Desktop UI & Security", () => {
       expect(api.probeAccountUsage).toHaveBeenCalledWith("claude-main");
     });
 
-    // Card footer buttons trimmed: Calibrate and Official Fallback links must NOT clutter cards
+    // Card actions compacted: no Calibrate/Details clutter; Refresh & Edit icon buttons are accessible
     expect(screen.queryByRole("button", { name: "Calibrate" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Details/i })).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "↻ Refresh" }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("button", { name: "Claude Main Refresh" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Claude Main Edit Policy" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Reset Breaker" }));
     await waitFor(() => {
