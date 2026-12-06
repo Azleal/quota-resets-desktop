@@ -7,6 +7,7 @@ export interface AccountCardProps {
   account: AccountView;
   locale: Locale;
   theme: "dark" | "light";
+  busyAction?: "probing" | "triggering" | null;
   onTriggerNow: (accountId: string) => void;
   onProbeUsage: (accountId: string) => void;
   onStartAuth: (account: AccountView) => void;
@@ -44,12 +45,14 @@ export function AccountCard({
   account,
   locale,
   theme,
+  busyAction = null,
   onTriggerNow,
   onProbeUsage,
   onStartAuth,
   onEdit,
   onResetBreaker,
 }: AccountCardProps) {
+  const isBusy = busyAction !== null;
   const t = MESSAGES[locale];
   const meta = PROVIDER_META_MAP[account.providerId];
   const accent = theme === "light" ? meta.accentLight : meta.accentDark;
@@ -265,12 +268,37 @@ export function AccountCard({
             <button
               type="button"
               className="primary-btn small"
+              disabled={isBusy}
+              title={
+                locale === "zh"
+                  ? "立刻发送 1 条极简消息启动 5 小时滚动窗口倒计时"
+                  : "Send a minimal message now to start the 5h rolling window countdown"
+              }
               onClick={() => onTriggerNow(account.id)}
             >
-              {t.triggerNow}
+              {busyAction === "triggering" ? (
+                <span className="btn-inline-loading">
+                  <span className="spinner-dot" aria-hidden="true" />
+                  {locale === "zh" ? "激活中..." : "Triggering..."}
+                </span>
+              ) : (
+                t.triggerNow
+              )}
             </button>
-            <button type="button" className="pill-btn" onClick={() => onProbeUsage(account.id)}>
-              {t.probeUsageBtn}
+            <button
+              type="button"
+              className="pill-btn"
+              disabled={isBusy}
+              onClick={() => onProbeUsage(account.id)}
+            >
+              {busyAction === "probing" ? (
+                <span className="btn-inline-loading">
+                  <span className="spinner-dot" aria-hidden="true" />
+                  {locale === "zh" ? "探测中..." : "Probing..."}
+                </span>
+              ) : (
+                t.probeUsageBtn
+              )}
             </button>
           </>
         ) : null}
@@ -278,6 +306,7 @@ export function AccountCard({
           <button
             type="button"
             className={!account.sessionHealthy ? "primary-btn small" : "pill-btn"}
+            disabled={isBusy}
             onClick={() => onStartAuth(account)}
           >
             {account.sessionHealthy ? t.authLoginBtn : t.reauthRequiredBtn}

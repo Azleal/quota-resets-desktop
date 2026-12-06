@@ -36,6 +36,7 @@ export function App({ api = desktopApi }: AppProps) {
   const [editingAccount, setEditingAccount] = useState<AccountProfile | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [authTarget, setAuthTarget] = useState<AccountView | null>(null);
+  const [busyAccounts, setBusyAccounts] = useState<Record<string, "probing" | "triggering">>({});
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -120,6 +121,7 @@ export function App({ api = desktopApi }: AppProps) {
   }
 
   async function handleTriggerNow(id: string) {
+    setBusyAccounts((prev) => ({ ...prev, [id]: "triggering" }));
     try {
       const msg = await api.triggerAccountNow(id);
       showToast(msg);
@@ -127,16 +129,29 @@ export function App({ api = desktopApi }: AppProps) {
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
       setSnapshot(await api.getDashboard());
+    } finally {
+      setBusyAccounts((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     }
   }
 
   async function handleProbeUsage(id: string) {
+    setBusyAccounts((prev) => ({ ...prev, [id]: "probing" }));
     try {
       const res = await api.probeAccountUsage(id);
       setSnapshot(res.dashboard);
       showToast(res.summary);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAccounts((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     }
   }
 
@@ -173,6 +188,7 @@ export function App({ api = desktopApi }: AppProps) {
           <OverviewPage
             snapshot={snapshot}
             locale={locale}
+            busyAccounts={busyAccounts}
             onSetGlobalMode={(m) => void handleSetMode(m)}
             onTriggerNow={(id) => void handleTriggerNow(id)}
             onProbeUsage={(id) => void handleProbeUsage(id)}

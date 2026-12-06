@@ -23,7 +23,7 @@ fn is_safe_model_id(raw: &str) -> bool {
 }
 
 impl AgyAdapter {
-    fn build_env(&self, account: &AccountProfile) -> Result<Vec<(String, String)>, String> {
+    fn build_env(&self, account: &AccountProfile, sandbox_dir: &Path) -> Result<Vec<(String, String)>, String> {
         let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? else {
             return Err("AGY 账号缺少独立隔离目录，已阻止执行以防串号".to_string());
         };
@@ -46,6 +46,7 @@ impl AgyAdapter {
         ] {
             let _ = std::fs::create_dir_all(sub);
         }
+        ensure_agy_profile_initialized(&app_data_dir, sandbox_dir);
         Ok(vec![
             ("HOME".to_string(), dir_str.clone()),
             ("USERPROFILE".to_string(), dir_str),
@@ -83,6 +84,64 @@ impl AgyAdapter {
                 "1".to_string(),
             ),
         ])
+    }
+}
+
+/// 预初始化独立 AGY 账号目录的本地引导完成标记与沙盒工作区信任，减少重复引导交互。
+fn ensure_agy_profile_initialized(app_data_dir: &Path, sandbox_dir: &Path) {
+    let cache_dir = app_data_dir.join("cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let onboarding_path = cache_dir.join("onboarding.json");
+    if !onboarding_path.exists() {
+        let _ = std::fs::write(
+            &onboarding_path,
+            "{\"consumerOnboardingComplete\":true,\"enterpriseOnboardingComplete\":false,\"onboardingComplete\":true}\n",
+        );
+    }
+
+    let jetski_path = app_data_dir.join("jetski_state.pbtxt");
+    if !jetski_path.exists() {
+        let _ = std::fs::write(
+            &jetski_path,
+            concat!(
+                "post_onboarding: {\n",
+                "  completed_steps: POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME\n",
+                "  completed_steps: POST_ONBOARDING_STEP_TYPE_USAGE_MODE\n",
+                "  completed_steps: POST_ONBOARDING_STEP_TYPE_AGENT_CONFIGURATION\n",
+                "  completed_steps: POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE\n",
+                "}\n",
+            ),
+        );
+    }
+
+    let settings_path = app_data_dir.join("settings.json");
+    let ws_str = sandbox_dir.to_string_lossy().into_owned();
+    if let Ok(raw) = std::fs::read_to_string(&settings_path) {
+        if let Ok(mut val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.entry("allowNonWorkspaceAccess".to_string())
+                    .or_insert(Value::Bool(true));
+                let arr = obj
+                    .entry("trustedWorkspaces".to_string())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(list) = arr.as_array_mut() {
+                    if !list.iter().any(|v| v.as_str() == Some(ws_str.as_str())) {
+                        list.push(Value::String(ws_str));
+                        if let Ok(next) = serde_json::to_string_pretty(&val) {
+                            let _ = std::fs::write(&settings_path, format!("{next}\n"));
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        let initial = serde_json::json!({
+            "allowNonWorkspaceAccess": true,
+            "trustedWorkspaces": [ws_str],
+        });
+        if let Ok(next) = serde_json::to_string_pretty(&initial) {
+            let _ = std::fs::write(&settings_path, format!("{next}\n"));
+        }
     }
 }
 
@@ -182,7 +241,7 @@ impl ProviderAdapter for AgyAdapter {
         sandbox_dir: &Path,
         model: Option<&str>,
     ) -> Result<CliInvocation, String> {
-        let env_vars = self.build_env(account)?;
+        let env_vars = self.build_env(account, sandbox_dir)?;
         let prompt = sanitized_prompt(&account.prompt_text);
         let mut args = vec![
             "-p".to_string(),
@@ -255,7 +314,7 @@ impl ProviderAdapter for AgyAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<CliInvocation, String> {
-        let env_vars = self.build_env(account)?;
+        let env_vars = self.build_env(account, sandbox_dir)?;
         Ok(CliInvocation {
             program: "agy".to_string(),
             args: vec![],
@@ -269,7 +328,7 @@ impl ProviderAdapter for AgyAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<Option<ProbeSpec>, String> {
-        let env_vars = self.build_env(account)?;
+        let env_vars = self.build_env(account, sandbox_dir)?;
         // 严格通过交互式已登录 `agy` TUI 内部发起 `/usage` 获取真实账号邮箱与全部模型分档配额，不传 CLI 查询参数
         Ok(Some(ProbeSpec {
             invocation: CliInvocation {
@@ -546,7 +605,11 @@ fn parse_standalone_tier_line(line: &str) -> Option<String> {
         return None;
     }
     let inner = trimmed[1..trimmed.len() - 1].trim();
-    if inner.is_empty() || inner.len() > 40 || !inner.chars().any(|c| c.is_ascii_alphabetic()) {
+    if inner.is_empty()
+        || inner.len() > 40
+        || inner.starts_with(|c: char| c.is_ascii_digit())
+        || !inner.chars().any(|c| c.is_ascii_alphabetic())
+    {
         return None;
     }
     let lower = inner.to_ascii_lowercase();
@@ -567,9 +630,6 @@ fn extract_agy_banner_identity(cleaned: &str) -> (Option<String>, Option<String>
     let mut saw_banner = false;
     for (i, line) in lines.iter().enumerate() {
         let lower = line.to_ascii_lowercase();
-        if lower.contains("models & quota") {
-            break;
-        }
         if lower.contains("antigravity cli") {
             saw_banner = true;
             for candidate_line in lines.iter().skip(i).take(5) {
@@ -582,7 +642,8 @@ fn extract_agy_banner_identity(cleaned: &str) -> (Option<String>, Option<String>
                 }
             }
         }
-        // Ink TUI 在 `/clear` 后会用相对光标跳转 `\x1b[6A\x1b[34C (Google AI Ultra)` 异步补绘档位
+        // Ink TUI 在 `/clear` 或 `/usage` 打开后会用相对光标跳转 `\x1b[6A\x1b[34C (Google AI Ultra)` 异步补绘档位，
+        // 在仅追加的清洗文本里它往往位于 `Models & Quota` 之后，因此不能提前 break。
         if saw_banner {
             if let Some(t) = parse_standalone_tier_line(line) {
                 best_tier = Some(t);

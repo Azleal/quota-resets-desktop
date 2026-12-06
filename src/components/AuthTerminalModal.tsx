@@ -193,10 +193,22 @@ export function AuthTerminalModal({
 
         <div ref={hostRef} className="xterm-host" data-testid="auth-xterm-host" />
 
+        {verifying ? (
+          <div className="verifying-banner" role="status" aria-live="polite">
+            <span className="spinner-dot" aria-hidden="true" />
+            <span>
+              {locale === "zh"
+                ? "正在通过官方 CLI /usage 拉取账号邮箱、订阅档位与最新余量（约需 5–8 秒）..."
+                : "Probing official CLI /usage for email, subscription tier, and quota (5–8s)..."}
+            </span>
+          </div>
+        ) : null}
+
         <div className="modal-actions">
           <button
             type="button"
             className="pill-btn"
+            disabled={verifying}
             onClick={() => {
               void api.closeAuthSession(account.id).catch(() => undefined);
               onClose();
@@ -210,7 +222,14 @@ export function AuthTerminalModal({
             disabled={verifying}
             onClick={() => void handleVerify()}
           >
-            {verifying ? "..." : t.authFinishBtn}
+            {verifying ? (
+              <span className="btn-inline-loading">
+                <span className="spinner-dot" aria-hidden="true" />
+                {locale === "zh" ? "验证探测中..." : "Verifying & Probing..."}
+              </span>
+            ) : (
+              t.authFinishBtn
+            )}
           </button>
         </div>
       </div>

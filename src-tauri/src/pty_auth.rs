@@ -389,14 +389,14 @@ pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepActi
         return ProbeStepAction::SendPreCommand;
     }
 
-    // AGY `/clear` 后会异步补绘 `(Google AI Ultra)` 与 `Auto mode:` 横幅，检测到 `auto mode:` 或等满 1.6s 后再发 `/usage`
+    // AGY `/clear` 后会异步补绘 `(Google AI Ultra)` 与 `Auto mode:` 横幅，检测到 `auto mode:` 且已等待 >=650ms，或等满 1.6s 后再发 `/usage`
     let pre_settled = !state.need_pre_cmd
         || (state.sent_pre_cmd
             && state
                 .pre_cmd_elapsed
                 .map(|d| {
                     d >= Duration::from_millis(1600)
-                        || (d >= Duration::from_millis(450) && lower.contains("auto mode:"))
+                        || (d >= Duration::from_millis(650) && lower.contains("auto mode:"))
                 })
                 .unwrap_or(false));
 
@@ -593,7 +593,7 @@ pub fn run_pty_slash_probe(
 fn write_slash_with_settle(writer: &mut Box<dyn Write + Send>, slash_cmd: &str) {
     if let Some(body) = slash_cmd.strip_suffix('\r') {
         let _ = writer.write_all(body.as_bytes()).and_then(|_| writer.flush());
-        std::thread::sleep(Duration::from_millis(180));
+        std::thread::sleep(Duration::from_millis(280));
         let _ = writer.write_all(b"\r").and_then(|_| writer.flush());
     } else {
         let _ = writer

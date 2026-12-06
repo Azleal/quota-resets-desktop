@@ -8,6 +8,7 @@ import type { AccountView, DashboardSnapshot, ProviderId, TriggerMode } from "..
 export interface OverviewPageProps {
   snapshot: DashboardSnapshot;
   locale: Locale;
+  busyAccounts?: Record<string, "probing" | "triggering">;
   onSetGlobalMode: (mode: TriggerMode) => void;
   onTriggerNow: (accountId: string) => void;
   onProbeUsage: (accountId: string) => void;
@@ -20,6 +21,7 @@ export interface OverviewPageProps {
 export function OverviewPage({
   snapshot,
   locale,
+  busyAccounts = {},
   onSetGlobalMode,
   onTriggerNow,
   onProbeUsage,
@@ -126,6 +128,7 @@ export function OverviewPage({
                       account={acc}
                       locale={locale}
                       theme={snapshot.settings.theme}
+                      busyAction={busyAccounts[acc.id] ?? null}
                       onTriggerNow={onTriggerNow}
                       onProbeUsage={onProbeUsage}
                       onStartAuth={onStartAuth}

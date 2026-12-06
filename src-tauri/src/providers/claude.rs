@@ -25,6 +25,10 @@ impl ClaudeAdapter {
         for sub in [&xdg_config, &xdg_data, &xdg_cache] {
             let _ = std::fs::create_dir_all(sub);
         }
+        let claude_json = dir.join(".claude.json");
+        if !claude_json.exists() {
+            let _ = std::fs::write(&claude_json, "{\"hasCompletedOnboarding\":true}\n");
+        }
         // 锁定 CLAUDE_CONFIG_DIR 与 CLAUDE_SECURESTORAGE_CONFIG_DIR，确保 .credentials.json/.claude.json
         // 与 macOS Keychain sha256 分桶（Claude Code-credentials-<hash>）在多账号间完全物理隔离
         Ok(vec![

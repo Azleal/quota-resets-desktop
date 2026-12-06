@@ -313,7 +313,14 @@ describe("Quota Resets Desktop UI & Security", () => {
     // Templates / Schedules nav item must be removed
     expect(screen.queryByRole("button", { name: "Schedules" })).not.toBeInTheDocument();
 
-    // Open Auth-Only PTY modal & verify session via /usage probe
+    // Open Auth-Only PTY modal & verify loading feedback while /usage probe runs
+    let resolveProbe!: (val: { dashboard: DashboardSnapshot; summary: string; authRequired: boolean }) => void;
+    (api.probeAccountUsage as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
     fireEvent.click(screen.getAllByRole("button", { name: "Auth Login" })[0]!);
     expect(await screen.findByText("Auth-Only PTY")).toBeInTheDocument();
     await waitFor(() => {
@@ -324,6 +331,12 @@ describe("Quota Resets Desktop UI & Security", () => {
       );
     });
     fireEvent.click(screen.getByRole("button", { name: "Verify & Finish" }));
+    expect(await screen.findByText(/Probing official CLI \/usage/i)).toBeInTheDocument();
+    resolveProbe({
+      dashboard: await api.getDashboard(),
+      summary: "5h Left: 88.5% · Weekly: 95.0%",
+      authRequired: false,
+    });
     await waitFor(() => {
       expect(api.closeAuthSession).toHaveBeenCalledWith("claude-main");
       expect(api.probeAccountUsage).toHaveBeenCalledWith("claude-main");

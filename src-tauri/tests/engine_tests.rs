@@ -88,6 +88,10 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         "CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(),
         claude_acc.isolation_dir.clone()
     )));
+    assert_eq!(
+        std::fs::read_to_string(claude_dir.join(".claude.json")).unwrap().trim(),
+        "{\"hasCompletedOnboarding\":true}"
+    );
     assert!(LEAKY_HOST_AGENT_ENVS.contains(&"ANTHROPIC_API_KEY"));
     assert!(LEAKY_HOST_AGENT_ENVS.contains(&"ORCA_CODEX_HOME"));
     let claude_auth = claude_adapter.build_auth_command(&claude_acc, &sandbox).unwrap();
@@ -184,6 +188,14 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         .env_vars
         .iter()
         .any(|(k, v)| k == "ANTIGRAVITY_APP_DATA_DIR" && v.starts_with(&agy_acc.isolation_dir)));
+    let agy_onboarding = std::fs::read_to_string(
+        agy_dir.join(".gemini/antigravity-cli/cache/onboarding.json"),
+    )
+    .unwrap();
+    assert!(agy_onboarding.contains("\"onboardingComplete\":true"));
+    let agy_settings =
+        std::fs::read_to_string(agy_dir.join(".gemini/antigravity-cli/settings.json")).unwrap();
+    assert!(agy_settings.contains(&sandbox.to_string_lossy().into_owned()));
 
     // Fail-closed: empty isolation_dir must be rejected to prevent cross-account credential overwrite
     let unisolated_agy = make_account("agy-empty", ProviderId::Agy);
@@ -454,6 +466,33 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         ),
         ProbeStepAction::SendPreCommand
     );
+    // Also verify Ink CSI incremental redraw arriving AFTER `Models & Quota` has already started rendering
+    let banner_after_modal = concat!(
+        "    ▄▀▀▄        Antigravity CLI 1.5.25\n",
+        "   ▀▀▀▀▀▀       user@example.com\n",
+        "Models & Quota\n",
+        "  Account: user@example.com\n",
+        "GEMINI MODELS\n",
+        "  Five Hour Limit Remaining\n",
+        "    98.4%\n",
+        "  (1–11 of 30 lines)\n",
+        "   (Google AI Ultra)\n",
+        "Auto mode: edits & safe commands auto-approved\n"
+    );
+    match agy.parse_probe_stdout(banner_after_modal) {
+        ProbeOutcome::UsageSnapshot {
+            account_email,
+            plan_tier,
+            remaining_percent,
+            ..
+        } => {
+            assert_eq!(account_email.as_deref(), Some("user@example.com"));
+            assert_eq!(plan_tier.as_deref(), Some("Google AI Ultra"));
+            assert_eq!(remaining_percent, Some(98.4));
+        }
+        other => panic!("unexpected post-modal tier result: {other:?}"),
+    }
+
     // After /clear triggers Auto mode banner (or 1.6s settle), advance to /usage
     let buf_after_clear = format!("{buf_after_trust}\n   (Google AI Ultra)\nAuto mode:");
     assert_eq!(
@@ -464,7 +503,7 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
                 sent_trust: true,
                 need_pre_cmd: true,
                 sent_pre_cmd: true,
-                pre_cmd_elapsed: Some(std::time::Duration::from_millis(500)),
+                pre_cmd_elapsed: Some(std::time::Duration::from_millis(700)),
                 ..Default::default()
             }
         ),
