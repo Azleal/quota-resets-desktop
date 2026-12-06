@@ -15,10 +15,10 @@
       {
         "label": "main",
         "title": "Quota Resets Desktop",
-        "width": 1140,
+        "width": 1220,
         "height": 840,
-        "minWidth": 820,
-        "minHeight": 600,
+        "minWidth": 920,
+        "minHeight": 620,
         "center": true,
         "resizable": true,
         "visible": true

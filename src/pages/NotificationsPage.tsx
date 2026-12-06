@@ -5,15 +5,19 @@ import type { AppSettings, DashboardSnapshot } from "../types";
 export interface NotificationsPageProps {
   snapshot: DashboardSnapshot;
   locale: Locale;
+  section: "alerts" | "preferences";
   onUpdateSettings: (next: AppSettings) => Promise<void>;
   onTestWebhook: (url: string) => Promise<string>;
+  onOpenWebsite: () => void;
 }
 
 export function NotificationsPage({
   snapshot,
   locale,
+  section,
   onUpdateSettings,
   onTestWebhook,
+  onOpenWebsite,
 }: NotificationsPageProps) {
   const t = MESSAGES[locale];
   const [probeIntervalSeconds, setProbeIntervalSeconds] = useState(
@@ -53,11 +57,104 @@ export function NotificationsPage({
     }
   }
 
+  if (section === "preferences") {
+    return (
+      <div className="page-wrap">
+        <header className="page-head">
+          <div>
+            <h1>{t.navSettingsPrefs}</h1>
+            <p className="hint-text">
+              {locale === "zh"
+                ? "调整界面主题、显示语言与桌面端本地存储说明。"
+                : "Customize appearance theme, interface language, and local storage guarantees."}
+            </p>
+          </div>
+        </header>
+
+        <div className="panel-card settings-pref-card">
+          <div className="settings-pref-row">
+            <div>
+              <div className="settings-pref-title">
+                {locale === "zh" ? "界面主题" : "Appearance Theme"}
+              </div>
+              <div className="hint-text">
+                {locale === "zh" ? "切换深色或浅色面板" : "Switch between Dark and Light modes"}
+              </div>
+            </div>
+            <div className="btn-row">
+              {(["dark", "light"] as const).map((themeVal) => (
+                <button
+                  key={themeVal}
+                  type="button"
+                  className={`pill-btn ${snapshot.settings.theme === themeVal ? "active" : ""}`}
+                  onClick={() =>
+                    void onUpdateSettings({
+                      ...snapshot.settings,
+                      theme: themeVal,
+                    })
+                  }
+                >
+                  {themeVal === "dark"
+                    ? locale === "zh"
+                      ? "深色"
+                      : "Dark"
+                    : locale === "zh"
+                      ? "浅色"
+                      : "Light"}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="settings-pref-row">
+            <div>
+              <div className="settings-pref-title">
+                {locale === "zh" ? "显示语言" : "Display Language"}
+              </div>
+              <div className="hint-text">
+                {locale === "zh" ? "选择桌面界面语言" : "Choose UI language"}
+              </div>
+            </div>
+            <div className="btn-row">
+              {(
+                [
+                  ["zh", "中文"],
+                  ["en", "English"],
+                ] as const
+              ).map(([locVal, label]) => (
+                <button
+                  key={locVal}
+                  type="button"
+                  className={`pill-btn ${snapshot.settings.locale === locVal ? "active" : ""}`}
+                  onClick={() =>
+                    void onUpdateSettings({
+                      ...snapshot.settings,
+                      locale: locVal,
+                    })
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="settings-pref-foot">
+            <p className="hint-text">{t.zeroCustodyNote}</p>
+            <button type="button" className="link-btn" onClick={onOpenWebsite}>
+              {t.openWebsite}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="page-wrap">
       <header className="page-head">
         <div>
-          <h1>{t.navNotifications}</h1>
+          <h1>{t.navSettingsAlerts}</h1>
           <p className="hint-text">
             {locale === "zh"
               ? "额度实时数据由本地官方 CLI `/usage` 探针直接获取；官网公告仅在后台低频（每 15 分钟）内置兜底。"

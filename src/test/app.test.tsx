@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { desktopApi, normalizeSafeOfficialUrl, type DesktopApi } from "../lib/tauri";
@@ -202,7 +202,7 @@ function makeSnapshot(): DashboardSnapshot {
         action: "warmup_sent",
         outcome: "ok",
         message: "Live window opened",
-        sentPrompt: ".",
+        sentPrompt: "hi [model: gemini-4-neon]",
         inputTokens: 12,
         outputTokens: 4,
         totalTokens: 16,
@@ -303,17 +303,48 @@ describe("Quota Resets Desktop UI & Security", () => {
     expect(screen.getAllByText(/alice@example\.com/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Claude Max").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Gemini Models")).toBeInTheDocument();
+    expect(screen.getByText("Neon")).toBeInTheDocument();
     expect(screen.getAllByText("Gemini 4 Neon").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Gemini 4 Carbon")).toBeInTheDocument();
-    expect(screen.getByLabelText("Gemini Models (+1)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Gemini Models (Neon +2)")).toBeInTheDocument();
     expect(screen.getByText("Claude and GPT models")).toBeInTheDocument();
-    expect(screen.getByText("Claude Opus 5.5")).toBeInTheDocument();
+    expect(screen.getAllByText("Claude Opus 5.5").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Claude Sonnet 5.5")).toBeInTheDocument();
+    expect(screen.getByLabelText("Claude and GPT models (Claude Opus 5.5 +1)")).toBeInTheDocument();
     expect(screen.getByText("Unstarted · Ready")).toBeInTheDocument();
     expect(screen.getByText("Grok Weekly")).toBeInTheDocument();
 
     // Templates / Schedules nav item must be removed
     expect(screen.queryByRole("button", { name: "Schedules" })).not.toBeInTheDocument();
+
+    // Instant [data-tooltip] attributes exist on icon buttons and editable card alias
+    expect(screen.getByText("Claude Main")).toHaveAttribute(
+      "data-tooltip",
+      "Double-click to rename alias",
+    );
+    expect(screen.getByRole("button", { name: "Claude Main Refresh" })).toHaveAttribute(
+      "data-tooltip",
+    );
+
+    // Inline double-click rename updates account alias via upsertAccount
+    fireEvent.dblClick(screen.getByText("Claude Main"));
+    const renameInput = screen.getByLabelText("Double-click to rename alias");
+    fireEvent.change(renameInput, { target: { value: "Claude Primary" } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(api.upsertAccount).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "claude-main", alias: "Claude Primary" }),
+      );
+    });
+    expect(await screen.findByText("Claude Primary")).toBeInTheDocument();
+
+    // Collapsible sidebar toggles compact icon-rail class
+    const shell = document.querySelector(".desktop-shell");
+    expect(shell).not.toHaveClass("collapsed");
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(shell).toHaveClass("collapsed");
+    fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(shell).not.toHaveClass("collapsed");
 
     // Open Auth-Only PTY modal via compact icon button & verify loading feedback while /usage probe runs
     let resolveProbe!: (val: { dashboard: DashboardSnapshot; summary: string; authRequired: boolean }) => void;
@@ -323,7 +354,7 @@ describe("Quota Resets Desktop UI & Security", () => {
           resolveProbe = resolve;
         }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Claude Main Auth Login" }));
+    fireEvent.click(screen.getByRole("button", { name: "Claude Primary Auth Login" }));
     expect(await screen.findByText("Auth-Only PTY")).toBeInTheDocument();
     await waitFor(() => {
       expect(api.startAuthSession).toHaveBeenCalledWith(
@@ -347,8 +378,8 @@ describe("Quota Resets Desktop UI & Security", () => {
     // Card actions compacted: no Calibrate/Details clutter; Refresh & Edit icon buttons are accessible
     expect(screen.queryByRole("button", { name: "Calibrate" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Details/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Claude Main Refresh" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Claude Main Edit Policy" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Claude Primary Refresh" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Claude Primary Edit Policy" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Reset Breaker" }));
     await waitFor(() => {
@@ -358,21 +389,32 @@ describe("Quota Resets Desktop UI & Security", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Trigger Now" })[0]!);
     expect(await screen.findByText("Window activated")).toBeInTheDocument();
 
-    // Two distinct non-ASCII aliases must not collide on account ID, omit manual tier/email/dir fields, and default to always_rolling
-    for (const alias of ["工作号 2", "个人号 2"]) {
+    // Two distinct non-ASCII aliases must not collide on account ID, omit manual tier/email/dir fields, use clickable <select> time pickers, and default to always_rolling
+    const callsBeforeAdd = (api.upsertAccount as ReturnType<typeof vi.fn>).mock.calls.length;
+    for (const [idx, alias] of ["工作号 2", "个人号 2"].entries()) {
       fireEvent.click(screen.getByRole("button", { name: "+ Add Account" }));
       expect(screen.queryByLabelText(/Isolation Profile/i)).not.toBeInTheDocument();
       expect(screen.queryByLabelText(/Subscription Tier/i)).not.toBeInTheDocument();
+      if (idx === 0) {
+        fireEvent.change(screen.getByLabelText("Active Start Hour"), { target: { value: "08" } });
+        fireEvent.change(screen.getByLabelText("Active Start Minute"), { target: { value: "30" } });
+      }
       fireEvent.change(screen.getByPlaceholderText(/Codex Work/i), { target: { value: alias } });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
       expect(await screen.findByText(alias)).toBeInTheDocument();
     }
     const upsertMock = api.upsertAccount as ReturnType<typeof vi.fn>;
-    expect(upsertMock.mock.calls[0]![0].id).not.toBe(upsertMock.mock.calls[1]![0].id);
-    expect(upsertMock.mock.calls[0]![0].template).toBe("always_rolling");
+    expect(upsertMock.mock.calls[callsBeforeAdd]![0].id).not.toBe(
+      upsertMock.mock.calls[callsBeforeAdd + 1]![0].id,
+    );
+    expect(upsertMock.mock.calls[callsBeforeAdd]![0].template).toBe("always_rolling");
+    expect(upsertMock.mock.calls[callsBeforeAdd]![0].activeStartHhmm).toBe("08:30");
 
-    // Settings & Alerts tab: pulse/rss controls must NOT be exposed
-    fireEvent.click(screen.getByRole("button", { name: "Settings & Alerts" }));
+    // Settings parent group is last in sidebar nav, with Alerts & Probe and Appearance & Language sub-items
+    const navButtons = Array.from(document.querySelectorAll(".sidebar-nav > .nav-item, .sidebar-nav > .nav-group > .nav-item"));
+    expect(navButtons[navButtons.length - 1]).toHaveTextContent("Settings");
+
+    fireEvent.click(screen.getByRole("button", { name: "Alerts & Probe" }));
     expect(screen.queryByText(/Pulse JSON/i)).not.toBeInTheDocument();
     const probeInput = screen.getByLabelText(/Local CLI \/usage Probe Interval/i);
     fireEvent.change(probeInput, { target: { value: "90" } });
@@ -385,11 +427,28 @@ describe("Quota Resets Desktop UI & Security", () => {
       );
     });
 
-    // Audit Logs tab displays sentPrompt + token usage; Accounts tab deletes cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Appearance & Language" }));
+    fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Light" }));
+    await waitFor(() => {
+      expect(api.updateSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ theme: "light" }),
+      );
+    });
+
+    // Audit Logs tab displays target account alias + compact tokens, and opens Detail modal with prompt & model
     fireEvent.click(screen.getByRole("button", { name: "Audit Logs" }));
-    expect(screen.getByText("Live window opened")).toBeInTheDocument();
-    expect(screen.getByText(".")).toBeInTheDocument();
-    expect(screen.getByText(/in:12 \/ out:4 · total:16/)).toBeInTheDocument();
+    expect(screen.getByText("Claude Primary")).toBeInTheDocument();
+    expect(screen.getByText(/16 tok/)).toBeInTheDocument();
+    expect(screen.getByText(/warmup_sent · gemini-4-neon/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    expect(await screen.findByText("Audit Log Details")).toBeInTheDocument();
+    expect(screen.getByText("gemini-4-neon")).toBeInTheDocument();
+    expect(screen.getByText("hi")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Audit Log Details")).not.toBeInTheDocument();
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
     const deleteButtons = screen.getAllByRole("button", { name: "Delete" });

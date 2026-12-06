@@ -179,24 +179,64 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
             </div>
 
             <div className="form-grid" style={{ marginTop: 12 }}>
-              <label className="field-label">
-                <span>{locale === "zh" ? "唤醒起始时间" : "Active Start"}</span>
-                <input
-                  type="time"
-                  className="field-input"
-                  value={activeStart}
-                  onChange={(e) => setActiveStart(e.target.value)}
-                />
-              </label>
-              <label className="field-label">
-                <span>{locale === "zh" ? "唤醒结束时间" : "Active End"}</span>
-                <input
-                  type="time"
-                  className="field-input"
-                  value={activeEnd}
-                  onChange={(e) => setActiveEnd(e.target.value)}
-                />
-              </label>
+              {[
+                {
+                  key: "start",
+                  label: locale === "zh" ? "唤醒起始时间" : "Active Start",
+                  value: activeStart,
+                  onChange: setActiveStart,
+                },
+                {
+                  key: "end",
+                  label: locale === "zh" ? "唤醒结束时间" : "Active End",
+                  value: activeEnd,
+                  onChange: setActiveEnd,
+                },
+              ].map((field) => {
+                const [rawH = "09", rawM = "00"] = field.value.split(":");
+                const curH = /^\d{2}$/.test(rawH) ? rawH : "09";
+                const curM = /^\d{2}$/.test(rawM) ? rawM : "00";
+                const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
+                const minuteSet = new Set(
+                  Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, "0")),
+                );
+                minuteSet.add(curM);
+                const minutes = Array.from(minuteSet).sort();
+                return (
+                  <div key={field.key} className="field-label" role="group" aria-label={field.label}>
+                    <span>{field.label}</span>
+                    <div className="time-select-pair">
+                      <select
+                        className="field-input time-select"
+                        aria-label={`${field.label} ${locale === "zh" ? "时" : "Hour"}`}
+                        value={curH}
+                        onChange={(e) => field.onChange(`${e.target.value}:${curM}`)}
+                      >
+                        {hours.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="time-select-sep" aria-hidden="true">
+                        :
+                      </span>
+                      <select
+                        className="field-input time-select"
+                        aria-label={`${field.label} ${locale === "zh" ? "分" : "Minute"}`}
+                        value={curM}
+                        onChange={(e) => field.onChange(`${curH}:${e.target.value}`)}
+                      >
+                        {minutes.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="form-grid" style={{ marginTop: 10 }}>

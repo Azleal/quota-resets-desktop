@@ -33,6 +33,7 @@ export interface AppProps {
 export function App({ api = desktopApi }: AppProps) {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [tab, setTab] = useState<NavTab>("overview");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountProfile | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [authTarget, setAuthTarget] = useState<AccountView | null>(null);
@@ -156,10 +157,15 @@ export function App({ api = desktopApi }: AppProps) {
   }
 
   return (
-    <div className="desktop-shell" data-theme={snapshot.settings.theme}>
+    <div
+      className={sidebarCollapsed ? "desktop-shell collapsed" : "desktop-shell"}
+      data-theme={snapshot.settings.theme}
+    >
       <Sidebar
         activeTab={tab}
         onSelectTab={setTab}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         locale={locale}
         theme={snapshot.settings.theme}
         onToggleLocale={() =>
@@ -197,6 +203,9 @@ export function App({ api = desktopApi }: AppProps) {
               setEditingAccount(acc);
               setShowAddModal(true);
             }}
+            onRenameAlias={(acc, nextAlias) =>
+              void handleSaveAccount({ ...acc, alias: nextAlias })
+            }
             onResetBreaker={(id) => void api.resetCircuitBreaker(id).then(setSnapshot)}
             onAddAccount={() => {
               setEditingAccount(null);
@@ -221,16 +230,20 @@ export function App({ api = desktopApi }: AppProps) {
           />
         ) : null}
 
-        {tab === "notifications" ? (
+        {tab === "logs" ? (
+          <LogsPage logs={snapshot.logs} accounts={snapshot.accounts} locale={locale} />
+        ) : null}
+
+        {tab === "settings-alerts" || tab === "settings-preferences" ? (
           <NotificationsPage
             snapshot={snapshot}
             locale={locale}
+            section={tab === "settings-alerts" ? "alerts" : "preferences"}
             onUpdateSettings={handleUpdateSettings}
             onTestWebhook={(url) => api.testWebhook(url)}
+            onOpenWebsite={() => void api.openExternalUrl("https://quota-resets.com")}
           />
         ) : null}
-
-        {tab === "logs" ? <LogsPage logs={snapshot.logs} locale={locale} /> : null}
       </main>
 
       {showAddModal ? (

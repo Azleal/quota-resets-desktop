@@ -32,6 +32,16 @@ function formatFutureCountdown(iso: string | null): string | null {
   return formatCountdown(diffSec);
 }
 
+/** 提炼简洁的主模型展示短名，避免与分组标题重复并保持单行排布（完整名称收进 Tooltip）。 */
+function compactModelLabel(modelName: string, groupName: string): string {
+  const lowerGroup = groupName.toLowerCase();
+  if (lowerGroup.includes("gemini")) {
+    const stripped = modelName.replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, "").trim();
+    if (stripped) return stripped;
+  }
+  return modelName;
+}
+
 interface QuotaBucketMeterProps {
   label: string;
   bucket: QuotaBucketInfo | null;
@@ -73,7 +83,10 @@ export function QuotaBucketMeter({ label, bucket, accent, locale }: QuotaBucketM
           <span className="unstarted-badge">{t.unstartedWindow}</span>
         </div>
       ) : countdown || shortReset ? (
-        <div className="quota-meter-sub tabular" title={fullReset ?? undefined}>
+        <div
+          className="quota-meter-sub tabular"
+          data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
+        >
           {countdown ?? ""}
           {countdown && shortReset ? " · " : ""}
           {shortReset ? `${t.resetsPrefix} ${shortReset}` : ""}
@@ -97,49 +110,34 @@ export function QuotaGroupRow({ group, accent, locale }: QuotaGroupRowProps) {
         .map((m) => m.trim())
         .filter(Boolean)
     : [];
-  const primaryModels = modelList.slice(0, 2);
-  const hiddenCount = Math.max(0, modelList.length - primaryModels.length);
-  const fullTooltip = [
-    ...modelList,
-    group.warmupModel ? `${t.warmupModelLabel}: ${group.warmupModel}` : null,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const leadModel = modelList[0] ? compactModelLabel(modelList[0], group.groupName) : null;
+  const extraCount = Math.max(0, modelList.length - 1);
 
   return (
     <div className="quota-row">
       <div className="quota-row-group">
-        <div className="quota-group-name">{group.groupName}</div>
-        {modelList.length > 0 ? (
-          <div className="model-inline-row">
-            {primaryModels.map((modelName) => (
-              <span key={modelName} className="model-tag">
-                {modelName}
-              </span>
-            ))}
-            {hiddenCount > 0 ? (
-              <span
-                className="model-overflow-badge"
-                tabIndex={0}
-                aria-label={`${group.groupName} (+${hiddenCount})`}
-                title={fullTooltip}
-              >
-                +{hiddenCount}
-                <span className="model-tooltip" role="tooltip">
-                  {modelList.map((m) => (
-                    <span key={m} className="model-tooltip-item">
-                      {m}
-                    </span>
-                  ))}
-                  {group.warmupModel ? (
-                    <span className="model-tooltip-meta">
-                      {t.warmupModelLabel}: {group.warmupModel}
-                    </span>
-                  ) : null}
+        <span className="quota-group-name">{group.groupName}</span>
+        {leadModel ? (
+          <span
+            className="model-overflow-badge"
+            tabIndex={0}
+            aria-label={`${group.groupName} (${leadModel}${extraCount > 0 ? ` +${extraCount}` : ""})`}
+          >
+            <span className="model-lead-text">{leadModel}</span>
+            {extraCount > 0 ? <span className="model-extra-count">+{extraCount}</span> : null}
+            <span className="model-tooltip" role="tooltip">
+              {modelList.map((m) => (
+                <span key={m} className="model-tooltip-item">
+                  {m}
                 </span>
-              </span>
-            ) : null}
-          </div>
+              ))}
+              {group.warmupModel ? (
+                <span className="model-tooltip-meta">
+                  {t.warmupModelLabel}: {group.warmupModel}
+                </span>
+              ) : null}
+            </span>
+          </span>
         ) : null}
       </div>
 

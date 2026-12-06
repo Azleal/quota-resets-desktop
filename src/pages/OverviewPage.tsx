@@ -14,6 +14,7 @@ export interface OverviewPageProps {
   onProbeUsage: (accountId: string) => void;
   onStartAuth: (account: AccountView) => void;
   onEdit: (account: AccountView) => void;
+  onRenameAlias: (account: AccountView, nextAlias: string) => void | Promise<void>;
   onResetBreaker: (accountId: string) => void;
   onAddAccount: () => void;
 }
@@ -27,6 +28,7 @@ export function OverviewPage({
   onProbeUsage,
   onStartAuth,
   onEdit,
+  onRenameAlias,
   onResetBreaker,
   onAddAccount,
 }: OverviewPageProps) {
@@ -133,6 +135,7 @@ export function OverviewPage({
                       onProbeUsage={onProbeUsage}
                       onStartAuth={onStartAuth}
                       onEdit={onEdit}
+                      onRenameAlias={onRenameAlias}
                       onResetBreaker={onResetBreaker}
                     />
                   ))}

@@ -1,18 +1,39 @@
+import { useEffect, useMemo, useState } from "react";
 import { MESSAGES, type Locale } from "../lib/i18n";
-import type { AuditLogEntry } from "../types";
+import { PROVIDER_META_MAP } from "../lib/providers";
+import type { AccountView, AuditLogEntry, ProviderId } from "../types";
 
 export interface LogsPageProps {
   logs: AuditLogEntry[];
+  accounts?: AccountView[];
   locale: Locale;
 }
 
-function formatTokens(entry: AuditLogEntry): string {
+interface ParsedPrompt {
+  prompt: string | null;
+  model: string | null;
+}
+
+function splitPromptAndModel(sentPrompt: string | null): ParsedPrompt {
+  if (!sentPrompt) return { prompt: null, model: null };
+  const match = sentPrompt.match(/^(.*?)\s*\[model:\s*([^\]]+)\]\s*$/);
+  if (!match) return { prompt: sentPrompt, model: null };
+  return { prompt: match[1].trim() || null, model: match[2].trim() || null };
+}
+
+function formatCompactTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function formatTokensSummary(entry: AuditLogEntry): string {
   const parts: string[] = [];
-  if (entry.inputTokens !== null || entry.outputTokens !== null) {
-    parts.push(`in:${entry.inputTokens ?? 0} / out:${entry.outputTokens ?? 0}`);
-  }
   if (entry.totalTokens !== null) {
-    parts.push(`total:${entry.totalTokens}`);
+    parts.push(`${entry.totalTokens} tok`);
+  } else if (entry.inputTokens !== null || entry.outputTokens !== null) {
+    parts.push(`${entry.inputTokens ?? 0}/${entry.outputTokens ?? 0}`);
   }
   if (entry.costUsd !== null) {
     parts.push(`$${entry.costUsd.toFixed(4)}`);
@@ -23,55 +44,218 @@ function formatTokens(entry: AuditLogEntry): string {
   return parts.length > 0 ? parts.join(" · ") : "—";
 }
 
-export function LogsPage({ logs, locale }: LogsPageProps) {
+function formatProvider(providerId: string): string {
+  return PROVIDER_META_MAP[providerId as ProviderId]?.displayName ?? providerId;
+}
+
+export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
   const t = MESSAGES[locale];
+  const [selected, setSelected] = useState<AuditLogEntry | null>(null);
+
+  const accountById = useMemo(
+    () => new Map(accounts.map((acc) => [acc.id, acc])),
+    [accounts],
+  );
+
+  useEffect(() => {
+    if (!selected) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelected(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selected]);
+
+  function resolveAccountLabel(entry: AuditLogEntry): {
+    alias: string;
+    detail: string;
+  } {
+    const acc = entry.accountId ? accountById.get(entry.accountId) : undefined;
+    const vendor = formatProvider(entry.providerId);
+    if (!acc) {
+      const fallbackId = entry.accountId ?? "—";
+      return { alias: fallbackId, detail: `${fallbackId} · ${vendor}` };
+    }
+    const emailPart = acc.accountEmail ? ` (${acc.accountEmail})` : "";
+    return { alias: acc.alias, detail: `${acc.alias}${emailPart} · ${vendor}` };
+  }
+
+  const selectedParsed = selected ? splitPromptAndModel(selected.sentPrompt) : null;
+  const selectedAcc = selected ? resolveAccountLabel(selected) : null;
 
   return (
     <div className="page-wrap">
       <header className="page-head">
         <div>
           <h1>{t.navLogs}</h1>
+          <p className="hint-text">
+            {locale === "zh"
+              ? "单行紧凑展示执行摘要；点击任意行或「查看」可展开完整消息、模型与 Token 消耗详情。"
+              : "Compact single-line audit view; click any row or View to inspect sent prompt, model, and token details."}
+          </p>
         </div>
       </header>
 
-      <div className="panel-card">
+      <div className="panel-card table-panel-card">
         {logs.length === 0 ? (
           <p className="hint-text">{t.noLogsYet}</p>
         ) : (
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>{locale === "zh" ? "时间" : "Time"}</th>
-                <th>{locale === "zh" ? "厂商" : "Provider"}</th>
-                <th>{locale === "zh" ? "动作" : "Action"}</th>
-                <th>{locale === "zh" ? "发送消息" : "Prompt"}</th>
-                <th>{locale === "zh" ? "Token 与余量" : "Tokens & Quota"}</th>
-                <th>{locale === "zh" ? "结果" : "Outcome"}</th>
-                <th>{locale === "zh" ? "详情" : "Message"}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {logs.map((entry) => (
-                <tr key={entry.id}>
-                  <td className="tabular">{new Date(entry.createdAt).toLocaleString()}</td>
-                  <td>{entry.providerId}</td>
-                  <td className="tabular">{entry.action}</td>
-                  <td className="tabular">
-                    {entry.sentPrompt ? (
-                      <code className="code-chip">{entry.sentPrompt}</code>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td className="tabular">{formatTokens(entry)}</td>
-                  <td>{entry.outcome}</td>
-                  <td>{entry.message}</td>
+          <div className="table-scroll-wrap">
+            <table className="data-table fixed-table logs-table">
+              <colgroup>
+                <col style={{ width: "126px" }} />
+                <col style={{ width: "148px" }} />
+                <col style={{ width: "160px" }} />
+                <col style={{ width: "152px" }} />
+                <col style={{ width: "86px" }} />
+                <col />
+                <col style={{ width: "74px" }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>{locale === "zh" ? "时间" : "Time"}</th>
+                  <th>{locale === "zh" ? "目标账号" : "Account"}</th>
+                  <th>{locale === "zh" ? "动作 / 模型" : "Action / Model"}</th>
+                  <th>{locale === "zh" ? "Token / 余量" : "Tokens / Quota"}</th>
+                  <th>{locale === "zh" ? "结果" : "Outcome"}</th>
+                  <th>{locale === "zh" ? "消息 / 摘要" : "Message / Summary"}</th>
+                  <th>{locale === "zh" ? "详情" : "Detail"}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {logs.map((entry) => {
+                  const accInfo = resolveAccountLabel(entry);
+                  const parsed = splitPromptAndModel(entry.sentPrompt);
+                  const fullTime = new Date(entry.createdAt).toLocaleString();
+                  const actionModel = parsed.model
+                    ? `${entry.action} · ${parsed.model}`
+                    : entry.action;
+                  const summary = parsed.prompt
+                    ? `${parsed.prompt} — ${entry.message}`
+                    : entry.message;
+
+                  return (
+                    <tr
+                      key={entry.id}
+                      className="log-row-clickable"
+                      onClick={() => setSelected(entry)}
+                    >
+                      <td className="tabular" data-tooltip={fullTime} data-tooltip-pos="bottom">
+                        <div className="ellipsis-line">{formatCompactTime(entry.createdAt)}</div>
+                      </td>
+                      <td data-tooltip={accInfo.detail} data-tooltip-pos="bottom">
+                        <div className="ellipsis-line">
+                          <strong>{accInfo.alias}</strong>
+                          <span className="table-sub-muted"> · {formatProvider(entry.providerId)}</span>
+                        </div>
+                      </td>
+                      <td className="tabular" data-tooltip={actionModel} data-tooltip-pos="bottom">
+                        <div className="ellipsis-line">{actionModel}</div>
+                      </td>
+                      <td
+                        className="tabular"
+                        data-tooltip={formatTokensSummary(entry)}
+                        data-tooltip-pos="bottom"
+                      >
+                        <div className="ellipsis-line">{formatTokensSummary(entry)}</div>
+                      </td>
+                      <td>
+                        <span className={`log-outcome-pill outcome-${entry.outcome}`}>
+                          {entry.outcome}
+                        </span>
+                      </td>
+                      <td data-tooltip={summary} data-tooltip-pos="bottom">
+                        <div className="ellipsis-line">{summary}</div>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="pill-btn compact"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelected(entry);
+                          }}
+                        >
+                          {locale === "zh" ? "查看" : "View"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
+
+      {selected && selectedParsed && selectedAcc ? (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t.navLogs}>
+          <div className="modal-card log-detail-modal">
+            <h2>{locale === "zh" ? "审计执行详情" : "Audit Log Details"}</h2>
+            <p className="hint-text">{selectedAcc.detail}</p>
+
+            <div className="log-detail-grid">
+              <div className="log-detail-item">
+                <span className="log-detail-label">{locale === "zh" ? "执行时间" : "Timestamp"}</span>
+                <span className="tabular">{new Date(selected.createdAt).toLocaleString()}</span>
+              </div>
+              <div className="log-detail-item">
+                <span className="log-detail-label">{locale === "zh" ? "目标账号" : "Account"}</span>
+                <span>{selectedAcc.alias}</span>
+              </div>
+              <div className="log-detail-item">
+                <span className="log-detail-label">{locale === "zh" ? "动作 / 结果" : "Action / Outcome"}</span>
+                <span className="tabular">
+                  {selected.action} · {selected.outcome}
+                  {selected.durationMs !== null ? ` (${selected.durationMs}ms)` : ""}
+                </span>
+              </div>
+              <div className="log-detail-item">
+                <span className="log-detail-label">{locale === "zh" ? "使用模型" : "Model"}</span>
+                <span className="tabular">
+                  {selectedParsed.model ?? (locale === "zh" ? "CLI 默认模型" : "CLI Default")}
+                </span>
+              </div>
+              <div className="log-detail-item">
+                <span className="log-detail-label">{locale === "zh" ? "输入 / 输出 Token" : "In / Out Tokens"}</span>
+                <span className="tabular">
+                  {selected.inputTokens ?? "--"} / {selected.outputTokens ?? "--"}
+                </span>
+              </div>
+              <div className="log-detail-item">
+                <span className="log-detail-label">{locale === "zh" ? "总 Token / 费用 / 余量" : "Total / Cost / Quota"}</span>
+                <span className="tabular">
+                  {selected.totalTokens ?? "--"} tok ·{" "}
+                  {selected.costUsd !== null ? `$${selected.costUsd.toFixed(4)}` : "--"} ·{" "}
+                  {selected.remainingPercent !== null
+                    ? `${selected.remainingPercent.toFixed(1)}%`
+                    : "--"}
+                </span>
+              </div>
+            </div>
+
+            {selectedParsed.prompt || selected.sentPrompt ? (
+              <div className="log-detail-block">
+                <div className="log-detail-label">{locale === "zh" ? "发送唤醒消息" : "Sent Prompt"}</div>
+                <pre className="log-detail-pre">
+                  {selectedParsed.prompt ?? selected.sentPrompt}
+                </pre>
+              </div>
+            ) : null}
+
+            <div className="log-detail-block">
+              <div className="log-detail-label">{locale === "zh" ? "完整返回与诊断日志" : "Execution Output"}</div>
+              <pre className="log-detail-pre">{selected.message}</pre>
+            </div>
+
+            <div className="modal-actions">
+              <button type="button" className="primary-btn" onClick={() => setSelected(null)}>
+                {locale === "zh" ? "关闭" : "Close"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

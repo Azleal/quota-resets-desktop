@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { MESSAGES, formatCountdown, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
 import type { AccountView, QuotaBucketInfo, WindowStatus } from "../types";
@@ -18,6 +19,7 @@ export interface AccountCardProps {
   onProbeUsage: (accountId: string) => void;
   onStartAuth: (account: AccountView) => void;
   onEdit: (account: AccountView) => void;
+  onRenameAlias: (account: AccountView, nextAlias: string) => void | Promise<void>;
   onResetBreaker: (accountId: string) => void;
 }
 
@@ -43,12 +45,35 @@ export function AccountCard({
   onProbeUsage,
   onStartAuth,
   onEdit,
+  onRenameAlias,
   onResetBreaker,
 }: AccountCardProps) {
   const t = MESSAGES[locale];
   const meta = PROVIDER_META_MAP[account.providerId];
   const accent = theme === "light" ? meta.accentLight : meta.accentDark;
   const isBusy = busyAction !== null;
+  const [editingAlias, setEditingAlias] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState(account.alias);
+  const cancelRenameRef = useRef(false);
+
+  function startAliasEdit() {
+    if (isBusy) return;
+    cancelRenameRef.current = false;
+    setAliasDraft(account.alias);
+    setEditingAlias(true);
+  }
+
+  function commitAliasEdit() {
+    if (cancelRenameRef.current) {
+      cancelRenameRef.current = false;
+      return;
+    }
+    const trimmed = aliasDraft.trim();
+    setEditingAlias(false);
+    if (trimmed && trimmed !== account.alias) {
+      void onRenameAlias(account, trimmed);
+    }
+  }
 
   const shortProbe = formatShortTime(account.lastProbeAt, locale, false);
   const fullProbe = formatFullTime(account.lastProbeAt, locale);
@@ -86,25 +111,60 @@ export function AccountCard({
     <article className="account-card" style={{ ["--card-accent" as string]: accent }}>
       <header className="card-head">
         <div className="card-identity">
-          <span className="card-name">{account.alias}</span>
+          {editingAlias ? (
+            <input
+              type="text"
+              className="inline-alias-input"
+              aria-label={t.doubleClickRenameHint}
+              value={aliasDraft}
+              autoFocus
+              maxLength={48}
+              onChange={(e) => setAliasDraft(e.target.value)}
+              onBlur={commitAliasEdit}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitAliasEdit();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  cancelRenameRef.current = true;
+                  setAliasDraft(account.alias);
+                  setEditingAlias(false);
+                }
+              }}
+            />
+          ) : (
+            <span
+              className="card-name card-name-editable"
+              data-tooltip={t.doubleClickRenameHint}
+              onDoubleClick={startAliasEdit}
+            >
+              {account.alias}
+            </span>
+          )}
           {account.planTier ? (
             <span className="tier-badge">{account.planTier}</span>
           ) : (
-            <span className="tier-badge pending" title={t.tierPendingHint}>
+            <span className="tier-badge pending" data-tooltip={t.tierPendingHint}>
               {t.tierPending}
             </span>
           )}
-          <span className="identity-inline tabular" title={profileHint || undefined}>
-            {account.accountEmail ?? t.emailPending}
-            {" · "}
-            {wsLeaf ?? t.isolationDefault}
+          <span
+            className="identity-inline tabular"
+            data-tooltip={profileHint || undefined}
+          >
+            <span className="ellipsis-line">
+              {account.accountEmail ?? t.emailPending}
+              {" · "}
+              {wsLeaf ?? t.isolationDefault}
+            </span>
           </span>
         </div>
 
         <div className="card-head-right">
           <span
             className={`status-pill status-${account.status} tabular`}
-            title={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
+            data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
           >
             {statusText}
           </span>
@@ -115,7 +175,8 @@ export function AccountCard({
                 type="button"
                 className="primary-btn compact"
                 disabled={isBusy}
-                title={triggerTitle}
+                data-tooltip={triggerTitle}
+                data-tooltip-align="right"
                 onClick={() => onTriggerNow(account.id)}
               >
                 {busyAction === "triggering" ? (
@@ -137,7 +198,8 @@ export function AccountCard({
                 type="button"
                 className="primary-btn compact"
                 disabled={isBusy}
-                title={t.reauthHint}
+                data-tooltip={t.reauthHint}
+                data-tooltip-align="right"
                 onClick={() => onStartAuth(account)}
               >
                 <span className="btn-inline-loading">
@@ -153,7 +215,8 @@ export function AccountCard({
                 className="icon-btn"
                 disabled={isBusy}
                 aria-label={`${account.alias} ${t.probeUsageBtn}`}
-                title={busyAction === "probing" ? t.probingLabel : probeTitle}
+                data-tooltip={busyAction === "probing" ? t.probingLabel : probeTitle}
+                data-tooltip-align="right"
                 onClick={() => onProbeUsage(account.id)}
               >
                 <IconRefresh className={busyAction === "probing" ? "icon-spin" : undefined} />
@@ -166,7 +229,8 @@ export function AccountCard({
                 className="icon-btn"
                 disabled={isBusy}
                 aria-label={`${account.alias} ${t.authLoginBtn}`}
-                title={t.authLoginHint}
+                data-tooltip={t.authLoginHint}
+                data-tooltip-align="right"
                 onClick={() => onStartAuth(account)}
               >
                 <IconKey />
@@ -178,7 +242,8 @@ export function AccountCard({
               className="icon-btn"
               disabled={isBusy}
               aria-label={`${account.alias} ${t.editBtn}`}
-              title={t.editBtnHint}
+              data-tooltip={t.editBtnHint}
+              data-tooltip-align="right"
               onClick={() => onEdit(account)}
             >
               <IconSliders />
@@ -245,11 +310,11 @@ export function AccountCard({
       ) : null}
 
       <footer className="card-micro-foot tabular">
-        <span title={fullProbe ?? undefined}>
+        <span data-tooltip={fullProbe ?? undefined}>
           {t.lastProbeShort} {shortProbe ?? "--"}
         </span>
         <span aria-hidden="true">·</span>
-        <span title={fullWarmup ?? undefined}>
+        <span data-tooltip={fullWarmup ?? undefined}>
           {t.lastWarmupShort} {shortWarmup ?? "--"}
         </span>
       </footer>
