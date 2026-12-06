@@ -11,7 +11,7 @@ use quota_resets_desktop_lib::providers::{
     classify_cli_failure, get_adapter, sanitized_prompt, FailureClass, ProbeOutcome,
     ProbeTransport,
 };
-use quota_resets_desktop_lib::pty_auth::{decide_probe_step, ProbeStepAction};
+use quota_resets_desktop_lib::pty_auth::{decide_probe_step, ProbeStepAction, ProbeStepState};
 use quota_resets_desktop_lib::pulse::{
     detect_newly_reset_providers, fetch_pulse_json_with_opts, parse_rss_to_pulse,
     sanitize_detail_url, validate_feed_url, PulseSyncOutcome,
@@ -323,10 +323,11 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         ProbeOutcome::AuthRequired(_)
     ));
 
-    // Also verify welcome/clear banner email fallback when Account: line is absent
+    // Also verify welcome/clear banner email + plan tier fallback when Account: line is absent
     let banner_fallback = concat!(
-        "Antigravity CLI 1.5.25\n",
-        "user@example.com\n",
+        "    ▄▀▀▄        Antigravity CLI 1.5.25\n",
+        "   ▀▀▀▀▀▀       user@example.com (Google AI Ultra)\n",
+        "  ▀▀▀▀▀▀▀▀      Gemini 4 Hydrogen (High)\n",
         "Models & Quota\n",
         "GEMINI MODELS\n",
         "Five Hour Limit Remaining\n",
@@ -335,37 +336,67 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
     match agy.parse_probe_stdout(banner_fallback) {
         ProbeOutcome::UsageSnapshot {
             account_email,
+            plan_tier,
             remaining_percent,
             ..
         } => {
             assert_eq!(account_email.as_deref(), Some("user@example.com"));
+            assert_eq!(plan_tier.as_deref(), Some("Google AI Ultra"));
             assert_eq!(remaining_percent, Some(92.0));
         }
         other => panic!("unexpected banner fallback result: {other:?}"),
     }
 
-    // 4. Append-only PTY trust prompt -> /usage -> /exit transition state machine
+    // 4. Append-only PTY trust prompt -> /clear -> /usage -> /exit transition state machine
     let buf_with_trust = "Do you trust the files in this folder? 1. Yes, proceed";
     assert_eq!(
         decide_probe_step(
             buf_with_trust,
-            std::time::Duration::from_millis(200),
-            false,
-            false,
-            None,
-            None
+            ProbeStepState {
+                elapsed: std::time::Duration::from_millis(200),
+                need_pre_cmd: true,
+                ..Default::default()
+            }
         ),
         ProbeStepAction::AcceptTrust
     );
-    let buf_after_trust = format!("{buf_with_trust}\nClaude Code >");
+    let buf_after_trust = format!("{buf_with_trust}\nAntigravity CLI >");
     assert_eq!(
         decide_probe_step(
             &buf_after_trust,
-            std::time::Duration::from_millis(700),
-            true,
-            false,
-            None,
-            None
+            ProbeStepState {
+                elapsed: std::time::Duration::from_millis(700),
+                sent_trust: true,
+                need_pre_cmd: true,
+                ..Default::default()
+            }
+        ),
+        ProbeStepAction::SendPreCommand
+    );
+    // After /clear has had time to settle, advance to /usage
+    assert_eq!(
+        decide_probe_step(
+            &buf_after_trust,
+            ProbeStepState {
+                elapsed: std::time::Duration::from_millis(1500),
+                sent_trust: true,
+                need_pre_cmd: true,
+                sent_pre_cmd: true,
+                pre_cmd_elapsed: Some(std::time::Duration::from_millis(700)),
+                ..Default::default()
+            }
+        ),
+        ProbeStepAction::SendSlash
+    );
+    // When no pre_command is needed (Claude), trust -> SendSlash directly
+    assert_eq!(
+        decide_probe_step(
+            &buf_after_trust,
+            ProbeStepState {
+                elapsed: std::time::Duration::from_millis(700),
+                sent_trust: true,
+                ..Default::default()
+            }
         ),
         ProbeStepAction::SendSlash
     );
@@ -373,11 +404,13 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
     assert_eq!(
         decide_probe_step(
             &buf_with_usage,
-            std::time::Duration::from_secs(2),
-            true,
-            true,
-            Some(std::time::Duration::from_secs(1)),
-            None
+            ProbeStepState {
+                elapsed: std::time::Duration::from_secs(3),
+                sent_trust: true,
+                sent_slash: true,
+                slash_elapsed: Some(std::time::Duration::from_secs(1)),
+                ..Default::default()
+            }
         ),
         ProbeStepAction::SendExit
     );

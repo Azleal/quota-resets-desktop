@@ -331,21 +331,27 @@ impl AuthPtyManager {
 pub enum ProbeStepAction {
     AuthAbort,
     AcceptTrust,
+    SendPreCommand,
     SendSlash,
     MarkUsageSeen,
     SendExit,
     Wait,
 }
 
-/// 纯函数决策后台 `/usage` PTY 探针状态转换，便于针对追加缓冲区（含历史弹窗文本）进行确定性测试。
-pub fn decide_probe_step(
-    snapshot: &str,
-    elapsed: Duration,
-    sent_trust: bool,
-    sent_slash: bool,
-    slash_elapsed: Option<Duration>,
-    usage_seen_elapsed: Option<Duration>,
-) -> ProbeStepAction {
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ProbeStepState {
+    pub elapsed: Duration,
+    pub sent_trust: bool,
+    pub need_pre_cmd: bool,
+    pub sent_pre_cmd: bool,
+    pub pre_cmd_elapsed: Option<Duration>,
+    pub sent_slash: bool,
+    pub slash_elapsed: Option<Duration>,
+    pub usage_seen_elapsed: Option<Duration>,
+}
+
+/// 纯函数决策后台 `/usage` PTY 探针状态转换，支持可选前置指令（如 AGY 先 `/clear` 刷新顶部账号档位）。
+pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepAction {
     let lower = snapshot.to_ascii_lowercase();
 
     if lower.contains("please run /login")
@@ -353,7 +359,7 @@ pub fn decide_probe_step(
         || lower.contains("authentication required")
         || lower.contains("launch the cli without arguments to sign in")
         || ((lower.contains("not logged in") || lower.contains("not signed in"))
-            && elapsed >= Duration::from_secs(3)
+            && state.elapsed >= Duration::from_secs(3)
             && !lower.contains("models & quota")
             && !lower.contains("? for shortcuts"))
     {
@@ -364,22 +370,35 @@ pub fn decide_probe_step(
         && (lower.contains("files in this folder") || lower.contains("contents of this project"))
         && (lower.contains("yes, proceed") || lower.contains("yes, i trust this folder"));
 
-    if !sent_trust && has_trust_prompt {
+    if !state.sent_trust && has_trust_prompt {
         return ProbeStepAction::AcceptTrust;
     }
 
-    let trust_resolved = sent_trust
+    let trust_resolved = state.sent_trust
         || (!lower.contains("files in this folder") && !lower.contains("contents of this project"));
-    let ready_to_send = !sent_slash
-        && trust_resolved
-        && (elapsed >= Duration::from_millis(2200)
-            || (elapsed >= Duration::from_millis(700)
-                && (lower.contains("? for shortcuts") || lower.contains("claude"))));
-    if ready_to_send {
+    let prompt_ready = trust_resolved
+        && (state.elapsed >= Duration::from_millis(2200)
+            || (state.elapsed >= Duration::from_millis(700)
+                && (lower.contains("? for shortcuts")
+                    || lower.contains("claude")
+                    || lower.contains("antigravity cli"))));
+
+    if state.need_pre_cmd && !state.sent_pre_cmd && prompt_ready {
+        return ProbeStepAction::SendPreCommand;
+    }
+
+    let pre_settled = !state.need_pre_cmd
+        || (state.sent_pre_cmd
+            && state
+                .pre_cmd_elapsed
+                .map(|d| d >= Duration::from_millis(650))
+                .unwrap_or(false));
+
+    if !state.sent_slash && prompt_ready && pre_settled {
         return ProbeStepAction::SendSlash;
     }
 
-    if sent_slash {
+    if state.sent_slash {
         let is_agy_quota = lower.contains("models & quota") && lower.contains('%');
         let is_claude_quota = (lower.contains("% used")
             || lower.contains("% left")
@@ -387,30 +406,33 @@ pub fn decide_probe_step(
             && (lower.contains("session") || lower.contains("5-hour") || lower.contains("week"));
 
         if is_agy_quota {
-            if usage_seen_elapsed.is_none() {
+            if state.usage_seen_elapsed.is_none() {
                 return ProbeStepAction::MarkUsageSeen;
             }
             // 等待 1.5s 确保 AGY 模态框内 Gemini 与 Claude 两个分档均渲染完整
-            if usage_seen_elapsed
+            if state
+                .usage_seen_elapsed
                 .map(|d| d >= Duration::from_millis(1500))
                 .unwrap_or(false)
             {
                 return ProbeStepAction::SendExit;
             }
         } else if is_claude_quota {
-            if usage_seen_elapsed.is_none() {
+            if state.usage_seen_elapsed.is_none() {
                 if lower.contains("reset") {
                     return ProbeStepAction::SendExit;
                 }
                 return ProbeStepAction::MarkUsageSeen;
             }
-            let settled = usage_seen_elapsed
+            let settled = state
+                .usage_seen_elapsed
                 .map(|d| d >= Duration::from_millis(650))
                 .unwrap_or(false);
             if lower.contains("reset") || settled {
                 return ProbeStepAction::SendExit;
             }
-        } else if slash_elapsed
+        } else if state
+            .slash_elapsed
             .map(|d| d >= Duration::from_secs(8))
             .unwrap_or(false)
         {
@@ -421,9 +443,10 @@ pub fn decide_probe_step(
     ProbeStepAction::Wait
 }
 
-/// 在后台独立 PTY 中运行短暂的斜杠探针命令（如 Claude `/usage`），采集屏幕文本并自动退出。
+/// 在后台独立 PTY 中运行短暂的斜杠探针命令（支持先发 `/clear` 再发 `/usage`），采集屏幕文本并自动退出。
 pub fn run_pty_slash_probe(
     inv: &CliInvocation,
+    pre_command: Option<&str>,
     slash_cmd: &str,
     timeout_secs: u64,
 ) -> Result<(Option<i32>, String), String> {
@@ -484,6 +507,8 @@ pub fn run_pty_slash_probe(
     let started_at = Instant::now();
     let deadline = started_at + Duration::from_secs(timeout_secs.max(4));
     let mut sent_trust = false;
+    let mut sent_pre = false;
+    let mut sent_pre_at: Option<Instant> = None;
     let mut sent_slash = false;
     let mut sent_slash_at: Option<Instant> = None;
     let mut saw_usage_pct_at: Option<Instant> = None;
@@ -499,32 +524,38 @@ pub fn run_pty_slash_probe(
 
         match decide_probe_step(
             &snapshot,
-            started_at.elapsed(),
-            sent_trust,
-            sent_slash,
-            sent_slash_at.map(|t| t.elapsed()),
-            saw_usage_pct_at.map(|t| t.elapsed()),
+            ProbeStepState {
+                elapsed: started_at.elapsed(),
+                sent_trust,
+                need_pre_cmd: pre_command.is_some(),
+                sent_pre_cmd: sent_pre,
+                pre_cmd_elapsed: sent_pre_at.map(|t| t.elapsed()),
+                sent_slash,
+                slash_elapsed: sent_slash_at.map(|t| t.elapsed()),
+                usage_seen_elapsed: saw_usage_pct_at.map(|t| t.elapsed()),
+            },
         ) {
             ProbeStepAction::AuthAbort => break,
             ProbeStepAction::AcceptTrust => {
                 let _ = writer.write_all(b"\r").and_then(|_| writer.flush());
                 sent_trust = true;
-                // 若在信任弹窗前误发了斜杠命令，关闭弹窗后重置标志位以便重新发送 `/usage\r`
+                // 若在信任弹窗前误发了斜杠命令，关闭弹窗后重置标志位以便重新执行
+                sent_pre = false;
                 sent_slash = false;
                 std::thread::sleep(Duration::from_millis(450));
                 continue;
             }
-            ProbeStepAction::SendSlash => {
-                // 先输入指令正文，微等 150ms 让 TUI 自动补全列表锁定到目标斜杠指令后再发送回车
-                if let Some(body) = slash_cmd.strip_suffix('\r') {
-                    let _ = writer.write_all(body.as_bytes()).and_then(|_| writer.flush());
-                    std::thread::sleep(Duration::from_millis(150));
-                    let _ = writer.write_all(b"\r").and_then(|_| writer.flush());
-                } else {
-                    let _ = writer
-                        .write_all(slash_cmd.as_bytes())
-                        .and_then(|_| writer.flush());
+            ProbeStepAction::SendPreCommand => {
+                if let Some(pre) = pre_command {
+                    write_slash_with_settle(&mut writer, pre);
+                    sent_pre = true;
+                    sent_pre_at = Some(Instant::now());
+                    std::thread::sleep(Duration::from_millis(250));
                 }
+                continue;
+            }
+            ProbeStepAction::SendSlash => {
+                write_slash_with_settle(&mut writer, slash_cmd);
                 sent_slash = true;
                 sent_slash_at = Some(Instant::now());
                 std::thread::sleep(Duration::from_millis(250));
@@ -551,4 +582,16 @@ pub fn run_pty_slash_probe(
     let exit_code = child.wait().ok().map(|s| s.exit_code() as i32);
     let raw_out = captured.lock().map(|g| g.clone()).unwrap_or_default();
     Ok((exit_code, raw_out))
+}
+
+fn write_slash_with_settle(writer: &mut Box<dyn Write + Send>, slash_cmd: &str) {
+    if let Some(body) = slash_cmd.strip_suffix('\r') {
+        let _ = writer.write_all(body.as_bytes()).and_then(|_| writer.flush());
+        std::thread::sleep(Duration::from_millis(180));
+        let _ = writer.write_all(b"\r").and_then(|_| writer.flush());
+    } else {
+        let _ = writer
+            .write_all(slash_cmd.as_bytes())
+            .and_then(|_| writer.flush());
+    }
 }

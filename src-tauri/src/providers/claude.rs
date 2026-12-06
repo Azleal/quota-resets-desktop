@@ -162,6 +162,7 @@ impl ProviderAdapter for ClaudeAdapter {
                 cwd: sandbox_dir.to_path_buf(),
             },
             transport: ProbeTransport::PtySlashCommand {
+                pre_command: None,
                 command: "/usage\r".to_string(),
             },
         }))

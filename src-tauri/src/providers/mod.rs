@@ -19,8 +19,13 @@ pub struct CliInvocation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeTransport {
     Argv,
-    StdinJsonRpc { payload: String },
-    PtySlashCommand { command: String },
+    StdinJsonRpc {
+        payload: String,
+    },
+    PtySlashCommand {
+        pre_command: Option<String>,
+        command: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

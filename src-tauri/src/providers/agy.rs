@@ -255,6 +255,7 @@ impl ProviderAdapter for AgyAdapter {
                 cwd: sandbox_dir.to_path_buf(),
             },
             transport: ProbeTransport::PtySlashCommand {
+                pre_command: Some("/clear\r".to_string()),
                 command: "/usage\r".to_string(),
             },
         }))
@@ -288,6 +289,7 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
     }
 
     let mut account_email: Option<String> = None;
+    let mut plan_tier: Option<String> = None;
     let mut quota_groups: Vec<ModelQuotaGroup> = Vec::new();
     let mut current_group_idx: Option<usize> = None;
     let mut current_bucket: Option<&'static str> = None; // "5h" | "weekly"
@@ -302,9 +304,12 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
         if account_email.is_none() {
             if let Some(pos) = lower.find("account:") {
                 let candidate = line[pos + "account:".len()..].trim();
-                let email_token = candidate.split_whitespace().next().unwrap_or_default();
-                if email_token.contains('@') {
-                    account_email = Some(email_token.to_string());
+                let (e, t) = parse_email_and_tier_segment(candidate);
+                if e.is_some() {
+                    account_email = e;
+                }
+                if plan_tier.is_none() && t.is_some() {
+                    plan_tier = t;
                 }
             }
         }
@@ -422,9 +427,13 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
         });
     }
 
-    // 若模态框内未捕获到 `Account:` 行，回退读取顶部 `Antigravity CLI` 欢迎区显示的用户邮箱
+    // 从顶部 `Antigravity CLI` / `/clear` 横幅补齐用户邮箱与订阅档位（例如 `user@example.com (Google AI Ultra)`）
+    let (banner_email, banner_tier) = extract_agy_banner_identity(&cleaned);
     if account_email.is_none() {
-        account_email = extract_agy_banner_email(&cleaned);
+        account_email = banner_email;
+    }
+    if plan_tier.is_none() {
+        plan_tier = banner_tier;
     }
 
     let min_5h = quota_groups
@@ -481,25 +490,48 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
         weekly_remaining_percent: min_weekly,
         next_reset_at: soonest_future_5h_reset,
         account_email,
-        plan_tier: None,
+        plan_tier,
         quota_groups,
         summary,
     }
 }
 
-fn extract_agy_banner_email(cleaned: &str) -> Option<String> {
+/// 解析形如 `user@example.com (Google AI Ultra)` 的行文本，仅在同含邮箱时提取括号内订阅档位，返回 `(email, plan_tier)`。
+fn parse_email_and_tier_segment(text: &str) -> (Option<String>, Option<String>) {
+    let mut email = None;
+    for tok in text.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| !c.is_ascii_graphic() || c == ',');
+        if clean.contains('@') && clean.contains('.') {
+            email = Some(clean.to_string());
+            break;
+        }
+    }
+    let tier = email.as_deref().and_then(|em| {
+        let after_email = text.find(em).map(|idx| &text[idx + em.len()..]).unwrap_or("");
+        let open = after_email.find('(')?;
+        let close_rel = after_email[open + 1..].find(')')?;
+        let inner = after_email[open + 1..open + 1 + close_rel].trim();
+        (!inner.is_empty()).then(|| inner.to_string())
+    });
+    (email, tier)
+}
+
+fn extract_agy_banner_identity(cleaned: &str) -> (Option<String>, Option<String>) {
     let lines: Vec<&str> = cleaned.lines().collect();
+    let mut best_email = None;
+    let mut best_tier = None;
     for (i, line) in lines.iter().enumerate() {
         if line.to_ascii_lowercase().contains("antigravity cli") {
-            for candidate_line in lines.iter().skip(i).take(4) {
-                for tok in candidate_line.split_whitespace() {
-                    let clean_tok = tok.trim_matches(|c: char| !c.is_ascii_graphic() || c == ',');
-                    if clean_tok.contains('@') && clean_tok.contains('.') {
-                        return Some(clean_tok.to_string());
-                    }
+            for candidate_line in lines.iter().skip(i).take(5) {
+                let (e, t) = parse_email_and_tier_segment(candidate_line);
+                if e.is_some() {
+                    best_email = e;
+                }
+                if t.is_some() {
+                    best_tier = t;
                 }
             }
         }
     }
-    None
+    (best_email, best_tier)
 }

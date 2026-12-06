@@ -1,6 +1,6 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
 
-use crate::models::{AccountProfile, StrategyTemplate, TriggerMode, WindowStatus};
+use crate::models::{AccountProfile, QuotaBucketInfo, StrategyTemplate, TokenUsage, TriggerMode, WindowStatus};
 use crate::providers::get_adapter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,4 +228,65 @@ pub fn evaluate_auto_trigger<Tz: TimeZone>(
         window_key: key,
         reason: policy.1,
     }
+}
+
+/// 若 CLI 报告该模型组已持有未来的 `reset_at`（说明窗口正在计时），即使余量近似 100% 也绝不重复触发；
+/// 仅当余量 >=99.9% 且明确未开窗（`unstarted`）或倒计时已到期/刚从消耗态重置回满额时返回 true。
+pub fn should_trigger_group_bucket(
+    prev: Option<&QuotaBucketInfo>,
+    curr: &QuotaBucketInfo,
+    now: DateTime<Utc>,
+) -> bool {
+    if curr.remaining_percent < 99.9 {
+        return false;
+    }
+    let has_future_reset = parse_rfc3339_utc(curr.reset_at.as_deref())
+        .map(|dt| dt > now)
+        .unwrap_or(false);
+    if has_future_reset {
+        return false;
+    }
+    if curr.unstarted {
+        return true;
+    }
+    if prev.map(|p| p.remaining_percent < 99.9).unwrap_or(false) {
+        return true;
+    }
+    true
+}
+
+pub fn slugify_group(name: &str) -> String {
+    let s: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s.trim_matches('-').to_string()
+}
+
+pub fn format_policy_block_reason(acc: &AccountProfile, code: &'static str) -> Option<String> {
+    match code {
+        "weekend_quiet" => Some("策略限制：仅工作日激活（当前周末休眠中）".to_string()),
+        "outside_active_hours" => Some(format!(
+            "策略限制：当前不在活跃时段 {}-{}",
+            acc.active_start_hhmm, acc.active_end_hhmm
+        )),
+        "outside_scheduled_slot" => Some("定时模式：等待下一个 HH:MM 触发点".to_string()),
+        "global_mode_blocked" => Some("全局处于手动或暂停模式".to_string()),
+        "account_mode_manual_or_paused" => Some("当前账号处于手动/暂停模式".to_string()),
+        _ => None,
+    }
+}
+
+pub fn format_usage_summary(usage: &TokenUsage) -> String {
+    let mut parts = Vec::new();
+    if let Some(t) = usage.total_tokens {
+        parts.push(format!("{t} tokens"));
+    } else if let (Some(i), Some(o)) = (usage.input_tokens, usage.output_tokens) {
+        parts.push(format!("in:{i} out:{o}"));
+    }
+    if let Some(c) = usage.cost_usd {
+        parts.push(format!("${c:.4}"));
+    }
+    parts.join(" · ")
 }

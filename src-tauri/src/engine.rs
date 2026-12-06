@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Local, Utc};
+use chrono::{Duration, Local, Utc};
 use tauri::{AppHandle, Emitter};
 
 use crate::cli_runner::{run_cli_invocation, run_jsonrpc_invocation};
 use crate::db::{AuditLogRecord, DbHandle};
-use crate::models::{AccountProfile, AccountView, DashboardSnapshot, QuotaBucketInfo, TokenUsage};
+use crate::models::{AccountProfile, AccountView, DashboardSnapshot};
 use crate::notify::dispatch_notification;
 use crate::providers::isolation::ensure_empty_sandbox_dir;
 use crate::providers::{
@@ -19,8 +19,9 @@ use crate::pulse::{
     detect_newly_reset_providers, fetch_pulse_json, PulseSyncOutcome, BUILTIN_PULSE_URL,
 };
 use crate::scheduler::{
-    evaluate_account_window, evaluate_auto_trigger, is_auto_policy_permitted, parse_rfc3339_utc,
-    should_trigger_after_probe, AutoDecision,
+    evaluate_account_window, evaluate_auto_trigger, format_policy_block_reason,
+    format_usage_summary, is_auto_policy_permitted, parse_rfc3339_utc, should_trigger_after_probe,
+    should_trigger_group_bucket, slugify_group, AutoDecision,
 };
 
 pub struct DesktopEngine {
@@ -584,10 +585,13 @@ impl DesktopEngine {
             ProbeTransport::StdinJsonRpc { payload } => {
                 run_jsonrpc_invocation(&spec.invocation, &payload, 15).await?
             }
-            ProbeTransport::PtySlashCommand { command } => {
+            ProbeTransport::PtySlashCommand {
+                pre_command,
+                command,
+            } => {
                 let inv = spec.invocation.clone();
                 let (pty_code, pty_out) = tokio::task::spawn_blocking(move || {
-                    run_pty_slash_probe(&inv, &command, 14)
+                    run_pty_slash_probe(&inv, pre_command.as_deref(), &command, 16)
                 })
                 .await
                 .map_err(|e| format!("PTY probe task failed: {e}"))??;
@@ -737,65 +741,4 @@ impl DesktopEngine {
         }
         Ok(outcome)
     }
-}
-
-/// 若 CLI 报告该模型组已持有未来的 `reset_at`（说明窗口正在计时），即使余量近似 100% 也绝不重复触发；
-/// 仅当余量 >=99.9% 且明确未开窗（`unstarted`）或倒计时已到期/刚从消耗态重置回满额时返回 true。
-fn should_trigger_group_bucket(
-    prev: Option<&QuotaBucketInfo>,
-    curr: &QuotaBucketInfo,
-    now: DateTime<Utc>,
-) -> bool {
-    if curr.remaining_percent < 99.9 {
-        return false;
-    }
-    let has_future_reset = parse_rfc3339_utc(curr.reset_at.as_deref())
-        .map(|dt| dt > now)
-        .unwrap_or(false);
-    if has_future_reset {
-        return false;
-    }
-    if curr.unstarted {
-        return true;
-    }
-    if prev.map(|p| p.remaining_percent < 99.9).unwrap_or(false) {
-        return true;
-    }
-    true
-}
-
-fn slugify_group(name: &str) -> String {
-    let s: String = name
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    s.trim_matches('-').to_string()
-}
-
-fn format_policy_block_reason(acc: &AccountProfile, code: &'static str) -> Option<String> {
-    match code {
-        "weekend_quiet" => Some("策略限制：仅工作日激活（当前周末休眠中）".to_string()),
-        "outside_active_hours" => Some(format!(
-            "策略限制：当前不在活跃时段 {}-{}",
-            acc.active_start_hhmm, acc.active_end_hhmm
-        )),
-        "outside_scheduled_slot" => Some("定时模式：等待下一个 HH:MM 触发点".to_string()),
-        "global_mode_blocked" => Some("全局处于手动或暂停模式".to_string()),
-        "account_mode_manual_or_paused" => Some("当前账号处于手动/暂停模式".to_string()),
-        _ => None,
-    }
-}
-
-fn format_usage_summary(usage: &TokenUsage) -> String {
-    let mut parts = Vec::new();
-    if let Some(t) = usage.total_tokens {
-        parts.push(format!("{t} tokens"));
-    } else if let (Some(i), Some(o)) = (usage.input_tokens, usage.output_tokens) {
-        parts.push(format!("in:{i} out:{o}"));
-    }
-    if let Some(c) = usage.cost_usd {
-        parts.push(format!("${c:.4}"));
-    }
-    parts.join(" · ")
 }
