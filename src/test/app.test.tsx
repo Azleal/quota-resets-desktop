@@ -1,0 +1,251 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { desktopApi, normalizeSafeOfficialUrl, type DesktopApi } from "../lib/tauri";
+import type { AccountProfile, AppSettings, DashboardSnapshot } from "../types";
+
+function makeSnapshot(): DashboardSnapshot {
+  return {
+    settings: {
+      globalMode: "auto",
+      dryRun: true,
+      pulseUrl: "https://quota-resets.com/api/v1/pulse.json",
+      rssUrl: "https://quota-resets.com/rss.xml",
+      useRssFallback: false,
+      pollIntervalSeconds: 180,
+      osNotifications: true,
+      webhookUrl: "",
+      locale: "en",
+      theme: "dark",
+    },
+    accounts: [
+      {
+        id: "claude-main",
+        providerId: "claude",
+        alias: "Claude Main",
+        isolationDir: "~/.quota-resets-desktop/profiles/claude/main",
+        workspaceDir: null,
+        triggerMode: "auto",
+        template: "workday_prewarm",
+        activeStartHhmm: "07:30",
+        activeEndHhmm: "21:30",
+        weekdaysOnly: true,
+        scheduledTimes: ["08:00"],
+        windowDurationMinutes: 300,
+        promptText: ".",
+        windowStartedAt: null,
+        nextResetAt: null,
+        exhausted: false,
+        circuitBroken: true,
+        circuitReason: "Rate limit reached",
+        lastWarmupAt: null,
+        lastProbeAt: null,
+        status: "ready_idle",
+        remainingSeconds: 0,
+        supportsAutoWarmup: true,
+        isolationEnvVar: "CLAUDE_CONFIG_DIR",
+        officialDetailUrl: "https://quota-resets.com/providers/claude",
+      },
+      {
+        id: "grok-1",
+        providerId: "grok",
+        alias: "Grok Weekly",
+        isolationDir: "",
+        workspaceDir: null,
+        triggerMode: "manual",
+        template: "notify_only",
+        activeStartHhmm: "00:00",
+        activeEndHhmm: "23:59",
+        weekdaysOnly: false,
+        scheduledTimes: [],
+        windowDurationMinutes: 0,
+        promptText: "",
+        windowStartedAt: null,
+        nextResetAt: null,
+        exhausted: false,
+        circuitBroken: false,
+        circuitReason: null,
+        lastWarmupAt: null,
+        lastProbeAt: null,
+        status: "fixed_auto",
+        remainingSeconds: null,
+        supportsAutoWarmup: false,
+        isolationEnvVar: null,
+        officialDetailUrl: "https://quota-resets.com/providers/grok",
+      },
+    ],
+    pulses: [
+      {
+        providerId: "claude",
+        displayName: "Claude Code",
+        latestResetId: "ev-1",
+        latestResetAt: "2026-12-05T10:00:00.000Z",
+        resetType: "regular",
+        latestEventAt: "2026-12-05T10:00:00.000Z",
+        latestEventKind: "reset",
+        outageStatus: "operational",
+        detailUrl: "https://quota-resets.com/providers/claude",
+      },
+    ],
+    logs: [
+      {
+        id: 1,
+        createdAt: "2026-12-06T00:00:00.000Z",
+        accountId: "claude-main",
+        providerId: "claude",
+        action: "warmup_dry_run",
+        outcome: "ok",
+        message: "Simulated ping in empty sandbox",
+        durationMs: 0,
+      },
+    ],
+    lastPulseSyncAt: "2026-12-06T00:00:00.000Z",
+    lastPulseStatus: "304 Not Modified",
+  };
+}
+
+function makeMockApi(): DesktopApi {
+  let state = makeSnapshot();
+  return {
+    getDashboard: vi.fn(() => Promise.resolve(state)),
+    upsertAccount: vi.fn((acc: AccountProfile) => {
+      state = {
+        ...state,
+        accounts: [
+          ...state.accounts.filter((a) => a.id !== acc.id),
+          {
+            ...acc,
+            status: "unknown",
+            remainingSeconds: null,
+            supportsAutoWarmup: acc.providerId !== "grok",
+            isolationEnvVar: acc.providerId === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR",
+            officialDetailUrl: `https://quota-resets.com/providers/${acc.providerId}`,
+          },
+        ],
+      };
+      return Promise.resolve(state);
+    }),
+    deleteAccount: vi.fn((id: string) => {
+      state = { ...state, accounts: state.accounts.filter((a) => a.id !== id) };
+      return Promise.resolve(state);
+    }),
+    resetCircuitBreaker: vi.fn((id: string) => {
+      state = {
+        ...state,
+        accounts: state.accounts.map((a) =>
+          a.id === id ? { ...a, circuitBroken: false, circuitReason: null } : a,
+        ),
+      };
+      return Promise.resolve(state);
+    }),
+    calibrateAccountWindow: vi.fn((input) => {
+      state = {
+        ...state,
+        accounts: state.accounts.map((a) =>
+          a.id === input.accountId
+            ? {
+                ...a,
+                windowStartedAt: input.windowStartedAt,
+                nextResetAt: input.nextResetAt,
+                exhausted: input.exhausted,
+              }
+            : a,
+        ),
+      };
+      return Promise.resolve(state);
+    }),
+    triggerAccountNow: vi.fn(() => Promise.resolve("[Dry-Run] triggered")),
+    probeAccountUsage: vi.fn(() => Promise.resolve("ok")),
+    setGlobalMode: vi.fn((mode) => {
+      state = { ...state, settings: { ...state.settings, globalMode: mode } };
+      return Promise.resolve(state);
+    }),
+    updateSettings: vi.fn((settings: AppSettings) => {
+      state = { ...state, settings };
+      return Promise.resolve(state);
+    }),
+    syncPulseNow: vi.fn(() => Promise.resolve(state)),
+    testWebhook: vi.fn(() => Promise.resolve("Webhook sent OK")),
+    openExternalUrl: vi.fn(() => Promise.resolve()),
+  };
+}
+
+describe("Quota Resets Desktop UI & Security", () => {
+  it("validates external URLs strictly against quota-resets.com HTTPS", async () => {
+    expect(normalizeSafeOfficialUrl("https://quota-resets.com/providers/claude")).toBe(
+      "https://quota-resets.com/providers/claude",
+    );
+    expect(normalizeSafeOfficialUrl("javascript:alert(1)")).toBeNull();
+    expect(normalizeSafeOfficialUrl("https://evil.example/providers/claude")).toBeNull();
+    await expect(desktopApi.openExternalUrl("javascript:alert(1)")).rejects.toThrow(/Only https:\/\/quota-resets\.com/);
+  });
+
+  it("supports multi-account non-ASCII aliases, trigger/breaker/calibration, templates, notifications, and logs", async () => {
+    const api = makeMockApi();
+    render(<App api={api} />);
+
+    expect(await screen.findByText("Claude Main")).toBeInTheDocument();
+    expect(screen.getByText("Grok Weekly")).toBeInTheDocument();
+
+    // Jump to quota-resets.com details; reset breaker & trigger manually
+    fireEvent.click(screen.getByRole("button", { name: /Claude Main Details/i }));
+    expect(api.openExternalUrl).toHaveBeenCalledWith("https://quota-resets.com/providers/claude");
+    expect(screen.getAllByRole("button", { name: "Trigger Now" })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset Breaker" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Rate limit reached")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger Now" }));
+    expect(await screen.findByText("[Dry-Run] triggered")).toBeInTheDocument();
+
+    // Calibrate modal submits updated window state
+    fireEvent.click(screen.getAllByRole("button", { name: "Calibrate" })[0]!);
+    fireEvent.click(screen.getByLabelText("Quota Exhausted"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(api.calibrateAccountWindow).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: "claude-main", exhausted: true }),
+      );
+    });
+
+    // Two distinct non-ASCII aliases must not collide on account ID
+    for (const alias of ["工作号 2", "个人号 2"]) {
+      fireEvent.click(screen.getByRole("button", { name: "+ Add Account" }));
+      fireEvent.change(screen.getByPlaceholderText(/Codex Work/i), { target: { value: alias } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText(alias)).toBeInTheDocument();
+    }
+    const upsertMock = api.upsertAccount as ReturnType<typeof vi.fn>;
+    expect(upsertMock.mock.calls[0]![0].id).not.toBe(upsertMock.mock.calls[1]![0].id);
+
+    // Schedules tab: toggle Dry-Run off and confirm Notifications save preserves dryRun: false
+    fireEvent.click(screen.getByRole("button", { name: "Schedules" }));
+    fireEvent.click(screen.getByRole("checkbox"));
+    await waitFor(() => {
+      expect(api.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ dryRun: false }));
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Sync & Alerts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Webhook" }));
+    expect(await screen.findByText("Webhook sent OK")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(api.updateSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ dryRun: false }),
+      );
+    });
+
+    // Audit Logs tab renders entry; Accounts tab deletes an account cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Audit Logs" }));
+    expect(screen.getByText("Simulated ping in empty sandbox")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
+    const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
+    fireEvent.click(deleteButtons[0]!);
+    await waitFor(() => {
+      expect(api.deleteAccount).toHaveBeenCalled();
+    });
+  });
+});

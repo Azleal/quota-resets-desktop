@@ -1,0 +1,206 @@
+use std::sync::Arc;
+
+use chrono::{Duration, Utc};
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::engine::DesktopEngine;
+use crate::models::{AccountProfile, AppSettings, DashboardSnapshot, TriggerMode};
+use crate::notify::send_webhook;
+use crate::providers::isolation::validate_profile_dir;
+use crate::pulse::validate_feed_url;
+use crate::tray::refresh_tray_menu;
+
+fn is_allowed_external_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "quota-resets.com" | "www.quota-resets.com"
+    )
+}
+
+#[tauri::command]
+pub fn get_dashboard(engine: State<'_, Arc<DesktopEngine>>) -> Result<DashboardSnapshot, String> {
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn upsert_account(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    mut account: AccountProfile,
+) -> Result<DashboardSnapshot, String> {
+    if account.id.trim().is_empty() || account.alias.trim().is_empty() {
+        return Err("Account id and alias are required.".to_string());
+    }
+    let _ = validate_profile_dir(&account.isolation_dir)?;
+    if let Some(ws) = account.workspace_dir.as_deref() {
+        let _ = validate_profile_dir(ws)?;
+    }
+    account.prompt_text = crate::providers::sanitized_prompt(&account.prompt_text);
+    engine.db.upsert_account(&account)?;
+    refresh_tray_menu(&app, &engine);
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn delete_account(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    account_id: String,
+) -> Result<DashboardSnapshot, String> {
+    engine.db.clear_locks_for_account(&account_id)?;
+    engine.db.delete_account(&account_id)?;
+    refresh_tray_menu(&app, &engine);
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn reset_circuit_breaker(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    account_id: String,
+) -> Result<DashboardSnapshot, String> {
+    if !engine.db.reset_circuit_breaker(&account_id)? {
+        return Err("Account not found".to_string());
+    }
+    engine.db.clear_locks_for_account(&account_id)?;
+    refresh_tray_menu(&app, &engine);
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn calibrate_account_window(
+    engine: State<'_, Arc<DesktopEngine>>,
+    account_id: String,
+    window_started_at: Option<String>,
+    next_reset_at: Option<String>,
+    exhausted: bool,
+) -> Result<DashboardSnapshot, String> {
+    let started = window_started_at.filter(|s| !s.trim().is_empty());
+    let mut next_at = next_reset_at.filter(|s| !s.trim().is_empty());
+    let accounts = engine.db.list_accounts()?;
+    let target = accounts
+        .iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| "Account not found".to_string())?;
+
+    if next_at.is_none() && started.is_some() && target.window_duration_minutes > 0 {
+        if let Some(start_dt) = crate::scheduler::parse_rfc3339_utc(started.as_deref()) {
+            next_at = Some(
+                (start_dt + Duration::minutes(i64::from(target.window_duration_minutes))).to_rfc3339(),
+            );
+        }
+    }
+    if !engine.db.calibrate_window(
+        &account_id,
+        started.as_deref(),
+        next_at.as_deref(),
+        exhausted,
+    )? {
+        return Err("Account not found".to_string());
+    }
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub async fn trigger_account_now(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    account_id: String,
+) -> Result<String, String> {
+    let accounts = engine.db.list_accounts()?;
+    let acc = accounts
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| "Account not found".to_string())?;
+    let settings = engine.db.get_settings()?;
+    let manual_key = format!("{}:manual:{}", acc.id, Utc::now().timestamp_millis());
+    let msg = engine
+        .execute_warmup(Some(&app), &acc, &manual_key, "manual_trigger", settings.dry_run)
+        .await?;
+    refresh_tray_menu(&app, &engine);
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn probe_account_usage(
+    engine: State<'_, Arc<DesktopEngine>>,
+    account_id: String,
+) -> Result<String, String> {
+    let accounts = engine.db.list_accounts()?;
+    let acc = accounts
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| "Account not found".to_string())?;
+    let outcome = engine.probe_account(&acc).await?;
+    Ok(format!("{outcome:?}"))
+}
+
+#[tauri::command]
+pub fn set_global_mode(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    mode: TriggerMode,
+) -> Result<DashboardSnapshot, String> {
+    engine.db.set_global_mode_atomic(mode)?;
+    refresh_tray_menu(&app, &engine);
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn update_settings(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    mut settings: AppSettings,
+) -> Result<DashboardSnapshot, String> {
+    settings.pulse_url = validate_feed_url(&settings.pulse_url)?;
+    settings.rss_url = validate_feed_url(&settings.rss_url)?;
+    if !settings.webhook_url.trim().is_empty() {
+        settings.webhook_url = validate_feed_url(&settings.webhook_url)?;
+    }
+    settings.poll_interval_seconds = settings.poll_interval_seconds.clamp(60, 3600);
+    engine.db.save_settings(&settings)?;
+    refresh_tray_menu(&app, &engine);
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub async fn sync_pulse_now(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+) -> Result<DashboardSnapshot, String> {
+    engine.sync_pulse(Some(&app)).await?;
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub async fn test_webhook(
+    engine: State<'_, Arc<DesktopEngine>>,
+    webhook_url: String,
+) -> Result<String, String> {
+    send_webhook(
+        &engine.http,
+        &webhook_url,
+        "Quota Resets Desktop 测试通知",
+        "Webhook 通道工作正常，本地消息送达验证成功。",
+    )
+    .await?;
+    Ok("测试通知已发送成功".to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "Invalid URL".to_string())?;
+    let host = parsed.host_str().unwrap_or_default();
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || !is_allowed_external_host(host)
+    {
+        return Err("Only https://quota-resets.com URLs are permitted.".to_string());
+    }
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| format!("open browser: {e}"))
+}

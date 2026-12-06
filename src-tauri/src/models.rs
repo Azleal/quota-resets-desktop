@@ -1,0 +1,177 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderId {
+    Claude,
+    Codex,
+    Agy,
+    Grok,
+}
+
+impl ProviderId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+            Self::Grok => "grok",
+        }
+    }
+
+    pub fn from_str_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "agy" => Some(Self::Agy),
+            "grok" => Some(Self::Grok),
+            _ => None,
+        }
+    }
+
+    pub fn detail_url(self) -> String {
+        format!("https://quota-resets.com/providers/{}", self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerMode {
+    Auto,
+    Scheduled,
+    Manual,
+    Paused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyTemplate {
+    WorkdayPrewarm,
+    AlwaysRolling,
+    ScheduledTimes,
+    NotifyOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowStatus {
+    ActiveCounting,
+    ReadyIdle,
+    ExhaustedWaiting,
+    FixedAuto,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProfile {
+    pub id: String,
+    pub provider_id: ProviderId,
+    pub alias: String,
+    pub isolation_dir: String,
+    pub workspace_dir: Option<String>,
+    pub trigger_mode: TriggerMode,
+    pub template: StrategyTemplate,
+    pub active_start_hhmm: String,
+    pub active_end_hhmm: String,
+    pub weekdays_only: bool,
+    pub scheduled_times: Vec<String>,
+    pub window_duration_minutes: u32,
+    pub prompt_text: String,
+    pub window_started_at: Option<String>,
+    pub next_reset_at: Option<String>,
+    pub exhausted: bool,
+    pub circuit_broken: bool,
+    pub circuit_reason: Option<String>,
+    pub last_warmup_at: Option<String>,
+    pub last_probe_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountView {
+    #[serde(flatten)]
+    pub profile: AccountProfile,
+    pub status: WindowStatus,
+    pub remaining_seconds: Option<i64>,
+    pub supports_auto_warmup: bool,
+    pub isolation_env_var: Option<String>,
+    pub official_detail_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub global_mode: TriggerMode,
+    pub dry_run: bool,
+    pub pulse_url: String,
+    pub rss_url: String,
+    pub use_rss_fallback: bool,
+    pub poll_interval_seconds: u64,
+    pub os_notifications: bool,
+    pub webhook_url: String,
+    pub locale: String,
+    pub theme: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            global_mode: TriggerMode::Auto,
+            dry_run: true,
+            pulse_url: "https://quota-resets.com/api/v1/pulse.json".to_string(),
+            rss_url: "https://quota-resets.com/rss.xml".to_string(),
+            use_rss_fallback: false,
+            poll_interval_seconds: 180,
+            os_notifications: true,
+            webhook_url: String::new(),
+            locale: "zh".to_string(),
+            theme: "dark".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PulseProviderState {
+    pub provider_id: String,
+    pub display_name: String,
+    pub latest_reset_id: Option<String>,
+    pub latest_reset_at: Option<String>,
+    pub reset_type: Option<String>,
+    pub latest_event_at: Option<String>,
+    pub latest_event_kind: Option<String>,
+    pub outage_status: String,
+    pub detail_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PulseResponsePayload {
+    pub schema_version: u32,
+    pub providers: Vec<PulseProviderState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogEntry {
+    pub id: i64,
+    pub created_at: String,
+    pub account_id: Option<String>,
+    pub provider_id: String,
+    pub action: String,
+    pub outcome: String,
+    pub message: String,
+    pub duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardSnapshot {
+    pub settings: AppSettings,
+    pub accounts: Vec<AccountView>,
+    pub pulses: Vec<PulseProviderState>,
+    pub logs: Vec<AuditLogEntry>,
+    pub last_pulse_sync_at: Option<String>,
+    pub last_pulse_status: Option<String>,
+}
