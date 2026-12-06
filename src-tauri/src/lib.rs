@@ -112,11 +112,19 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Quota Resets Desktop");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } if !has_visible_windows => {
+            tray::show_main_window(app_handle);
+        }
+        RunEvent::Exit => {
             if let Some(pty_mgr) = app_handle.try_state::<Arc<AuthPtyManager>>() {
                 pty_mgr.close_all();
             }
         }
+        _ => {}
     });
 }

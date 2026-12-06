@@ -52,7 +52,10 @@ export function AuthTerminalModal({
       try {
         term = new Terminal({
           cursorBlink: true,
-          fontSize: 13,
+          fontSize: 12,
+          lineHeight: 1.2,
+          scrollback: 3000,
+          scrollOnUserInput: true,
           convertEol: true,
           theme: {
             background: "#0d1117",
@@ -71,8 +74,10 @@ export function AuthTerminalModal({
       }
     }
 
-    const cols = term?.cols ?? 90;
-    const rows = term?.rows ?? 24;
+    const getDims = () => ({
+      cols: Math.max(80, term?.cols ?? 110),
+      rows: Math.max(30, term?.rows ?? 36),
+    });
 
     if (hostRef.current && typeof ResizeObserver !== "undefined" && term && fitAddon) {
       resizeObserver = new ResizeObserver(() => {
@@ -89,6 +94,21 @@ export function AuthTerminalModal({
     }
 
     async function bootSession() {
+      // 等待一帧让大尺寸弹窗布局稳定后再测算列数/行数，避免 AGY URL 换行或隐藏输入行
+      await new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => resolve());
+        } else {
+          resolve();
+        }
+      });
+      try {
+        fitAddon?.fit();
+      } catch {
+        // ignore in jsdom
+      }
+      const { cols, rows } = getDims();
+
       // 必须先绑定事件监听器再拉起 PTY，避免错过初始屏幕输出或在快速卸载时泄漏监听器
       if (isTauriRuntime()) {
         const [uOut, uExit] = await Promise.all([
@@ -191,7 +211,9 @@ export function AuthTerminalModal({
           </p>
         ) : null}
 
-        <div ref={hostRef} className="xterm-host" data-testid="auth-xterm-host" />
+        <div className="xterm-frame">
+          <div ref={hostRef} className="xterm-host" data-testid="auth-xterm-host" />
+        </div>
 
         {verifying ? (
           <div className="verifying-banner" role="status" aria-live="polite">

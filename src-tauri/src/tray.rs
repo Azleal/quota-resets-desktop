@@ -121,8 +121,12 @@ fn set_mode(app: &AppHandle, engine: &DesktopEngine, mode: TriggerMode) {
 
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let was_hidden = !window.is_visible().unwrap_or(false);
         let _ = window.unminimize();
         let _ = window.show();
+        if was_hidden {
+            let _ = window.center();
+        }
         let _ = window.set_focus();
     }
 }
