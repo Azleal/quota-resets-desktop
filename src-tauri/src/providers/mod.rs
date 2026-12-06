@@ -6,7 +6,7 @@ pub mod isolation;
 
 use std::path::{Path, PathBuf};
 
-use crate::models::{AccountProfile, ProviderId, TokenUsage};
+use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, TokenUsage};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliInvocation {
@@ -36,6 +36,9 @@ pub enum ProbeOutcome {
         remaining_percent: Option<f64>,
         weekly_remaining_percent: Option<f64>,
         next_reset_at: Option<String>,
+        account_email: Option<String>,
+        plan_tier: Option<String>,
+        quota_groups: Vec<ModelQuotaGroup>,
         summary: String,
     },
     Unsupported,
@@ -65,6 +68,15 @@ pub trait ProviderAdapter: Send + Sync {
         sandbox_dir: &Path,
     ) -> Result<CliInvocation, String>;
 
+    fn build_warmup_command_for_model(
+        &self,
+        account: &AccountProfile,
+        sandbox_dir: &Path,
+        _model: Option<&str>,
+    ) -> Result<CliInvocation, String> {
+        self.build_warmup_command(account, sandbox_dir)
+    }
+
     fn parse_warmup_usage(&self, _stdout: &str) -> TokenUsage {
         TokenUsage::default()
     }
@@ -74,6 +86,18 @@ pub trait ProviderAdapter: Send + Sync {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<CliInvocation, String>;
+
+    fn build_identity_command(
+        &self,
+        _account: &AccountProfile,
+        _sandbox_dir: &Path,
+    ) -> Result<Option<CliInvocation>, String> {
+        Ok(None)
+    }
+
+    fn parse_identity_stdout(&self, _stdout: &str) -> (Option<String>, Option<String>) {
+        (None, None)
+    }
 
     fn build_probe_spec(
         &self,
@@ -94,6 +118,9 @@ pub trait ProviderAdapter: Send + Sync {
                 remaining_percent: None,
                 weekly_remaining_percent: None,
                 next_reset_at: None,
+                account_email: None,
+                plan_tier: None,
+                quota_groups: Vec::new(),
                 summary: trimmed.chars().take(160).collect(),
             }
         }
@@ -165,7 +192,7 @@ pub fn strip_ansi(raw: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     chars.next();
-                    while let Some(c) = chars.next() {
+                    for c in chars.by_ref() {
                         if ('@'..='~').contains(&c) {
                             break;
                         }

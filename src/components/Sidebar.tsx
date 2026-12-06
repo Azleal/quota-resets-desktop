@@ -1,6 +1,6 @@
 import { MESSAGES, type Locale } from "../lib/i18n";
 
-export type NavTab = "overview" | "accounts" | "templates" | "notifications" | "logs";
+export type NavTab = "overview" | "accounts" | "notifications" | "logs";
 
 export interface SidebarProps {
   activeTab: NavTab;
@@ -15,7 +15,6 @@ export interface SidebarProps {
 const NAV_ITEMS: ReadonlyArray<{ id: NavTab; labelKey: keyof (typeof MESSAGES)["zh"] }> = [
   { id: "overview", labelKey: "navOverview" },
   { id: "accounts", labelKey: "navAccounts" },
-  { id: "templates", labelKey: "navTemplates" },
   { id: "notifications", labelKey: "navNotifications" },
   { id: "logs", labelKey: "navLogs" },
 ];

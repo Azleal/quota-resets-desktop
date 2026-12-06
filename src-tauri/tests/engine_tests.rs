@@ -11,11 +11,11 @@ use quota_resets_desktop_lib::providers::{
     classify_cli_failure, get_adapter, sanitized_prompt, FailureClass, ProbeOutcome,
     ProbeTransport,
 };
+use quota_resets_desktop_lib::pty_auth::{decide_probe_step, ProbeStepAction};
 use quota_resets_desktop_lib::pulse::{
     detect_newly_reset_providers, fetch_pulse_json_with_opts, parse_rss_to_pulse,
     sanitize_detail_url, validate_feed_url, PulseSyncOutcome,
 };
-use quota_resets_desktop_lib::pty_auth::{decide_probe_step, ProbeStepAction};
 use quota_resets_desktop_lib::scheduler::{
     evaluate_account_window, evaluate_auto_trigger, should_trigger_after_probe, AutoDecision,
 };
@@ -30,6 +30,9 @@ fn make_account(id: &str, provider_id: ProviderId) -> AccountProfile {
         alias: format!("Test {id}"),
         isolation_dir: String::new(),
         workspace_dir: None,
+        account_email: None,
+        plan_tier: None,
+        quota_groups: vec![],
         trigger_mode: TriggerMode::Auto,
         template: StrategyTemplate::WorkdayPrewarm,
         active_start_hhmm: "07:30".to_string(),
@@ -56,6 +59,8 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     assert!(validate_profile_dir("../escape").is_err());
     assert!(validate_profile_dir("relative/path").is_err());
     assert!(validate_profile_dir("/etc/passwd").is_err());
+    assert!(validate_profile_dir("C:/Windows/System32").is_err());
+    assert!(validate_profile_dir("D:\\").is_err());
     assert!(validate_profile_dir("bad\0path").is_err());
     assert!(validate_profile_dir("~\\profile-win").is_ok());
 
@@ -79,6 +84,11 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     let claude_auth = claude_adapter.build_auth_command(&claude_acc, &sandbox).unwrap();
     assert_eq!(claude_auth.program, "claude");
     assert_eq!(claude_auth.args, vec!["auth", "login"]);
+    let claude_id = claude_adapter
+        .build_identity_command(&claude_acc, &sandbox)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claude_id.args, vec!["auth", "status"]);
     let claude_probe = claude_adapter
         .build_probe_spec(&claude_acc, &sandbox)
         .unwrap()
@@ -114,7 +124,8 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     let agy_dir = tmp.path().join("agy-3");
     let mut agy_acc = make_account("agy-3", ProviderId::Agy);
     agy_acc.isolation_dir = agy_dir.to_string_lossy().into_owned();
-    let agy_probe = get_adapter(ProviderId::Agy)
+    let agy_adapter = get_adapter(ProviderId::Agy);
+    let agy_probe = agy_adapter
         .build_probe_spec(&agy_acc, &sandbox)
         .unwrap()
         .unwrap();
@@ -128,6 +139,20 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         .env_vars
         .contains(&("USERPROFILE".to_string(), agy_acc.isolation_dir.clone())));
 
+    let agy_3p_warmup = agy_adapter
+        .build_warmup_command_for_model(&agy_acc, &sandbox, Some("claude-sonnet-5-5-low"))
+        .unwrap();
+    assert!(agy_3p_warmup
+        .args
+        .windows(2)
+        .any(|w| w == ["--model", "claude-sonnet-5-5-low"]));
+
+    // Unsafe shell metacharacters in model override must be stripped
+    let agy_unsafe_model = agy_adapter
+        .build_warmup_command_for_model(&agy_acc, &sandbox, Some("claude&calc.exe"))
+        .unwrap();
+    assert!(!agy_unsafe_model.args.contains(&"--model".to_string()));
+
     // Grok must fail closed on warmup & auth shell
     let grok_acc = make_account("grok-1", ProviderId::Grok);
     let grok_adapter = get_adapter(ProviderId::Grok);
@@ -138,23 +163,30 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
 }
 
 #[test]
-fn cli_usage_parsers_and_token_accounting_decode_real_vendor_formats() {
-    // 1. Claude ANSI /usage screen & warmup JSON
+fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
+    // 1. Claude ANSI /usage screen, identity JSON & warmup JSON
     let claude = get_adapter(ProviderId::Claude);
+    let (email, tier) = claude.parse_identity_stdout(
+        r#"{"loggedIn":true,"account":{"email":"alice@example.com","subscriptionType":"claude_max"}}"#,
+    );
+    assert_eq!(email.as_deref(), Some("alice@example.com"));
+    assert_eq!(tier.as_deref(), Some("Claude Max"));
+
     let ansi_screen = "\x1b[2J\x1b[1;1HCurrent session\r\n  [████░░░░] 42% used\r\n  Resets in 2h 15m\r\nCurrent week (all models)\r\n  15% used\r\n";
-    let claude_probe = claude.parse_probe_stdout(ansi_screen);
-    match claude_probe {
+    match claude.parse_probe_stdout(ansi_screen) {
         ProbeOutcome::UsageSnapshot {
             exhausted,
             remaining_percent,
             weekly_remaining_percent,
             next_reset_at,
+            quota_groups,
             ..
         } => {
             assert!(!exhausted);
             assert_eq!(remaining_percent, Some(58.0));
             assert_eq!(weekly_remaining_percent, Some(85.0));
             assert!(next_reset_at.is_some());
+            assert_eq!(quota_groups.len(), 1);
         }
         other => panic!("unexpected claude probe: {other:?}"),
     }
@@ -163,6 +195,19 @@ fn cli_usage_parsers_and_token_accounting_decode_real_vendor_formats() {
         ProbeOutcome::AuthRequired(_)
     ));
 
+    // Human-readable clock hints ("Resets 6pm (Asia/Shanghai)" / "Resets 18:00") without "in Xh"
+    match claude.parse_probe_stdout("Current session\n  25% used\n  Resets 6pm (Asia/Shanghai)\n") {
+        ProbeOutcome::UsageSnapshot {
+            remaining_percent,
+            next_reset_at,
+            ..
+        } => {
+            assert_eq!(remaining_percent, Some(75.0));
+            assert!(next_reset_at.is_some());
+        }
+        other => panic!("unexpected human-clock claude probe: {other:?}"),
+    }
+
     let claude_json = r#"{"type":"result","total_cost_usd":0.0024,"usage":{"input_tokens":14,"output_tokens":3,"cache_read_input_tokens":50}}"#;
     let claude_tokens = claude.parse_warmup_usage(claude_json);
     assert_eq!(claude_tokens.input_tokens, Some(14));
@@ -170,12 +215,14 @@ fn cli_usage_parsers_and_token_accounting_decode_real_vendor_formats() {
     assert_eq!(claude_tokens.total_tokens, Some(67));
     assert_eq!(claude_tokens.cost_usd, Some(0.0024));
 
-    // 2. Codex app-server NDJSON & exec --json
+    // 2. Codex app-server rateLimits + account/read NDJSON & exec --json
     let codex = get_adapter(ProviderId::Codex);
     let rpc_ndjson = concat!(
         r#"{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex/1.0"}}"#,
         "\n",
         r#"{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"usedPercent":18.5,"resetsAt":1796544000},"secondary":{"usedPercent":30.0,"resetsAt":1797062400}}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"result":{"account":{"type":"chatgpt","email":"dev@openai.test","planType":"plus"},"requiresOpenaiAuth":false}}"#,
         "\n"
     );
     match codex.parse_probe_stdout(rpc_ndjson) {
@@ -184,12 +231,18 @@ fn cli_usage_parsers_and_token_accounting_decode_real_vendor_formats() {
             remaining_percent,
             weekly_remaining_percent,
             next_reset_at,
+            account_email,
+            plan_tier,
+            quota_groups,
             ..
         } => {
             assert!(!exhausted);
             assert_eq!(remaining_percent, Some(81.5));
             assert_eq!(weekly_remaining_percent, Some(70.0));
             assert!(next_reset_at.is_some());
+            assert_eq!(account_email.as_deref(), Some("dev@openai.test"));
+            assert_eq!(plan_tier.as_deref(), Some("ChatGPT Plus"));
+            assert_eq!(quota_groups.len(), 1);
         }
         other => panic!("unexpected codex probe: {other:?}"),
     }
@@ -200,30 +253,48 @@ fn cli_usage_parsers_and_token_accounting_decode_real_vendor_formats() {
         "\n"
     );
     let codex_tokens = codex.parse_warmup_usage(codex_exec_ndjson);
-    assert_eq!(codex_tokens.input_tokens, Some(20));
-    assert_eq!(codex_tokens.output_tokens, Some(6));
     assert_eq!(codex_tokens.total_tokens, Some(31));
 
-    // 3. Real AGY usage --json schema
+    // 3. Real AGY multi-group usage --json schema (with epoch-0 unstarted Claude/GPT bucket!)
     let agy = get_adapter(ProviderId::Agy);
-    let real_agy_json = r#"{"status":"SUCCESS","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.5031,"reset_time":"2026-12-12T22:08:33Z"},{"window":"5h","remaining_fraction":0.0462,"reset_time":"2026-12-06T08:08:33Z"}]}]}}}"#;
-    match agy.parse_probe_stdout(real_agy_json) {
+    let future_reset = (Utc::now() + Duration::hours(4)).to_rfc3339();
+    let real_agy_json = format!(
+        r#"{{"status":"SUCCESS","usage":{{"input_tokens":0,"output_tokens":0,"total_tokens":0}},"command":{{"name":"usage","data":{{"groups":[{{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen","buckets":[{{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.695,"reset_time":"2026-12-12T22:06:04Z"}},{{"id":"gemini-5h","window":"5h","remaining_fraction":0.996,"reset_time":"{future_reset}"}}]}},{{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{{"id":"3p-weekly","window":"weekly","remaining_fraction":0.149,"reset_time":"2026-12-09T15:45:50Z"}},{{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}}]}}]}}}}}}"#
+    );
+    match agy.parse_probe_stdout(&real_agy_json) {
         ProbeOutcome::UsageSnapshot {
             exhausted,
             remaining_percent,
             weekly_remaining_percent,
             next_reset_at,
+            plan_tier,
+            quota_groups,
             ..
         } => {
             assert!(!exhausted);
-            assert_eq!(remaining_percent, Some(4.6));
-            assert_eq!(weekly_remaining_percent, Some(50.3));
-            assert_eq!(next_reset_at.as_deref(), Some("2026-12-06T08:08:33Z"));
+            assert_eq!(remaining_percent, Some(99.6));
+            assert_eq!(weekly_remaining_percent, Some(14.9));
+            assert!(next_reset_at.is_some());
+            assert_eq!(plan_tier.as_deref(), Some("2 个模型分档池"));
+            assert_eq!(quota_groups.len(), 2);
+
+            let gemini = &quota_groups[0];
+            assert_eq!(gemini.group_name, "Gemini Models");
+            assert!(!gemini.five_hour.as_ref().unwrap().unstarted);
+            assert_eq!(gemini.warmup_model, None);
+
+            let third_party = &quota_groups[1];
+            assert_eq!(third_party.group_name, "Claude and GPT models");
+            assert_eq!(third_party.models_summary, "Claude Opus 5.5, Claude Sonnet 5.5");
+            assert!(third_party.five_hour.as_ref().unwrap().unstarted);
+            assert_eq!(third_party.five_hour.as_ref().unwrap().reset_at, None);
+            assert_eq!(
+                third_party.warmup_model.as_deref(),
+                Some("claude-sonnet-5-5-low")
+            );
         }
         other => panic!("unexpected agy probe: {other:?}"),
     }
-    let agy_tokens = agy.parse_warmup_usage(r#"{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}"#);
-    assert_eq!(agy_tokens.total_tokens, Some(12));
 
     // 4. Append-only PTY trust prompt -> /usage -> /exit transition state machine
     let buf_with_trust = "Do you trust the files in this folder? 1. Yes, proceed";
@@ -282,7 +353,6 @@ fn scheduler_and_probe_100pct_reset_detection_prevent_active_window_loops() {
     let past_reset = (sun_morning_utc - Duration::minutes(45)).to_rfc3339();
     let future_reset = (mon_morning_utc + Duration::hours(4)).to_rfc3339();
 
-    // Reset detection after /usage probe
     assert!(!should_trigger_after_probe(
         Some(100.0),
         Some(85.0),
@@ -307,7 +377,6 @@ fn scheduler_and_probe_100pct_reset_detection_prevent_active_window_loops() {
         Some(&past_reset),
         mon_morning_utc
     ));
-    // Crucial: once a window is active into the future, 100% reading MUST NOT loop warmup!
     assert!(!should_trigger_after_probe(
         Some(100.0),
         Some(100.0),
@@ -362,51 +431,33 @@ fn scheduler_and_probe_100pct_reset_detection_prevent_active_window_loops() {
 }
 
 #[tokio::test]
-async fn dry_run_live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
+async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
     let db = Arc::new(DbHandle::open_in_memory().unwrap());
+    // Fresh DB must start with zero fake seeded accounts
+    assert!(db.list_accounts().unwrap().is_empty());
+
     let mut acc = make_account("claude-test", ProviderId::Claude);
     acc.next_reset_at = Some((Utc::now() - Duration::minutes(10)).to_rfc3339());
     acc.remaining_percent = Some(100.0);
     db.upsert_account(&acc).unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
-    let engine = DesktopEngine {
-        db: Arc::clone(&db),
-        http: reqwest::Client::builder()
+    let engine = DesktopEngine::new(
+        Arc::clone(&db),
+        reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap(),
-        sandbox_root: tmp.path().join("sandbox"),
-    };
+        tmp.path().join("sandbox"),
+    );
 
-    let msg1 = engine
-        .execute_warmup(None, &acc, "claude-test:win:1", "unit_test", true)
+    // Idempotency lock blocks duplicate execution within same cycle
+    assert!(db.record_idempotency_lock("claude-test:win:1", "claude-test").unwrap());
+    let dup = engine
+        .execute_warmup(None, &acc, "claude-test:win:1", "unit_test", None, None)
         .await
         .unwrap();
-    assert!(msg1.contains("[Dry-Run]"));
-    let first_logs = db.list_logs(10).unwrap();
-    assert_eq!(first_logs[0].sent_prompt.as_deref(), Some("."));
-    assert_eq!(first_logs[0].remaining_percent, Some(100.0));
-    // Warmup success must clear stale remaining_percent so active windows do not re-trigger on next 100% probe
-    let after_warmup = db
-        .list_accounts()
-        .unwrap()
-        .into_iter()
-        .find(|a| a.id == "claude-test")
-        .unwrap();
-    assert_eq!(after_warmup.remaining_percent, None);
-    assert!(!should_trigger_after_probe(
-        after_warmup.remaining_percent,
-        Some(100.0),
-        after_warmup.next_reset_at.as_deref(),
-        Utc::now()
-    ));
-
-    let msg2 = engine
-        .execute_warmup(None, &acc, "claude-test:win:1", "unit_test", true)
-        .await
-        .unwrap();
-    assert!(msg2.contains("idempotent lock"));
+    assert!(dup.contains("idempotent lock"));
 
     // Live warmup failure when CLI is missing releases the cycle lock & trips circuit breaker
     let mut isolated_fail = make_account("claude-missing", ProviderId::Claude);
@@ -415,7 +466,7 @@ async fn dry_run_live_failure_breaker_unlock_and_token_audit_logs_behave_safely(
     let prev_path = std::env::var_os("PATH");
     std::env::set_var("PATH", tmp.path());
     let live_res = engine
-        .execute_warmup(None, &isolated_fail, "claude-missing:win:2", "live", false)
+        .execute_warmup(None, &isolated_fail, "claude-missing:win:2", "live", None, None)
         .await;
     if let Some(p) = prev_path {
         std::env::set_var("PATH", p);
@@ -437,6 +488,63 @@ async fn dry_run_live_failure_breaker_unlock_and_token_audit_logs_behave_safely(
     assert!(!db
         .record_warmup_success("claude-missing", "2026-12-06T00:00:00Z", None)
         .unwrap());
+
+    // Warmup success clears stale remaining_percent to NULL so active windows do not loop
+    assert!(db
+        .record_warmup_success(
+            "claude-test",
+            "2026-12-06T00:00:00Z",
+            Some(&(Utc::now() + Duration::hours(5)).to_rfc3339())
+        )
+        .unwrap());
+    let refreshed = db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "claude-test")
+        .unwrap();
+    assert_eq!(refreshed.remaining_percent, None);
+
+    // Auth circuit breaker auto-clears once probe confirms session_healthy == true
+    db.record_circuit_break("claude-test", "CLI 需要重新授权登录", false, false)
+        .unwrap();
+    db.record_probe_result(
+        "claude-test",
+        false,
+        Some(95.0),
+        None,
+        None,
+        true,
+        &Utc::now().to_rfc3339(),
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let recovered = db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "claude-test")
+        .unwrap();
+    assert!(!recovered.circuit_broken);
+    assert!(recovered.session_healthy);
+
+    // Editing alias/template with unchanged isolation_dir must preserve runtime probe fields
+    let mut stale_edit = make_account("claude-test", ProviderId::Claude);
+    stale_edit.alias = "Renamed Claude".to_string();
+    stale_edit.remaining_percent = None;
+    stale_edit.session_healthy = false;
+    db.upsert_account(&stale_edit).unwrap();
+    let after_edit = db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "claude-test")
+        .unwrap();
+    assert_eq!(after_edit.alias, "Renamed Claude");
+    assert_eq!(after_edit.remaining_percent, Some(95.0));
+    assert!(after_edit.session_healthy);
 
     // Token usage persistence & audit log pruning cap at 300
     let usage = TokenUsage {

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use chrono::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -48,8 +48,22 @@ pub fn upsert_account(
         let _ = validate_profile_dir(ws)?;
     }
     account.prompt_text = crate::providers::sanitized_prompt(&account.prompt_text);
+    // 禁止通过 IPC 传入或篡改服务端下发的模型组定义与模型参数
+    account.quota_groups.clear();
+    let saved_id = account.id.clone();
     engine.db.upsert_account(&account)?;
     refresh_tray_menu(&app, &engine);
+
+    // 保存账号配置后立即后台探测一次真实 /usage，并在就绪时当场触发开窗，无需干等 60 秒轮询
+    let bg_engine = Arc::clone(&engine);
+    let bg_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = bg_engine
+            .probe_and_maybe_warmup(Some(&bg_app), &saved_id)
+            .await;
+        refresh_tray_menu(&bg_app, &bg_engine);
+    });
+
     engine.build_dashboard_snapshot()
 }
 
@@ -124,15 +138,8 @@ pub async fn trigger_account_now(
     engine: State<'_, Arc<DesktopEngine>>,
     account_id: String,
 ) -> Result<String, String> {
-    let accounts = engine.db.list_accounts()?;
-    let acc = accounts
-        .into_iter()
-        .find(|a| a.id == account_id)
-        .ok_or_else(|| "Account not found".to_string())?;
-    let settings = engine.db.get_settings()?;
-    let manual_key = format!("{}:manual:{}", acc.id, Utc::now().timestamp_millis());
     let msg = engine
-        .execute_warmup(Some(&app), &acc, &manual_key, "manual_trigger", settings.dry_run)
+        .trigger_manual_warmup(Some(&app), &account_id)
         .await?;
     refresh_tray_menu(&app, &engine);
     Ok(msg)
@@ -144,12 +151,9 @@ pub async fn probe_account_usage(
     engine: State<'_, Arc<DesktopEngine>>,
     account_id: String,
 ) -> Result<ProbeActionResponse, String> {
-    let accounts = engine.db.list_accounts()?;
-    let acc = accounts
-        .into_iter()
-        .find(|a| a.id == account_id)
-        .ok_or_else(|| "Account not found".to_string())?;
-    let outcome = engine.probe_account(Some(&app), &acc).await?;
+    let outcome = engine
+        .probe_and_maybe_warmup(Some(&app), &account_id)
+        .await?;
     let (summary, auth_required) = match &outcome {
         ProbeOutcome::UsageSnapshot { summary, .. } => (summary.clone(), false),
         ProbeOutcome::AuthRequired(msg) => (msg.clone(), true),
@@ -234,24 +238,12 @@ pub fn update_settings(
     engine: State<'_, Arc<DesktopEngine>>,
     mut settings: AppSettings,
 ) -> Result<DashboardSnapshot, String> {
-    settings.pulse_url = validate_feed_url(&settings.pulse_url)?;
-    settings.rss_url = validate_feed_url(&settings.rss_url)?;
     if !settings.webhook_url.trim().is_empty() {
         settings.webhook_url = validate_feed_url(&settings.webhook_url)?;
     }
-    settings.poll_interval_seconds = settings.poll_interval_seconds.clamp(60, 3600);
     settings.probe_interval_seconds = settings.probe_interval_seconds.clamp(30, 3600);
     engine.db.save_settings(&settings)?;
     refresh_tray_menu(&app, &engine);
-    engine.build_dashboard_snapshot()
-}
-
-#[tauri::command]
-pub async fn sync_pulse_now(
-    app: AppHandle,
-    engine: State<'_, Arc<DesktopEngine>>,
-) -> Result<DashboardSnapshot, String> {
-    engine.sync_pulse(Some(&app)).await?;
     engine.build_dashboard_snapshot()
 }
 

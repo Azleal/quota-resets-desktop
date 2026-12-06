@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderId {
+    #[default]
     Claude,
     Codex,
     Agy,
@@ -71,6 +72,26 @@ pub struct TokenUsage {
     pub cost_usd: Option<f64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaBucketInfo {
+    pub id: String,
+    pub label: String,
+    pub remaining_percent: f64,
+    pub reset_at: Option<String>,
+    pub unstarted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelQuotaGroup {
+    pub group_name: String,
+    pub models_summary: String,
+    pub warmup_model: Option<String>,
+    pub five_hour: Option<QuotaBucketInfo>,
+    pub weekly: Option<QuotaBucketInfo>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProfile {
@@ -79,6 +100,9 @@ pub struct AccountProfile {
     pub alias: String,
     pub isolation_dir: String,
     pub workspace_dir: Option<String>,
+    pub account_email: Option<String>,
+    pub plan_tier: Option<String>,
+    pub quota_groups: Vec<ModelQuotaGroup>,
     pub trigger_mode: TriggerMode,
     pub template: StrategyTemplate,
     pub active_start_hhmm: String,
@@ -110,17 +134,13 @@ pub struct AccountView {
     pub supports_auth_shell: bool,
     pub isolation_env_var: Option<String>,
     pub official_detail_url: String,
+    pub auto_block_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub global_mode: TriggerMode,
-    pub dry_run: bool,
-    pub pulse_url: String,
-    pub rss_url: String,
-    pub use_rss_fallback: bool,
-    pub poll_interval_seconds: u64,
     pub probe_interval_seconds: u64,
     pub os_notifications: bool,
     pub webhook_url: String,
@@ -132,11 +152,6 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             global_mode: TriggerMode::Auto,
-            dry_run: true,
-            pulse_url: "https://quota-resets.com/api/v1/pulse.json".to_string(),
-            rss_url: "https://quota-resets.com/rss.xml".to_string(),
-            use_rss_fallback: false,
-            poll_interval_seconds: 180,
             probe_interval_seconds: 60,
             os_notifications: true,
             webhook_url: String::new(),

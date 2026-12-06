@@ -9,7 +9,7 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::engine::resolve_cli_program;
+use crate::cli_runner::resolve_cli_program;
 use crate::models::AccountProfile;
 use crate::providers::{get_adapter, strip_ansi, CliInvocation};
 

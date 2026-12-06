@@ -5,8 +5,8 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
-    AccountProfile, AppSettings, AuditLogEntry, ProviderId, PulseProviderState, StrategyTemplate,
-    TokenUsage, TriggerMode,
+    AccountProfile, AppSettings, AuditLogEntry, ModelQuotaGroup, ProviderId, PulseProviderState,
+    StrategyTemplate, TokenUsage, TriggerMode,
 };
 
 pub struct DbHandle {
@@ -26,53 +26,6 @@ pub struct AuditLogRecord<'a> {
     pub duration_ms: Option<i64>,
 }
 
-impl Default for ProviderId {
-    fn default() -> Self {
-        Self::Claude
-    }
-}
-
-fn default_account(
-    id: &str,
-    provider_id: ProviderId,
-    alias: &str,
-    notify_only: bool,
-) -> AccountProfile {
-    AccountProfile {
-        id: id.to_string(),
-        provider_id,
-        alias: alias.to_string(),
-        isolation_dir: String::new(),
-        workspace_dir: None,
-        trigger_mode: if notify_only { TriggerMode::Manual } else { TriggerMode::Auto },
-        template: if notify_only {
-            StrategyTemplate::NotifyOnly
-        } else {
-            StrategyTemplate::WorkdayPrewarm
-        },
-        active_start_hhmm: if notify_only { "00:00" } else { "07:30" }.to_string(),
-        active_end_hhmm: if notify_only { "23:59" } else { "21:30" }.to_string(),
-        weekdays_only: !notify_only,
-        scheduled_times: if notify_only {
-            vec![]
-        } else {
-            vec!["08:00".to_string(), "13:30".to_string()]
-        },
-        window_duration_minutes: if notify_only { 0 } else { 300 },
-        prompt_text: if notify_only { String::new() } else { ".".to_string() },
-        window_started_at: None,
-        next_reset_at: None,
-        exhausted: false,
-        remaining_percent: None,
-        weekly_remaining_percent: None,
-        session_healthy: true,
-        circuit_broken: false,
-        circuit_reason: None,
-        last_warmup_at: None,
-        last_probe_at: None,
-    }
-}
-
 impl DbHandle {
     pub fn open_file(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
@@ -83,7 +36,6 @@ impl DbHandle {
             conn: Mutex::new(conn),
         };
         handle.migrate()?;
-        handle.ensure_default_accounts()?;
         Ok(handle)
     }
 
@@ -110,6 +62,9 @@ impl DbHandle {
               alias TEXT NOT NULL,
               isolation_dir TEXT NOT NULL,
               workspace_dir TEXT,
+              account_email TEXT,
+              plan_tier TEXT,
+              quota_groups_json TEXT,
               trigger_mode TEXT NOT NULL,
               template TEXT NOT NULL,
               active_start_hhmm TEXT NOT NULL,
@@ -166,6 +121,9 @@ impl DbHandle {
         .map_err(|e| format!("migrate sqlite: {e}"))?;
 
         let alters = [
+            "ALTER TABLE accounts ADD COLUMN account_email TEXT",
+            "ALTER TABLE accounts ADD COLUMN plan_tier TEXT",
+            "ALTER TABLE accounts ADD COLUMN quota_groups_json TEXT",
             "ALTER TABLE accounts ADD COLUMN remaining_percent REAL",
             "ALTER TABLE accounts ADD COLUMN weekly_remaining_percent REAL",
             "ALTER TABLE accounts ADD COLUMN session_healthy INTEGER NOT NULL DEFAULT 1",
@@ -178,22 +136,6 @@ impl DbHandle {
         ];
         for sql in alters {
             let _ = conn.execute(sql, []);
-        }
-        Ok(())
-    }
-
-    fn ensure_default_accounts(&self) -> Result<(), String> {
-        if !self.list_accounts()?.is_empty() {
-            return Ok(());
-        }
-        let defaults = [
-            default_account("claude-default", ProviderId::Claude, "Claude Code · 主力账号", false),
-            default_account("codex-default", ProviderId::Codex, "Codex · 主力账号", false),
-            default_account("agy-default", ProviderId::Agy, "Antigravity · 主力账号", false),
-            default_account("grok-notify", ProviderId::Grok, "xAI Grok · 周池监控", true),
-        ];
-        for acc in &defaults {
-            self.upsert_account(acc)?;
         }
         Ok(())
     }
@@ -227,13 +169,15 @@ impl DbHandle {
             .map_err(|e| format!("read kv: {e}"))?;
         match raw {
             Some(text) => {
-                // 解析旧配置时用 Default 兜底新增字段
+                // 兼容读取旧版 settings JSON，只保留当前结构字段，平滑忽略已废弃字段
                 let merged = serde_json::from_str::<serde_json::Value>(&text)
                     .map_err(|e| format!("parse settings: {e}"))?;
                 let mut base = serde_json::to_value(AppSettings::default()).unwrap();
                 if let (Some(base_obj), Some(in_obj)) = (base.as_object_mut(), merged.as_object()) {
                     for (k, v) in in_obj {
-                        base_obj.insert(k.clone(), v.clone());
+                        if base_obj.contains_key(k) {
+                            base_obj.insert(k.clone(), v.clone());
+                        }
                     }
                 }
                 serde_json::from_value::<AppSettings>(base).map_err(|e| format!("decode settings: {e}"))
@@ -264,8 +208,8 @@ impl DbHandle {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, provider_id, alias, isolation_dir, workspace_dir, trigger_mode, template,
-                        active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
+                "SELECT id, provider_id, alias, isolation_dir, workspace_dir, account_email, plan_tier, quota_groups_json,
+                        trigger_mode, template, active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
                         window_duration_minutes, prompt_text, window_started_at, next_reset_at,
                         exhausted, remaining_percent, weekly_remaining_percent, session_healthy,
                         circuit_broken, circuit_reason, last_warmup_at, last_probe_at
@@ -275,33 +219,40 @@ impl DbHandle {
         let rows = stmt
             .query_map([], |row| {
                 let provider_raw: String = row.get(1)?;
-                let mode_raw: String = row.get(5)?;
-                let tpl_raw: String = row.get(6)?;
-                let sched_raw: String = row.get(10)?;
+                let groups_raw: Option<String> = row.get(7)?;
+                let mode_raw: String = row.get(8)?;
+                let tpl_raw: String = row.get(9)?;
+                let sched_raw: String = row.get(13)?;
                 Ok(AccountProfile {
                     id: row.get(0)?,
                     provider_id: ProviderId::from_str_id(&provider_raw).unwrap_or(ProviderId::Claude),
                     alias: row.get(2)?,
                     isolation_dir: row.get(3)?,
                     workspace_dir: row.get(4)?,
+                    account_email: row.get(5)?,
+                    plan_tier: row.get(6)?,
+                    quota_groups: groups_raw
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or_default(),
                     trigger_mode: serde_json::from_str(&format!("\"{mode_raw}\"")).unwrap_or(TriggerMode::Auto),
-                    template: serde_json::from_str(&format!("\"{tpl_raw}\"")).unwrap_or(StrategyTemplate::WorkdayPrewarm),
-                    active_start_hhmm: row.get(7)?,
-                    active_end_hhmm: row.get(8)?,
-                    weekdays_only: row.get::<_, i64>(9)? != 0,
+                    template: serde_json::from_str(&format!("\"{tpl_raw}\"")).unwrap_or(StrategyTemplate::AlwaysRolling),
+                    active_start_hhmm: row.get(10)?,
+                    active_end_hhmm: row.get(11)?,
+                    weekdays_only: row.get::<_, i64>(12)? != 0,
                     scheduled_times: serde_json::from_str(&sched_raw).unwrap_or_default(),
-                    window_duration_minutes: row.get::<_, u32>(11)?,
-                    prompt_text: row.get(12)?,
-                    window_started_at: row.get(13)?,
-                    next_reset_at: row.get(14)?,
-                    exhausted: row.get::<_, i64>(15)? != 0,
-                    remaining_percent: row.get(16)?,
-                    weekly_remaining_percent: row.get(17)?,
-                    session_healthy: row.get::<_, i64>(18)? != 0,
-                    circuit_broken: row.get::<_, i64>(19)? != 0,
-                    circuit_reason: row.get(20)?,
-                    last_warmup_at: row.get(21)?,
-                    last_probe_at: row.get(22)?,
+                    window_duration_minutes: row.get::<_, u32>(14)?,
+                    prompt_text: row.get(15)?,
+                    window_started_at: row.get(16)?,
+                    next_reset_at: row.get(17)?,
+                    exhausted: row.get::<_, i64>(18)? != 0,
+                    remaining_percent: row.get(19)?,
+                    weekly_remaining_percent: row.get(20)?,
+                    session_healthy: row.get::<_, i64>(21)? != 0,
+                    circuit_broken: row.get::<_, i64>(22)? != 0,
+                    circuit_reason: row.get(23)?,
+                    last_warmup_at: row.get(24)?,
+                    last_probe_at: row.get(25)?,
                 })
             })
             .map_err(|e| format!("query accounts: {e}"))?;
@@ -320,15 +271,20 @@ impl DbHandle {
         let tpl_json = serde_json::to_string(&acc.template).map_err(|e| e.to_string())?;
         let tpl_str = tpl_json.trim_matches('"');
         let sched_json = serde_json::to_string(&acc.scheduled_times).map_err(|e| e.to_string())?;
+        let groups_json = if acc.quota_groups.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&acc.quota_groups).map_err(|e| e.to_string())?)
+        };
 
         conn.execute(
             "INSERT INTO accounts (
-               id, provider_id, alias, isolation_dir, workspace_dir, trigger_mode, template,
-               active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
+               id, provider_id, alias, isolation_dir, workspace_dir, account_email, plan_tier, quota_groups_json,
+               trigger_mode, template, active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
                window_duration_minutes, prompt_text, window_started_at, next_reset_at,
                exhausted, remaining_percent, weekly_remaining_percent, session_healthy,
                circuit_broken, circuit_reason, last_warmup_at, last_probe_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
              ON CONFLICT(id) DO UPDATE SET
                provider_id = excluded.provider_id,
                alias = excluded.alias,
@@ -342,22 +298,22 @@ impl DbHandle {
                scheduled_times_json = excluded.scheduled_times_json,
                window_duration_minutes = excluded.window_duration_minutes,
                prompt_text = excluded.prompt_text,
-               window_started_at = excluded.window_started_at,
-               next_reset_at = excluded.next_reset_at,
-               exhausted = excluded.exhausted,
-               remaining_percent = excluded.remaining_percent,
-               weekly_remaining_percent = excluded.weekly_remaining_percent,
-               session_healthy = excluded.session_healthy,
-               circuit_broken = excluded.circuit_broken,
-               circuit_reason = excluded.circuit_reason,
-               last_warmup_at = excluded.last_warmup_at,
-               last_probe_at = excluded.last_probe_at",
+               -- 隔离目录变更时清空旧凭证状态；否则保留实时探针/唤醒运行态，防止编辑表单回写陈旧快照
+               account_email = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.account_email END,
+               plan_tier = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.plan_tier END,
+               quota_groups_json = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.quota_groups_json END,
+               remaining_percent = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.remaining_percent END,
+               weekly_remaining_percent = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.weekly_remaining_percent END,
+               session_healthy = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN 1 ELSE accounts.session_healthy END",
             params![
                 acc.id,
                 acc.provider_id.as_str(),
                 acc.alias,
                 acc.isolation_dir,
                 acc.workspace_dir,
+                acc.account_email,
+                acc.plan_tier,
+                groups_json,
                 mode_str,
                 tpl_str,
                 acc.active_start_hhmm,
@@ -427,6 +383,18 @@ impl DbHandle {
         Ok(())
     }
 
+    pub fn latest_lock_time_for_prefix(&self, key_prefix: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let pattern = format!("{key_prefix}%");
+        conn.query_row(
+            "SELECT triggered_at FROM idempotency_locks WHERE window_key LIKE ?1 ORDER BY triggered_at DESC LIMIT 1",
+            params![pattern],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("query latest lock: {e}"))
+    }
+
     pub fn record_warmup_success(
         &self,
         account_id: &str,
@@ -490,6 +458,7 @@ impl DbHandle {
         Ok(rows > 0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_probe_result(
         &self,
         account_id: &str,
@@ -499,8 +468,16 @@ impl DbHandle {
         next_reset_at: Option<&str>,
         session_healthy: bool,
         probed_at: &str,
+        account_email: Option<&str>,
+        plan_tier: Option<&str>,
+        quota_groups: &[ModelQuotaGroup],
     ) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let groups_json = if quota_groups.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(quota_groups).map_err(|e| e.to_string())?)
+        };
         let rows = conn
             .execute(
                 "UPDATE accounts SET
@@ -509,7 +486,18 @@ impl DbHandle {
                    weekly_remaining_percent = COALESCE(?4, weekly_remaining_percent),
                    next_reset_at = COALESCE(?5, next_reset_at),
                    session_healthy = ?6,
-                   last_probe_at = ?7
+                   circuit_broken = CASE
+                     WHEN ?6 = 1 AND session_healthy = 0 AND circuit_reason = 'CLI 需要重新授权登录' THEN 0
+                     ELSE circuit_broken
+                   END,
+                   circuit_reason = CASE
+                     WHEN ?6 = 1 AND session_healthy = 0 AND circuit_reason = 'CLI 需要重新授权登录' THEN NULL
+                     ELSE circuit_reason
+                   END,
+                   last_probe_at = ?7,
+                   account_email = COALESCE(?8, account_email),
+                   plan_tier = COALESCE(?9, plan_tier),
+                   quota_groups_json = COALESCE(?10, quota_groups_json)
                  WHERE id = ?1",
                 params![
                     account_id,
@@ -518,7 +506,10 @@ impl DbHandle {
                     weekly_remaining_percent,
                     next_reset_at,
                     if session_healthy { 1_i64 } else { 0_i64 },
-                    probed_at
+                    probed_at,
+                    account_email,
+                    plan_tier,
+                    groups_json,
                 ],
             )
             .map_err(|e| format!("record probe result: {e}"))?;

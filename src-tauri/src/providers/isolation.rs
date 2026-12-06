@@ -12,8 +12,8 @@ const FORBIDDEN_SYSTEM_PREFIXES: &[&str] = &[
     "/var/root",
     "/private/var/db",
     "/private/var/root",
-    "c:\\windows",
-    "c:\\program files",
+    "c:/windows",
+    "c:/program files",
 ];
 
 pub fn expand_tilde_str(raw: &str) -> PathBuf {
@@ -49,12 +49,20 @@ pub fn validate_profile_dir(raw: &str) -> Result<Option<PathBuf>, String> {
             return Err("Isolation directory cannot contain '..' segments".to_string());
         }
     }
-    let lower = expanded.to_string_lossy().to_ascii_lowercase();
-    if lower == "/" || lower == "c:\\" || lower == "c:/" {
+    let normalized = expanded.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let is_win_drive_root = {
+        let bytes = normalized.as_bytes();
+        bytes.len() <= 3
+            && bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'/')
+    };
+    if normalized == "/" || is_win_drive_root {
         return Err("Isolation directory cannot be filesystem root".to_string());
     }
     for prefix in FORBIDDEN_SYSTEM_PREFIXES {
-        if lower == *prefix || lower.starts_with(&format!("{prefix}/")) || lower.starts_with(&format!("{prefix}\\")) {
+        if normalized == *prefix || normalized.starts_with(&format!("{prefix}/")) {
             return Err("Isolation directory cannot target system directories".to_string());
         }
     }

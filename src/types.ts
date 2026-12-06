@@ -12,12 +12,31 @@ export type WindowStatus =
   | "fixed_auto"
   | "unknown";
 
+export interface QuotaBucketInfo {
+  id: string;
+  label: string;
+  remainingPercent: number;
+  resetAt: string | null;
+  unstarted: boolean;
+}
+
+export interface ModelQuotaGroup {
+  groupName: string;
+  modelsSummary: string;
+  warmupModel: string | null;
+  fiveHour: QuotaBucketInfo | null;
+  weekly: QuotaBucketInfo | null;
+}
+
 export interface AccountProfile {
   id: string;
   providerId: ProviderId;
   alias: string;
   isolationDir: string;
   workspaceDir: string | null;
+  accountEmail: string | null;
+  planTier: string | null;
+  quotaGroups: ModelQuotaGroup[];
   triggerMode: TriggerMode;
   template: StrategyTemplate;
   activeStartHhmm: string;
@@ -45,15 +64,11 @@ export interface AccountView extends AccountProfile {
   supportsAuthShell: boolean;
   isolationEnvVar: string | null;
   officialDetailUrl: string;
+  autoBlockReason: string | null;
 }
 
 export interface AppSettings {
   globalMode: TriggerMode;
-  dryRun: boolean;
-  pulseUrl: string;
-  rssUrl: string;
-  useRssFallback: boolean;
-  pollIntervalSeconds: number;
   probeIntervalSeconds: number;
   osNotifications: boolean;
   webhookUrl: string;

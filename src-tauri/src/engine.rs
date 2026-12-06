@@ -1,24 +1,22 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use chrono::{Duration, Local, Utc};
+use chrono::{DateTime, Duration, Local, Utc};
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
-use tokio::time::timeout;
 
+use crate::cli_runner::{run_cli_invocation, run_jsonrpc_invocation};
 use crate::db::{AuditLogRecord, DbHandle};
-use crate::models::{AccountProfile, AccountView, DashboardSnapshot, TokenUsage};
+use crate::models::{AccountProfile, AccountView, DashboardSnapshot, QuotaBucketInfo, TokenUsage};
 use crate::notify::dispatch_notification;
 use crate::providers::isolation::ensure_empty_sandbox_dir;
 use crate::providers::{
-    classify_cli_failure, get_adapter, sanitized_prompt, CliInvocation, FailureClass,
-    ProbeOutcome, ProbeTransport,
+    classify_cli_failure, get_adapter, sanitized_prompt, FailureClass, ProbeOutcome, ProbeTransport,
 };
 use crate::pty_auth::run_pty_slash_probe;
 use crate::pulse::{
-    detect_newly_reset_providers, fetch_pulse_json, fetch_rss_pulse, PulseSyncOutcome,
+    detect_newly_reset_providers, fetch_pulse_json, PulseSyncOutcome, BUILTIN_PULSE_URL,
 };
 use crate::scheduler::{
     evaluate_account_window, evaluate_auto_trigger, is_auto_policy_permitted, parse_rfc3339_utc,
@@ -29,9 +27,32 @@ pub struct DesktopEngine {
     pub db: Arc<DbHandle>,
     pub http: reqwest::Client,
     pub sandbox_root: PathBuf,
+    account_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl DesktopEngine {
+    pub fn new(db: Arc<DbHandle>, http: reqwest::Client, sandbox_root: PathBuf) -> Self {
+        Self {
+            db,
+            http,
+            sandbox_root,
+            account_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    async fn lock_account(&self, account_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let mutex = {
+            let mut map = self
+                .account_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.entry(account_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        mutex.lock_owned().await
+    }
+
     pub fn build_dashboard_snapshot(&self) -> Result<DashboardSnapshot, String> {
         let settings = self.db.get_settings()?;
         let accounts = self.db.list_accounts()?;
@@ -46,6 +67,16 @@ impl DesktopEngine {
             .map(|profile| {
                 let adapter = get_adapter(profile.provider_id);
                 let eval = evaluate_account_window(&profile, now);
+                let auto_block_reason = match is_auto_policy_permitted(
+                    &profile,
+                    settings.global_mode,
+                    now,
+                    &Local,
+                    |key| self.db.has_idempotency_lock(key).unwrap_or(false),
+                ) {
+                    Ok(_) => None,
+                    Err(code) => format_policy_block_reason(&profile, code),
+                };
                 AccountView {
                     official_detail_url: profile.provider_id.detail_url(),
                     supports_auto_warmup: adapter.supports_auto_warmup(),
@@ -53,6 +84,7 @@ impl DesktopEngine {
                     isolation_env_var: adapter.isolation_env_var().map(ToString::to_string),
                     status: eval.status,
                     remaining_seconds: eval.remaining_seconds,
+                    auto_block_reason,
                     profile,
                 }
             })
@@ -73,11 +105,7 @@ impl DesktopEngine {
         let prev_pulses = self.db.list_pulses()?;
         let prev_etag = self.db.get_kv("pulse_etag")?;
 
-        let outcome = if settings.use_rss_fallback {
-            fetch_rss_pulse(&self.http, &settings.rss_url, prev_etag.as_deref()).await
-        } else {
-            fetch_pulse_json(&self.http, &settings.pulse_url, prev_etag.as_deref()).await
-        };
+        let outcome = fetch_pulse_json(&self.http, BUILTIN_PULSE_URL, prev_etag.as_deref()).await;
 
         let now_iso = Utc::now().to_rfc3339();
         let _ = self.db.set_kv("last_pulse_sync_at", &now_iso);
@@ -100,14 +128,14 @@ impl DesktopEngine {
                 for item in changed {
                     if let Some(pid) = crate::models::ProviderId::from_str_id(&item.provider_id) {
                         let msg = format!(
-                            "官网检测到最新 Reset 更新 ({})，详情请访问 {}",
+                            "官网兜底检测到最新 Reset ({})，详情请访问 {}",
                             item.latest_reset_at.as_deref().unwrap_or("unknown"),
                             item.detail_url
                         );
                         let _ = self.db.append_log_record(&AuditLogRecord {
                             account_id: None,
                             provider_id: pid,
-                            action: "pulse_update",
+                            action: "pulse_fallback",
                             outcome: "ok",
                             message: &msg,
                             ..Default::default()
@@ -137,98 +165,252 @@ impl DesktopEngine {
     }
 
     pub async fn run_scheduler_tick(&self, app: &AppHandle) -> Result<(), String> {
-        let settings = self.db.get_settings()?;
         let accounts = self.db.list_accounts()?;
-        let now = Utc::now();
-
         for acc in accounts {
-            let decision = evaluate_auto_trigger(&acc, settings.global_mode, now, &Local, |key| {
+            let _guard = self.lock_account(&acc.id).await;
+            let settings = self.db.get_settings()?;
+            let Some(latest) = self
+                .db
+                .list_accounts()?
+                .into_iter()
+                .find(|a| a.id == acc.id)
+            else {
+                continue;
+            };
+            let now = Utc::now();
+            let decision = evaluate_auto_trigger(&latest, settings.global_mode, now, &Local, |key| {
                 self.db.has_idempotency_lock(key).unwrap_or(true)
             });
 
             if let AutoDecision::Trigger { window_key, reason } = decision {
                 let _ = self
-                    .execute_warmup(Some(app), &acc, &window_key, &reason, settings.dry_run)
+                    .execute_warmup(Some(app), &latest, &window_key, &reason, None, None)
                     .await;
             }
         }
         Ok(())
     }
 
-    /// 定期轮询各账号的官方 CLI `/usage` / `usage --json` / `app-server`，实时更新余量并捕捉 100% 重置信号提前开窗。
     pub async fn run_probe_cycle(&self, app: Option<&AppHandle>) -> Result<(), String> {
-        let settings = self.db.get_settings()?;
         let accounts = self.db.list_accounts()?;
-
         for acc in accounts {
             let adapter = get_adapter(acc.provider_id);
             if !adapter.supports_auto_warmup() || acc.circuit_broken {
                 continue;
             }
-            let prev_remaining = acc.remaining_percent;
-            let Ok(outcome) = self.probe_account(app, &acc).await else {
-                continue;
-            };
+            let _ = self.probe_and_maybe_warmup(app, &acc.id).await;
+        }
+        Ok(())
+    }
 
-            if let ProbeOutcome::UsageSnapshot {
-                exhausted,
-                remaining_percent,
-                next_reset_at,
-                ..
-            } = outcome
-            {
-                if exhausted {
+    pub async fn trigger_manual_warmup(
+        &self,
+        app: Option<&AppHandle>,
+        account_id: &str,
+    ) -> Result<String, String> {
+        let _guard = self.lock_account(account_id).await;
+        let acc = self
+            .db
+            .list_accounts()?
+            .into_iter()
+            .find(|a| a.id == account_id)
+            .ok_or_else(|| "Account not found".to_string())?;
+        let manual_key = format!("{}:manual:{}", acc.id, Utc::now().timestamp_millis());
+        let msg = self
+            .execute_warmup(app, &acc, &manual_key, "manual_trigger", None, None)
+            .await?;
+        let _ = self.probe_account(app, &acc).await;
+        Ok(msg)
+    }
+
+    /// 对单个账号执行完整「官方 CLI 余量探针 → 分模型组检测未开窗/重置 → 自动激活」流水线（账号级互斥保护）。
+    pub async fn probe_and_maybe_warmup(
+        &self,
+        app: Option<&AppHandle>,
+        account_id: &str,
+    ) -> Result<ProbeOutcome, String> {
+        let _guard = self.lock_account(account_id).await;
+
+        let Some(acc) = self
+            .db
+            .list_accounts()?
+            .into_iter()
+            .find(|item| item.id == account_id)
+        else {
+            return Err("Account not found".to_string());
+        };
+
+        let prev_remaining = acc.remaining_percent;
+        let prev_groups = acc.quota_groups.clone();
+        let outcome = self.probe_account(app, &acc).await?;
+
+        let ProbeOutcome::UsageSnapshot {
+            exhausted,
+            remaining_percent,
+            ref next_reset_at,
+            ref quota_groups,
+            ..
+        } = outcome
+        else {
+            return Ok(outcome);
+        };
+
+        if exhausted {
+            return Ok(outcome);
+        }
+
+        let Some(fresh) = self
+            .db
+            .list_accounts()?
+            .into_iter()
+            .find(|item| item.id == acc.id)
+        else {
+            return Ok(outcome);
+        };
+
+        let settings = self.db.get_settings()?;
+        let now = Utc::now();
+        let policy = is_auto_policy_permitted(
+            &fresh,
+            settings.global_mode,
+            now,
+            &Local,
+            |key| self.db.has_idempotency_lock(key).unwrap_or(true),
+        );
+        let Ok((sched_key, _)) = policy else {
+            return Ok(outcome);
+        };
+
+        let cooldown_mins = i64::from(fresh.window_duration_minutes).max(60);
+        let mut triggered_any_group = false;
+        let mut loop_errored = false;
+
+        if !quota_groups.is_empty() {
+            for group in quota_groups {
+                let Some(ref curr_5h) = group.five_hour else {
+                    continue;
+                };
+                let prev_5h = prev_groups
+                    .iter()
+                    .find(|g| g.group_name == group.group_name)
+                    .and_then(|g| g.five_hour.as_ref());
+
+                if !should_trigger_group_bucket(prev_5h, curr_5h, now) {
                     continue;
                 }
-                let now = Utc::now();
-                let effective_reset = next_reset_at.as_deref().or(acc.next_reset_at.as_deref());
-                let transitioned_to_full = prev_remaining.map(|p| p < 99.9).unwrap_or(false)
-                    && remaining_percent.map(|c| c >= 99.9).unwrap_or(false);
 
-                if !should_trigger_after_probe(prev_remaining, remaining_percent, effective_reset, now) {
-                    continue;
-                }
-
-                // 查询更新后重新读取账号记录，若在耗时探针期间已被删除则安全跳过
-                let Some(fresh) = self
+                let group_slug = slugify_group(&group.group_name);
+                let group_prefix = format!("{}:{}:", fresh.id, group_slug);
+                let recent_group_lock = self
                     .db
-                    .list_accounts()?
-                    .into_iter()
-                    .find(|item| item.id == acc.id)
-                else {
-                    continue;
-                };
+                    .latest_lock_time_for_prefix(&group_prefix)
+                    .ok()
+                    .flatten()
+                    .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
 
-                let policy = is_auto_policy_permitted(
-                    &fresh,
-                    settings.global_mode,
-                    now,
-                    &Local,
-                    |key| self.db.has_idempotency_lock(key).unwrap_or(true),
-                );
-                let Ok((sched_key, _)) = policy else {
-                    continue;
-                };
-
-                let window_key = sched_key.unwrap_or_else(|| {
-                    if transitioned_to_full {
-                        format!("{}:probe-reset:{}", fresh.id, now.format("%Y-%m-%d-%H-%M"))
-                    } else {
-                        format!("{}:probe-idle:{}", fresh.id, now.format("%Y-%m-%d-%H"))
+                let transitioned = prev_5h.map(|b| b.remaining_percent < 99.9).unwrap_or(false);
+                if let Some(lock_at) = recent_group_lock {
+                    let age = now - lock_at;
+                    // 刚由其它渠道（如 scheduler_tick）在 2 分钟内触发过则跳过；
+                    // 若并非从 <99.9% 跃迁回 100%，则在完整窗口冷却期内不跨整点重复激活
+                    if age < Duration::minutes(2)
+                        || (!transitioned && age < Duration::minutes(cooldown_mins))
+                    {
+                        continue;
                     }
-                });
-                let _ = self
+                }
+
+                // 若当前已持有尚未过期的账号级全局激活锁且本次仅因 unstarted（未提供有效 reset_time），也尊重周期冷却
+                if !transitioned
+                    && recent_group_lock.is_none()
+                    && quota_groups.len() == 1
+                    && parse_rfc3339_utc(fresh.next_reset_at.as_deref())
+                        .map(|t| t > now)
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+
+                let window_key = sched_key
+                    .as_ref()
+                    .map(|k| format!("{k}:{group_slug}"))
+                    .unwrap_or_else(|| format!("{group_prefix}{}", now.timestamp_millis()));
+
+                match self
                     .execute_warmup(
                         app,
                         &fresh,
                         &window_key,
                         "usage_probe_100pct_reset",
-                        settings.dry_run,
+                        group.warmup_model.as_deref(),
+                        Some(&group.group_name),
                     )
-                    .await;
+                    .await
+                {
+                    Ok(_) => triggered_any_group = true,
+                    Err(_) => {
+                        loop_errored = true;
+                        break;
+                    }
+                }
+            }
+
+            if triggered_any_group {
+                if let Some(ref sk) = sched_key {
+                    let _ = self.db.record_idempotency_lock(sk, &fresh.id);
+                }
             }
         }
-        Ok(())
+
+        if !triggered_any_group && !loop_errored && quota_groups.is_empty() {
+            let effective_reset = next_reset_at.as_deref().or(fresh.next_reset_at.as_deref());
+            if should_trigger_after_probe(prev_remaining, remaining_percent, effective_reset, now) {
+                let transitioned = prev_remaining.map(|p| p < 99.9).unwrap_or(false);
+                let prefix = format!("{}:probe:", fresh.id);
+                let recent_lock = self
+                    .db
+                    .latest_lock_time_for_prefix(&prefix)
+                    .ok()
+                    .flatten()
+                    .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
+
+                let blocked_by_cooldown = recent_lock
+                    .map(|t| {
+                        let age = now - t;
+                        age < Duration::minutes(2)
+                            || (!transitioned && age < Duration::minutes(cooldown_mins))
+                    })
+                    .unwrap_or(false);
+
+                if !blocked_by_cooldown {
+                    let window_key = sched_key
+                        .unwrap_or_else(|| format!("{prefix}{}", now.timestamp_millis()));
+                    let _ = self
+                        .execute_warmup(
+                            app,
+                            &fresh,
+                            &window_key,
+                            "usage_probe_100pct_reset",
+                            None,
+                            None,
+                        )
+                        .await;
+                }
+            }
+        }
+
+        if triggered_any_group && !loop_errored {
+            if let Some(reloaded) = self
+                .db
+                .list_accounts()?
+                .into_iter()
+                .find(|item| item.id == acc.id)
+            {
+                let _ = self.probe_account(app, &reloaded).await;
+            }
+        }
+
+        Ok(outcome)
     }
 
     pub async fn execute_warmup(
@@ -237,56 +419,22 @@ impl DesktopEngine {
         acc: &AccountProfile,
         window_key: &str,
         reason: &str,
-        dry_run: bool,
+        model_override: Option<&str>,
+        group_label: Option<&str>,
     ) -> Result<String, String> {
         let adapter = get_adapter(acc.provider_id);
         let sandbox = ensure_empty_sandbox_dir(&self.sandbox_root, &acc.id)?;
-        let invocation = adapter.build_warmup_command(acc, &sandbox)?;
-        let sent_prompt = sanitized_prompt(&acc.prompt_text);
+        let invocation =
+            adapter.build_warmup_command_for_model(acc, &sandbox, model_override)?;
+        let raw_prompt = sanitized_prompt(&acc.prompt_text);
+        let logged_prompt = match model_override {
+            Some(m) => format!("{raw_prompt} [model: {m}]"),
+            None => raw_prompt,
+        };
         let settings = self.db.get_settings()?;
 
         if !self.db.record_idempotency_lock(window_key, &acc.id)? {
             return Ok("Already triggered in this cycle (idempotent lock).".to_string());
-        }
-
-        if dry_run {
-            let msg = format!(
-                "[Dry-Run] {} 模拟唤醒 ({}) · cmd={} {:?}",
-                acc.alias, reason, invocation.program, invocation.args
-            );
-            let _ = self.db.append_log_record(&AuditLogRecord {
-                account_id: Some(&acc.id),
-                provider_id: acc.provider_id,
-                action: "warmup_dry_run",
-                outcome: "ok",
-                message: &msg,
-                sent_prompt: Some(&sent_prompt),
-                remaining_percent: acc.remaining_percent,
-                duration_ms: Some(0),
-                ..Default::default()
-            });
-            let now = Utc::now();
-            let started_iso = now.to_rfc3339();
-            let next_iso = if acc.window_duration_minutes > 0 {
-                Some((now + Duration::minutes(i64::from(acc.window_duration_minutes))).to_rfc3339())
-            } else {
-                None
-            };
-            let _ = self
-                .db
-                .record_warmup_success(&acc.id, &started_iso, next_iso.as_deref());
-            if let Some(handle) = app {
-                dispatch_notification(
-                    handle,
-                    &self.http,
-                    &settings,
-                    &format!("{} Dry-Run 唤醒", acc.alias),
-                    &msg,
-                )
-                .await;
-                let _ = handle.emit("dashboard-updated", ());
-            }
-            return Ok(msg);
         }
 
         let started_at = Instant::now();
@@ -294,7 +442,7 @@ impl DesktopEngine {
         let elapsed_ms = started_at.elapsed().as_millis() as i64;
 
         match output {
-            Ok((code, stdout, _stderr)) if code == Some(0) => {
+            Ok((Some(0), stdout, _stderr)) => {
                 let usage = adapter.parse_warmup_usage(&stdout);
                 let now = Utc::now();
                 let started_iso = now.to_rfc3339();
@@ -307,10 +455,16 @@ impl DesktopEngine {
                     .record_warmup_success(&acc.id, &started_iso, next_iso.as_deref())?;
 
                 let usage_suffix = format_usage_summary(&usage);
+                let group_prefix = group_label
+                    .map(|g| format!("[{g}] "))
+                    .unwrap_or_default();
                 let msg = if usage_suffix.is_empty() {
-                    format!("{} 已成功激活新周期 ({})", acc.alias, reason)
+                    format!("{}{} 已成功激活新周期 ({})", group_prefix, acc.alias, reason)
                 } else {
-                    format!("{} 已成功激活新周期 ({}) · {}", acc.alias, reason, usage_suffix)
+                    format!(
+                        "{}{} 已成功激活新周期 ({}) · {}",
+                        group_prefix, acc.alias, reason, usage_suffix
+                    )
                 };
                 let _ = self.db.append_log_record(&AuditLogRecord {
                     account_id: Some(&acc.id),
@@ -318,7 +472,7 @@ impl DesktopEngine {
                     action: "warmup_sent",
                     outcome: "ok",
                     message: &msg,
-                    sent_prompt: Some(&sent_prompt),
+                    sent_prompt: Some(&logged_prompt),
                     usage: Some(&usage),
                     remaining_percent: acc.remaining_percent,
                     duration_ms: Some(elapsed_ms),
@@ -365,7 +519,7 @@ impl DesktopEngine {
                     action: "circuit_break",
                     outcome: "error",
                     message: &detail,
-                    sent_prompt: Some(&sent_prompt),
+                    sent_prompt: Some(&logged_prompt),
                     remaining_percent: acc.remaining_percent,
                     duration_ms: Some(elapsed_ms),
                     ..Default::default()
@@ -385,16 +539,14 @@ impl DesktopEngine {
             }
             Err(err) => {
                 let _ = self.db.delete_idempotency_lock(window_key);
-                let _ = self
-                    .db
-                    .record_circuit_break(&acc.id, &err, false, true);
+                let _ = self.db.record_circuit_break(&acc.id, &err, false, true);
                 let _ = self.db.append_log_record(&AuditLogRecord {
                     account_id: Some(&acc.id),
                     provider_id: acc.provider_id,
                     action: "circuit_break",
                     outcome: "error",
                     message: &err,
-                    sent_prompt: Some(&sent_prompt),
+                    sent_prompt: Some(&logged_prompt),
                     remaining_percent: acc.remaining_percent,
                     duration_ms: Some(elapsed_ms),
                     ..Default::default()
@@ -444,7 +596,7 @@ impl DesktopEngine {
         };
         let elapsed_ms = started.elapsed().as_millis() as i64;
 
-        let outcome = if code.is_some() && code != Some(0) && stdout.trim().is_empty() {
+        let mut outcome = if code.is_some() && code != Some(0) && stdout.trim().is_empty() {
             let class = classify_cli_failure(code, &stdout, &stderr);
             let msg = stderr.trim().chars().take(160).collect::<String>();
             match class {
@@ -456,6 +608,29 @@ impl DesktopEngine {
             adapter.parse_probe_stdout(&stdout)
         };
 
+        if let ProbeOutcome::UsageSnapshot {
+            ref mut account_email,
+            ref mut plan_tier,
+            ..
+        } = outcome
+        {
+            if account_email.is_none() || plan_tier.is_none() {
+                if let Ok(Some(id_inv)) = adapter.build_identity_command(acc, &sandbox) {
+                    if let Ok((id_code, id_out, _)) = run_cli_invocation(&id_inv, 6).await {
+                        if id_code == Some(0) {
+                            let (parsed_email, parsed_tier) = adapter.parse_identity_stdout(&id_out);
+                            if account_email.is_none() {
+                                *account_email = parsed_email;
+                            }
+                            if plan_tier.is_none() {
+                                *plan_tier = parsed_tier;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let now = Utc::now();
         let now_iso = now.to_rfc3339();
 
@@ -465,6 +640,9 @@ impl DesktopEngine {
                 remaining_percent,
                 weekly_remaining_percent,
                 next_reset_at,
+                account_email,
+                plan_tier,
+                quota_groups,
                 summary,
             } => {
                 let future_reset = next_reset_at
@@ -478,6 +656,9 @@ impl DesktopEngine {
                     future_reset,
                     true,
                     &now_iso,
+                    account_email.as_deref(),
+                    plan_tier.as_deref(),
+                    quota_groups,
                 );
                 let _ = self.db.append_log_record(&AuditLogRecord {
                     account_id: Some(&acc.id),
@@ -499,6 +680,9 @@ impl DesktopEngine {
                     None,
                     false,
                     &now_iso,
+                    None,
+                    None,
+                    &[],
                 );
                 let _ = self.db.append_log_record(&AuditLogRecord {
                     account_id: Some(&acc.id),
@@ -519,6 +703,9 @@ impl DesktopEngine {
                     None,
                     true,
                     &now_iso,
+                    None,
+                    None,
+                    &[],
                 );
                 let _ = self.db.append_log_record(&AuditLogRecord {
                     account_id: Some(&acc.id),
@@ -552,6 +739,54 @@ impl DesktopEngine {
     }
 }
 
+/// 若 CLI 报告该模型组已持有未来的 `reset_at`（说明窗口正在计时），即使余量近似 100% 也绝不重复触发；
+/// 仅当余量 >=99.9% 且明确未开窗（`unstarted`）或倒计时已到期/刚从消耗态重置回满额时返回 true。
+fn should_trigger_group_bucket(
+    prev: Option<&QuotaBucketInfo>,
+    curr: &QuotaBucketInfo,
+    now: DateTime<Utc>,
+) -> bool {
+    if curr.remaining_percent < 99.9 {
+        return false;
+    }
+    let has_future_reset = parse_rfc3339_utc(curr.reset_at.as_deref())
+        .map(|dt| dt > now)
+        .unwrap_or(false);
+    if has_future_reset {
+        return false;
+    }
+    if curr.unstarted {
+        return true;
+    }
+    if prev.map(|p| p.remaining_percent < 99.9).unwrap_or(false) {
+        return true;
+    }
+    true
+}
+
+fn slugify_group(name: &str) -> String {
+    let s: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s.trim_matches('-').to_string()
+}
+
+fn format_policy_block_reason(acc: &AccountProfile, code: &'static str) -> Option<String> {
+    match code {
+        "weekend_quiet" => Some("策略限制：仅工作日激活（当前周末休眠中）".to_string()),
+        "outside_active_hours" => Some(format!(
+            "策略限制：当前不在活跃时段 {}-{}",
+            acc.active_start_hhmm, acc.active_end_hhmm
+        )),
+        "outside_scheduled_slot" => Some("定时模式：等待下一个 HH:MM 触发点".to_string()),
+        "global_mode_blocked" => Some("全局处于手动或暂停模式".to_string()),
+        "account_mode_manual_or_paused" => Some("当前账号处于手动/暂停模式".to_string()),
+        _ => None,
+    }
+}
+
 fn format_usage_summary(usage: &TokenUsage) -> String {
     let mut parts = Vec::new();
     if let Some(t) = usage.total_tokens {
@@ -563,197 +798,4 @@ fn format_usage_summary(usage: &TokenUsage) -> String {
         parts.push(format!("${c:.4}"));
     }
     parts.join(" · ")
-}
-
-/// 跨平台解析 CLI 可执行文件路径，弥补 macOS Finder `.app` 最小化 PATH 与 Windows `.cmd` 垫片差异。
-pub fn resolve_cli_program(program: &str) -> PathBuf {
-    let direct = Path::new(program);
-    if direct.components().count() > 1 || direct.is_absolute() {
-        return direct.to_path_buf();
-    }
-
-    let mut search_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(path_var) = std::env::var_os("PATH") {
-        search_dirs.extend(std::env::split_paths(&path_var));
-    }
-
-    #[cfg(not(windows))]
-    {
-        search_dirs.push(PathBuf::from("/opt/homebrew/bin"));
-        search_dirs.push(PathBuf::from("/usr/local/bin"));
-        if let Some(home) = dirs::home_dir() {
-            search_dirs.push(home.join(".local/bin"));
-            search_dirs.push(home.join(".npm-global/bin"));
-            search_dirs.push(home.join(".cargo/bin"));
-            let nvm_base = home.join(".nvm/versions/node");
-            if let Ok(entries) = std::fs::read_dir(nvm_base) {
-                for entry in entries.flatten() {
-                    search_dirs.push(entry.path().join("bin"));
-                }
-            }
-        }
-        for dir in search_dirs {
-            let candidate = dir.join(program);
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            search_dirs.push(PathBuf::from(appdata).join("npm"));
-        }
-        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
-            search_dirs.push(PathBuf::from(local_appdata).join("Programs"));
-        }
-        if let Some(home) = dirs::home_dir() {
-            search_dirs.push(home.join(".local\\bin"));
-            search_dirs.push(home.join(".cargo\\bin"));
-        }
-        for dir in search_dirs {
-            for ext in ["exe", "cmd", "bat"] {
-                let candidate = dir.join(format!("{program}.{ext}"));
-                if candidate.is_file() {
-                    return candidate;
-                }
-            }
-            let exact = dir.join(program);
-            if exact.is_file() {
-                return exact;
-            }
-        }
-    }
-
-    PathBuf::from(program)
-}
-
-async fn run_cli_invocation(
-    inv: &CliInvocation,
-    timeout_secs: u64,
-) -> Result<(Option<i32>, String, String), String> {
-    let resolved = resolve_cli_program(&inv.program);
-    let mut cmd = Command::new(&resolved);
-    cmd.args(&inv.args).current_dir(&inv.cwd);
-    for (k, v) in &inv.env_vars {
-        cmd.env(k, v);
-    }
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let child_future = cmd.output();
-    let out = timeout(std::time::Duration::from_secs(timeout_secs), child_future)
-        .await
-        .map_err(|_| {
-            format!(
-                "CLI '{}' timed out after {}s",
-                resolved.display(),
-                timeout_secs
-            )
-        })?
-        .map_err(|e| format!("Failed to spawn '{}': {e}", resolved.display()))?;
-
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    Ok((out.status.code(), stdout, stderr))
-}
-
-/// 面向持续运行型 stdio JSON-RPC 服务（如 `codex app-server --listen stdio://`）的流式调用：
-/// 写入初始化与查询请求后逐行读取响应，一旦收到目标回复或错误立即结束并清理子进程。
-async fn run_jsonrpc_invocation(
-    inv: &CliInvocation,
-    payload: &str,
-    timeout_secs: u64,
-) -> Result<(Option<i32>, String, String), String> {
-    let resolved = resolve_cli_program(&inv.program);
-    let mut cmd = Command::new(&resolved);
-    cmd.args(&inv.args)
-        .current_dir(&inv.cwd)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    for (k, v) in &inv.env_vars {
-        cmd.env(k, v);
-    }
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn '{}': {e}", resolved.display()))?;
-
-    let mut stdin = child.stdin.take();
-    if let Some(ref mut sin) = stdin {
-        let _ = sin.write_all(payload.as_bytes()).await;
-        let _ = sin.flush().await;
-    }
-
-    let stdout_pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| "missing stdout pipe".to_string())?;
-    let stderr_handle = child.stderr.take().map(|mut serr| {
-        tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let mut chunk = [0_u8; 2048];
-            while buf.len() < 32_768 {
-                match serr.read(&mut chunk).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                }
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        })
-    });
-
-    let mut reader = BufReader::new(stdout_pipe);
-    let mut lines = String::new();
-
-    let read_res = timeout(std::time::Duration::from_secs(timeout_secs), async {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = reader.read_line(&mut line).await.unwrap_or(0);
-            if n == 0 {
-                break;
-            }
-            lines.push_str(&line);
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) {
-                let is_target_id = val.get("id").and_then(|v| v.as_i64()) == Some(2);
-                let has_limits = val.pointer("/result/rateLimits").is_some();
-                if is_target_id || has_limits {
-                    break;
-                }
-            }
-        }
-    })
-    .await;
-
-    drop(stdin);
-    let _ = child.kill().await;
-    let status = child.wait().await.ok().and_then(|s| s.code());
-    let stderr_text = match stderr_handle {
-        Some(h) => timeout(std::time::Duration::from_millis(500), h)
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default(),
-        None => String::new(),
-    };
-    if read_res.is_err() && lines.trim().is_empty() {
-        return Err(format!(
-            "CLI '{}' RPC timed out after {}s: {}",
-            resolved.display(),
-            timeout_secs,
-            stderr_text.trim().chars().take(120).collect::<String>()
-        ));
-    }
-    Ok((status, lines, stderr_text))
 }

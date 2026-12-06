@@ -52,7 +52,6 @@ export interface DesktopApi {
   closeAuthSession(accountId: string): Promise<void>;
   setGlobalMode(mode: TriggerMode): Promise<DashboardSnapshot>;
   updateSettings(settings: AppSettings): Promise<DashboardSnapshot>;
-  syncPulseNow(): Promise<DashboardSnapshot>;
   testWebhook(webhookUrl: string): Promise<string>;
   openExternalUrl(url: string): Promise<void>;
 }
@@ -76,7 +75,6 @@ export const desktopApi: DesktopApi = {
   closeAuthSession: (accountId) => invoke<void>("close_auth_session", { accountId }),
   setGlobalMode: (mode) => invoke<DashboardSnapshot>("set_global_mode", { mode }),
   updateSettings: (settings) => invoke<DashboardSnapshot>("update_settings", { settings }),
-  syncPulseNow: () => invoke<DashboardSnapshot>("sync_pulse_now"),
   testWebhook: (webhookUrl) => invoke<string>("test_webhook", { webhookUrl }),
   openExternalUrl: (url) => {
     const safe = normalizeSafeOfficialUrl(url);

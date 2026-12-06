@@ -3,7 +3,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::models::{AccountProfile, ProviderId, TokenUsage};
+use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo, TokenUsage};
 
 use super::isolation::ensure_profile_dir_exists;
 use super::{
@@ -65,7 +65,10 @@ impl ProviderAdapter for CodexAdapter {
         let usage_root = events
             .iter()
             .rev()
-            .find(|v| v.get("type").and_then(Value::as_str) == Some("turn.completed") && v.get("usage").is_some())
+            .find(|v| {
+                v.get("type").and_then(Value::as_str) == Some("turn.completed")
+                    && v.get("usage").is_some()
+            })
             .or_else(|| events.iter().rev().find(|v| v.get("usage").is_some()));
 
         let Some(root) = usage_root else {
@@ -119,6 +122,8 @@ impl ProviderAdapter for CodexAdapter {
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"quota_resets_desktop","version":"0.2.0"}}}"#,
             "\n",
             r#"{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"account/read","params":{}}"#,
             "\n"
         )
         .to_string();
@@ -143,7 +148,19 @@ impl ProviderAdapter for CodexAdapter {
     }
 }
 
-/// 解析 `codex app-server --listen stdio://` 返回的 `account/rateLimits/read` NDJSON 结果。
+fn format_codex_plan_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "plus" => "ChatGPT Plus".to_string(),
+        "pro" => "ChatGPT Pro".to_string(),
+        "team" => "ChatGPT Team".to_string(),
+        "enterprise" => "ChatGPT Enterprise".to_string(),
+        "edu" => "ChatGPT Edu".to_string(),
+        "free" => "ChatGPT Free".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// 解析 `codex app-server --listen stdio://` 返回的 `account/rateLimits/read` 与 `account/read` NDJSON 结果。
 pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
     let items = parse_json_lines_tail(stdout);
     let target = items
@@ -156,6 +173,35 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
                 .rev()
                 .find(|v| v.pointer("/result/rateLimits").is_some())
         });
+
+    let account_msg = items
+        .iter()
+        .rev()
+        .find(|v| v.get("id").and_then(Value::as_i64) == Some(3))
+        .or_else(|| {
+            items
+                .iter()
+                .rev()
+                .find(|v| v.pointer("/result/account").is_some())
+        });
+
+    let account_email = account_msg
+        .and_then(|m| m.pointer("/result/account/email"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let mut plan_tier = account_msg
+        .and_then(|m| m.pointer("/result/account/planType"))
+        .and_then(Value::as_str)
+        .map(format_codex_plan_label);
+
+    if account_msg
+        .and_then(|m| m.pointer("/result/requiresOpenaiAuth"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        && account_email.is_none()
+    {
+        return ProbeOutcome::AuthRequired("Codex CLI 需要先完成登录授权".to_string());
+    }
 
     let Some(msg) = target else {
         let lower = stdout.to_ascii_lowercase();
@@ -185,12 +231,20 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
         return ProbeOutcome::Failed("Codex RPC 响应缺少 rateLimits 字段".to_string());
     };
 
+    if plan_tier.is_none() {
+        plan_tier = limits
+            .get("planType")
+            .and_then(Value::as_str)
+            .map(format_codex_plan_label);
+    }
+
     let primary = limits.get("primary");
     let secondary = limits.get("secondary");
 
     let primary_rem = primary.and_then(extract_codex_window_remaining);
     let secondary_rem = secondary.and_then(extract_codex_window_remaining);
     let next_reset_at = primary.and_then(extract_codex_reset_iso);
+    let secondary_reset_at = secondary.and_then(extract_codex_reset_iso);
 
     let exhausted = primary_rem.map(|p| p <= 0.1).unwrap_or(false);
     let summary = match (primary_rem, secondary_rem) {
@@ -200,11 +254,34 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
         (None, None) => "已读取 Codex rateLimits".to_string(),
     };
 
+    let group = ModelQuotaGroup {
+        group_name: "Codex Models".to_string(),
+        models_summary: "GPT Codex Series".to_string(),
+        warmup_model: None,
+        five_hour: primary_rem.map(|rem| QuotaBucketInfo {
+            id: "codex-5h".to_string(),
+            label: "5h".to_string(),
+            remaining_percent: rem,
+            reset_at: next_reset_at.clone(),
+            unstarted: rem >= 99.9 && next_reset_at.is_none(),
+        }),
+        weekly: secondary_rem.map(|rem| QuotaBucketInfo {
+            id: "codex-weekly".to_string(),
+            label: "weekly".to_string(),
+            remaining_percent: rem,
+            reset_at: secondary_reset_at,
+            unstarted: false,
+        }),
+    };
+
     ProbeOutcome::UsageSnapshot {
         exhausted,
         remaining_percent: primary_rem,
         weekly_remaining_percent: secondary_rem,
         next_reset_at,
+        account_email,
+        plan_tier,
+        quota_groups: vec![group],
         summary,
     }
 }
@@ -235,5 +312,8 @@ fn extract_codex_reset_iso(window: &Value) -> Option<String> {
     }
     let ts = raw.as_i64()?;
     let secs = if ts > 10_000_000_000 { ts / 1000 } else { ts };
+    if secs <= 86_400 {
+        return None;
+    }
     DateTime::from_timestamp(secs, 0).map(|dt| dt.to_rfc3339())
 }

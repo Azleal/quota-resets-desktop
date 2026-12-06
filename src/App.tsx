@@ -9,56 +9,18 @@ import { AccountsPage } from "./pages/AccountsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { OverviewPage } from "./pages/OverviewPage";
-import { TemplatesPage } from "./pages/TemplatesPage";
 import type { AccountProfile, AccountView, AppSettings, DashboardSnapshot, TriggerMode } from "./types";
 
-const BROWSER_PREVIEW_SNAPSHOT: DashboardSnapshot = {
+const EMPTY_BROWSER_SNAPSHOT: DashboardSnapshot = {
   settings: {
     globalMode: "auto",
-    dryRun: true,
-    pulseUrl: "https://quota-resets.com/api/v1/pulse.json",
-    rssUrl: "https://quota-resets.com/rss.xml",
-    useRssFallback: false,
-    pollIntervalSeconds: 180,
     probeIntervalSeconds: 60,
     osNotifications: true,
     webhookUrl: "",
     locale: "zh",
     theme: "dark",
   },
-  accounts: [
-    {
-      id: "claude-default",
-      providerId: "claude",
-      alias: "Claude Code · 主力账号",
-      isolationDir: "",
-      workspaceDir: null,
-      triggerMode: "auto",
-      template: "workday_prewarm",
-      activeStartHhmm: "07:30",
-      activeEndHhmm: "21:30",
-      weekdaysOnly: true,
-      scheduledTimes: ["08:00", "13:30"],
-      windowDurationMinutes: 300,
-      promptText: ".",
-      windowStartedAt: null,
-      nextResetAt: null,
-      exhausted: false,
-      remainingPercent: 100,
-      weeklyRemainingPercent: 95,
-      sessionHealthy: true,
-      circuitBroken: false,
-      circuitReason: null,
-      lastWarmupAt: null,
-      lastProbeAt: null,
-      status: "unknown",
-      remainingSeconds: null,
-      supportsAutoWarmup: true,
-      supportsAuthShell: true,
-      isolationEnvVar: "CLAUDE_CONFIG_DIR",
-      officialDetailUrl: "https://quota-resets.com/providers/claude",
-    },
-  ],
+  accounts: [],
   pulses: [],
   logs: [],
   lastPulseSyncAt: null,
@@ -80,9 +42,10 @@ export function App({ api = desktopApi }: AppProps) {
 
   useEffect(() => {
     let active = true;
-    const load = isTauriRuntime() || api !== desktopApi
-      ? api.getDashboard()
-      : Promise.resolve(BROWSER_PREVIEW_SNAPSHOT);
+    const load =
+      isTauriRuntime() || api !== desktopApi
+        ? api.getDashboard()
+        : Promise.resolve(EMPTY_BROWSER_SNAPSHOT);
 
     load
       .then((res) => {
@@ -221,13 +184,8 @@ export function App({ api = desktopApi }: AppProps) {
               setEditingAccount(acc);
               setShowAddModal(true);
             }}
-            onResetBreaker={(id) =>
-              void api.resetCircuitBreaker(id).then(setSnapshot)
-            }
+            onResetBreaker={(id) => void api.resetCircuitBreaker(id).then(setSnapshot)}
             onOpenDetailUrl={(url) => void api.openExternalUrl(url)}
-            onSyncPulse={() =>
-              void api.syncPulseNow().then(setSnapshot).catch((e) => showToast(String(e)))
-            }
             onAddAccount={() => {
               setEditingAccount(null);
               setShowAddModal(true);
@@ -251,23 +209,12 @@ export function App({ api = desktopApi }: AppProps) {
           />
         ) : null}
 
-        {tab === "templates" ? (
-          <TemplatesPage
-            snapshot={snapshot}
-            locale={locale}
-            onUpdateSettings={handleUpdateSettings}
-          />
-        ) : null}
-
         {tab === "notifications" ? (
           <NotificationsPage
             snapshot={snapshot}
             locale={locale}
             onUpdateSettings={handleUpdateSettings}
             onTestWebhook={(url) => api.testWebhook(url)}
-            onSyncNow={() =>
-              void api.syncPulseNow().then(setSnapshot).catch((e) => showToast(String(e)))
-            }
           />
         ) : null}
 

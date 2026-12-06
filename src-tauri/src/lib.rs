@@ -1,3 +1,4 @@
+pub mod cli_runner;
 pub mod commands;
 pub mod db;
 pub mod engine;
@@ -17,6 +18,7 @@ use tauri::{Manager, RunEvent, WindowEvent};
 use crate::db::DbHandle;
 use crate::engine::DesktopEngine;
 use crate::pty_auth::AuthPtyManager;
+use crate::pulse::BUILTIN_PULSE_FALLBACK_INTERVAL_SECS;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -37,11 +39,7 @@ pub fn run() {
                 .build()
                 .map_err(|e| format!("build http client: {e}"))?;
 
-            let engine = Arc::new(DesktopEngine {
-                db,
-                http,
-                sandbox_root,
-            });
+            let engine = Arc::new(DesktopEngine::new(db, http, sandbox_root));
             let pty_mgr = Arc::new(AuthPtyManager::new());
 
             app.manage(Arc::clone(&engine));
@@ -52,7 +50,11 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let loop_engine = Arc::clone(&engine);
             tauri::async_runtime::spawn(async move {
+                // 启动时立刻跑一轮本地 CLI `/usage` 探测与低频官网兜底同步，不空等首个周期
+                let _ = loop_engine.run_probe_cycle(Some(&app_handle)).await;
                 let _ = loop_engine.sync_pulse(Some(&app_handle)).await;
+                tray::refresh_tray_menu(&app_handle, &loop_engine);
+
                 let mut last_sched = Instant::now();
                 let mut last_probe = Instant::now();
                 let mut last_pulse = Instant::now();
@@ -71,7 +73,7 @@ pub fn run() {
                         last_probe = Instant::now();
                     }
 
-                    if last_pulse.elapsed().as_secs() >= settings.poll_interval_seconds.max(60) {
+                    if last_pulse.elapsed().as_secs() >= BUILTIN_PULSE_FALLBACK_INTERVAL_SECS {
                         let _ = loop_engine.sync_pulse(Some(&app_handle)).await;
                         last_pulse = Instant::now();
                     }
@@ -105,7 +107,6 @@ pub fn run() {
             commands::close_auth_session,
             commands::set_global_mode,
             commands::update_settings,
-            commands::sync_pulse_now,
             commands::test_webhook,
             commands::open_external_url,
         ])

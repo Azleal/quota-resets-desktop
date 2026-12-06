@@ -5,6 +5,10 @@ use reqwest::StatusCode;
 
 use crate::models::{ProviderId, PulseProviderState, PulseResponsePayload};
 
+/// 内置低频官网兜底同步地址（仅当本地 CLI `/usage` 未能覆盖或需要感知厂商级公告时每 15 分钟兜底拉取一次）。
+pub const BUILTIN_PULSE_URL: &str = "https://quota-resets.com/api/v1/pulse.json";
+pub const BUILTIN_PULSE_FALLBACK_INTERVAL_SECS: u64 = 900;
+
 #[derive(Debug, Clone)]
 pub enum PulseSyncOutcome {
     NotModified { etag: Option<String> },

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AccountCard } from "../components/AccountCard";
+import { ProviderIcon } from "../components/ProviderIcon";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_LIST } from "../lib/providers";
 import type { AccountView, DashboardSnapshot, ProviderId, TriggerMode } from "../types";
@@ -15,7 +16,6 @@ export interface OverviewPageProps {
   onEdit: (account: AccountView) => void;
   onResetBreaker: (accountId: string) => void;
   onOpenDetailUrl: (url: string) => void;
-  onSyncPulse: () => void;
   onAddAccount: () => void;
 }
 
@@ -30,7 +30,6 @@ export function OverviewPage({
   onEdit,
   onResetBreaker,
   onOpenDetailUrl,
-  onSyncPulse,
   onAddAccount,
 }: OverviewPageProps) {
   const [filterVendor, setFilterVendor] = useState<ProviderId | "all">("all");
@@ -41,20 +40,23 @@ export function OverviewPage({
   );
   const pulseMap = new Map(snapshot.pulses.map((p) => [p.providerId, p]));
 
+  const vendorGroups = PROVIDER_META_LIST.map((meta) => ({
+    meta,
+    items: visibleAccounts.filter((acc) => acc.providerId === meta.id),
+  })).filter((g) => g.items.length > 0);
+
   return (
     <div className="page-wrap">
       <header className="page-head">
         <div>
           <h1>{t.navOverview}</h1>
           <p className="hint-text">
-            {snapshot.settings.dryRun ? t.dryRunActive : t.liveArmed} ·{" "}
-            {snapshot.lastPulseStatus ?? "Idle"}
+            {locale === "zh"
+              ? `CLI /usage 本地轮询每 ${snapshot.settings.probeIntervalSeconds}s 执行`
+              : `Probing local official CLIs every ${snapshot.settings.probeIntervalSeconds}s`}
           </p>
         </div>
         <div className="btn-row">
-          <button type="button" className="pill-btn" onClick={onSyncPulse}>
-            {t.syncNowBtn}
-          </button>
           <button type="button" className="primary-btn" onClick={onAddAccount}>
             {t.addAccountBtn}
           </button>
@@ -104,24 +106,47 @@ export function OverviewPage({
         </div>
       </div>
 
-      <section className="cards-grid">
-        {visibleAccounts.map((acc) => (
-          <AccountCard
-            key={acc.id}
-            account={acc}
-            pulse={pulseMap.get(acc.providerId)}
-            locale={locale}
-            theme={snapshot.settings.theme}
-            onTriggerNow={onTriggerNow}
-            onProbeUsage={onProbeUsage}
-            onStartAuth={onStartAuth}
-            onCalibrate={onCalibrate}
-            onEdit={onEdit}
-            onResetBreaker={onResetBreaker}
-            onOpenDetailUrl={onOpenDetailUrl}
-          />
-        ))}
-      </section>
+      {vendorGroups.length === 0 ? (
+        <div className="panel-card empty-state-card">
+          <p className="hint-text">{t.emptyAccountsHint}</p>
+        </div>
+      ) : (
+        <div className="vendor-sections">
+          {vendorGroups.map(({ meta, items }) => {
+            const accent = snapshot.settings.theme === "light" ? meta.accentLight : meta.accentDark;
+            return (
+              <section key={meta.id} className="vendor-section" aria-label={meta.displayName}>
+                <header className="vendor-section-head">
+                  <div className="vendor-section-title">
+                    <ProviderIcon providerId={meta.id} color={accent} size={18} />
+                    <h2>{meta.displayName}</h2>
+                    <span className="status-pill tabular">{items.length}</span>
+                  </div>
+                </header>
+
+                <div className="accounts-stack">
+                  {items.map((acc) => (
+                    <AccountCard
+                      key={acc.id}
+                      account={acc}
+                      pulse={pulseMap.get(acc.providerId)}
+                      locale={locale}
+                      theme={snapshot.settings.theme}
+                      onTriggerNow={onTriggerNow}
+                      onProbeUsage={onProbeUsage}
+                      onStartAuth={onStartAuth}
+                      onCalibrate={onCalibrate}
+                      onEdit={onEdit}
+                      onResetBreaker={onResetBreaker}
+                      onOpenDetailUrl={onOpenDetailUrl}
+                    />
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

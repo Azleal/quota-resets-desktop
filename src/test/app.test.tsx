@@ -8,11 +8,6 @@ function makeSnapshot(): DashboardSnapshot {
   return {
     settings: {
       globalMode: "auto",
-      dryRun: true,
-      pulseUrl: "https://quota-resets.com/api/v1/pulse.json",
-      rssUrl: "https://quota-resets.com/rss.xml",
-      useRssFallback: false,
-      pollIntervalSeconds: 180,
       probeIntervalSeconds: 60,
       osNotifications: true,
       webhookUrl: "",
@@ -26,19 +21,42 @@ function makeSnapshot(): DashboardSnapshot {
         alias: "Claude Main",
         isolationDir: "~/.quota-resets-desktop/profiles/claude/main",
         workspaceDir: null,
+        accountEmail: "alice@example.com",
+        planTier: "Claude Max",
+        quotaGroups: [
+          {
+            groupName: "Claude Session Pool",
+            modelsSummary: "Sonnet / Opus / Haiku",
+            warmupModel: null,
+            fiveHour: {
+              id: "claude-5h",
+              label: "5h",
+              remainingPercent: 88.5,
+              resetAt: "2026-12-06T20:00:00.000Z",
+              unstarted: false,
+            },
+            weekly: {
+              id: "claude-weekly",
+              label: "weekly",
+              remainingPercent: 95.0,
+              resetAt: "2026-12-12T00:00:00.000Z",
+              unstarted: false,
+            },
+          },
+        ],
         triggerMode: "auto",
-        template: "workday_prewarm",
-        activeStartHhmm: "07:30",
-        activeEndHhmm: "21:30",
-        weekdaysOnly: true,
+        template: "always_rolling",
+        activeStartHhmm: "00:00",
+        activeEndHhmm: "23:59",
+        weekdaysOnly: false,
         scheduledTimes: ["08:00"],
         windowDurationMinutes: 300,
         promptText: ".",
         windowStartedAt: null,
         nextResetAt: null,
         exhausted: false,
-        remainingPercent: 100,
-        weeklyRemainingPercent: 95,
+        remainingPercent: 88.5,
+        weeklyRemainingPercent: 95.0,
         sessionHealthy: true,
         circuitBroken: true,
         circuitReason: "Rate limit reached",
@@ -50,6 +68,81 @@ function makeSnapshot(): DashboardSnapshot {
         supportsAuthShell: true,
         isolationEnvVar: "CLAUDE_CONFIG_DIR",
         officialDetailUrl: "https://quota-resets.com/providers/claude",
+        autoBlockReason: null,
+      },
+      {
+        id: "agy-work",
+        providerId: "agy",
+        alias: "AGY Work",
+        isolationDir: "~/.quota-resets-desktop/profiles/agy/work",
+        workspaceDir: "/tmp/ws",
+        accountEmail: null,
+        planTier: "2 个模型分档池",
+        quotaGroups: [
+          {
+            groupName: "Gemini Models",
+            modelsSummary: "Gemini 4 Neon, Gemini 4 Hydrogen",
+            warmupModel: null,
+            fiveHour: {
+              id: "gemini-5h",
+              label: "5h",
+              remainingPercent: 99.6,
+              resetAt: "2026-12-06T20:00:00.000Z",
+              unstarted: false,
+            },
+            weekly: {
+              id: "gemini-weekly",
+              label: "weekly",
+              remainingPercent: 70.0,
+              resetAt: "2026-12-12T22:00:00.000Z",
+              unstarted: false,
+            },
+          },
+          {
+            groupName: "Claude and GPT models",
+            modelsSummary: "Claude Opus 5.5, Claude Sonnet 5.5",
+            warmupModel: "claude-sonnet-5-5-low",
+            fiveHour: {
+              id: "3p-5h",
+              label: "5h",
+              remainingPercent: 100.0,
+              resetAt: null,
+              unstarted: true,
+            },
+            weekly: {
+              id: "3p-weekly",
+              label: "weekly",
+              remainingPercent: 15.0,
+              resetAt: "2026-12-09T15:00:00.000Z",
+              unstarted: false,
+            },
+          },
+        ],
+        triggerMode: "auto",
+        template: "always_rolling",
+        activeStartHhmm: "00:00",
+        activeEndHhmm: "23:59",
+        weekdaysOnly: false,
+        scheduledTimes: [],
+        windowDurationMinutes: 300,
+        promptText: ".",
+        windowStartedAt: null,
+        nextResetAt: null,
+        exhausted: false,
+        remainingPercent: 99.6,
+        weeklyRemainingPercent: 15.0,
+        sessionHealthy: true,
+        circuitBroken: false,
+        circuitReason: null,
+        lastWarmupAt: null,
+        lastProbeAt: null,
+        status: "active_counting",
+        remainingSeconds: 1200,
+        supportsAutoWarmup: true,
+        supportsAuthShell: true,
+        isolationEnvVar: "HOME (Isolated AGY Profile)",
+        officialDetailUrl: "https://quota-resets.com/providers/agy",
+        autoBlockReason: null,
       },
       {
         id: "grok-1",
@@ -57,6 +150,9 @@ function makeSnapshot(): DashboardSnapshot {
         alias: "Grok Weekly",
         isolationDir: "",
         workspaceDir: null,
+        accountEmail: null,
+        planTier: null,
+        quotaGroups: [],
         triggerMode: "manual",
         template: "notify_only",
         activeStartHhmm: "00:00",
@@ -81,6 +177,7 @@ function makeSnapshot(): DashboardSnapshot {
         supportsAuthShell: false,
         isolationEnvVar: null,
         officialDetailUrl: "https://quota-resets.com/providers/grok",
+        autoBlockReason: null,
       },
     ],
     pulses: [
@@ -104,7 +201,7 @@ function makeSnapshot(): DashboardSnapshot {
         providerId: "claude",
         action: "warmup_sent",
         outcome: "ok",
-        message: "Simulated ping in empty sandbox",
+        message: "Live window opened",
         sentPrompt: ".",
         inputTokens: 12,
         outputTokens: 4,
@@ -136,6 +233,7 @@ function makeMockApi(): DesktopApi {
             supportsAuthShell: acc.providerId !== "grok",
             isolationEnvVar: acc.providerId === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR",
             officialDetailUrl: `https://quota-resets.com/providers/${acc.providerId}`,
+            autoBlockReason: null,
           },
         ],
       };
@@ -170,11 +268,11 @@ function makeMockApi(): DesktopApi {
       };
       return Promise.resolve(state);
     }),
-    triggerAccountNow: vi.fn(() => Promise.resolve("[Dry-Run] triggered")),
+    triggerAccountNow: vi.fn(() => Promise.resolve("Window activated")),
     probeAccountUsage: vi.fn(() =>
       Promise.resolve({
         dashboard: state,
-        summary: "5h Left: 100.0% · Weekly: 95.0%",
+        summary: "5h Left: 88.5% · Weekly: 95.0%",
         authRequired: false,
       }),
     ),
@@ -196,7 +294,6 @@ function makeMockApi(): DesktopApi {
       state = { ...state, settings };
       return Promise.resolve(state);
     }),
-    syncPulseNow: vi.fn(() => Promise.resolve(state)),
     testWebhook: vi.fn(() => Promise.resolve("Webhook sent OK")),
     openExternalUrl: vi.fn(() => Promise.resolve()),
   };
@@ -214,20 +311,30 @@ describe("Quota Resets Desktop UI & Security", () => {
     );
   });
 
-  it("supports auth-only PTY login, /usage probe, token audit logs, and multi-account controls", async () => {
+  it("renders grouped vendor cards with model tiers, auth PTY, token logs, and trimmed navigation", async () => {
     const api = makeMockApi();
     render(<App api={api} />);
 
     expect(await screen.findByText("Claude Main")).toBeInTheDocument();
+    expect(screen.getByText("alice@example.com")).toBeInTheDocument();
+    expect(screen.getByText("Claude Max")).toBeInTheDocument();
+    expect(screen.getByText("Gemini Models")).toBeInTheDocument();
+    expect(screen.getByText("Claude and GPT models")).toBeInTheDocument();
+    expect(screen.getByText("Unstarted · Ready")).toBeInTheDocument();
     expect(screen.getByText("Grok Weekly")).toBeInTheDocument();
-    expect(screen.getByText("100.0%")).toBeInTheDocument();
-    expect(screen.getByText("95.0%")).toBeInTheDocument();
+
+    // Templates / Schedules nav item must be removed
+    expect(screen.queryByRole("button", { name: "Schedules" })).not.toBeInTheDocument();
 
     // Open Auth-Only PTY modal & verify session via /usage probe
-    fireEvent.click(screen.getByRole("button", { name: "Auth Login" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Auth Login" })[0]!);
     expect(await screen.findByText("Auth-Only PTY")).toBeInTheDocument();
     await waitFor(() => {
-      expect(api.startAuthSession).toHaveBeenCalledWith("claude-main", expect.any(Number), expect.any(Number));
+      expect(api.startAuthSession).toHaveBeenCalledWith(
+        "claude-main",
+        expect.any(Number),
+        expect.any(Number),
+      );
     });
     fireEvent.click(screen.getByRole("button", { name: "Verify & Finish" }));
     await waitFor(() => {
@@ -238,15 +345,14 @@ describe("Quota Resets Desktop UI & Security", () => {
     // Jump to quota-resets.com details; reset breaker & trigger manually
     fireEvent.click(screen.getByRole("button", { name: /Claude Main Details/i }));
     expect(api.openExternalUrl).toHaveBeenCalledWith("https://quota-resets.com/providers/claude");
-    expect(screen.getAllByRole("button", { name: "Trigger Now" })).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Reset Breaker" }));
     await waitFor(() => {
       expect(screen.queryByText("Rate limit reached")).not.toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Trigger Now" }));
-    expect(await screen.findByText("[Dry-Run] triggered")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Trigger Now" })[0]!);
+    expect(await screen.findByText("Window activated")).toBeInTheDocument();
 
     // Calibrate modal submits updated window state
     fireEvent.click(screen.getAllByRole("button", { name: "Calibrate" })[0]!);
@@ -258,7 +364,7 @@ describe("Quota Resets Desktop UI & Security", () => {
       );
     });
 
-    // Two distinct non-ASCII aliases must not collide on account ID
+    // Two distinct non-ASCII aliases must not collide on account ID and default to always_rolling
     for (const alias of ["工作号 2", "个人号 2"]) {
       fireEvent.click(screen.getByRole("button", { name: "+ Add Account" }));
       fireEvent.change(screen.getByPlaceholderText(/Codex Work/i), { target: { value: alias } });
@@ -267,29 +373,25 @@ describe("Quota Resets Desktop UI & Security", () => {
     }
     const upsertMock = api.upsertAccount as ReturnType<typeof vi.fn>;
     expect(upsertMock.mock.calls[0]![0].id).not.toBe(upsertMock.mock.calls[1]![0].id);
+    expect(upsertMock.mock.calls[0]![0].template).toBe("always_rolling");
 
-    // Schedules tab: toggle Dry-Run off and confirm Notifications save preserves dryRun: false & probeIntervalSeconds
-    fireEvent.click(screen.getByRole("button", { name: "Schedules" }));
-    fireEvent.click(screen.getByRole("checkbox"));
-    await waitFor(() => {
-      expect(api.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ dryRun: false }));
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Sync & Alerts" }));
-    const probeInput = screen.getByLabelText(/CLI \/usage Probe Interval/i);
+    // Settings & Alerts tab: pulse/rss controls must NOT be exposed
+    fireEvent.click(screen.getByRole("button", { name: "Settings & Alerts" }));
+    expect(screen.queryByText(/Pulse JSON/i)).not.toBeInTheDocument();
+    const probeInput = screen.getByLabelText(/Local CLI \/usage Probe Interval/i);
     fireEvent.change(probeInput, { target: { value: "90" } });
     fireEvent.click(screen.getByRole("button", { name: "Test Webhook" }));
     expect(await screen.findByText("Webhook sent OK")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(api.updateSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ dryRun: false, probeIntervalSeconds: 90 }),
+        expect.objectContaining({ probeIntervalSeconds: 90 }),
       );
     });
 
     // Audit Logs tab displays sentPrompt + token usage; Accounts tab deletes cleanly
     fireEvent.click(screen.getByRole("button", { name: "Audit Logs" }));
-    expect(screen.getByText("Simulated ping in empty sandbox")).toBeInTheDocument();
+    expect(screen.getByText("Live window opened")).toBeInTheDocument();
     expect(screen.getByText(".")).toBeInTheDocument();
     expect(screen.getByText(/in:12 \/ out:4 · total:16/)).toBeInTheDocument();
 

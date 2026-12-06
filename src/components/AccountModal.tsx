@@ -17,10 +17,10 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
   const [isolationDir, setIsolationDir] = useState(initial?.isolationDir ?? "");
   const [workspaceDir, setWorkspaceDir] = useState(initial?.workspaceDir ?? "");
   const [triggerMode, setTriggerMode] = useState<TriggerMode>(initial?.triggerMode ?? "auto");
-  const [template, setTemplate] = useState<StrategyTemplate>(initial?.template ?? "workday_prewarm");
-  const [activeStart, setActiveStart] = useState(initial?.activeStartHhmm ?? "07:30");
-  const [activeEnd, setActiveEnd] = useState(initial?.activeEndHhmm ?? "21:30");
-  const [weekdaysOnly, setWeekdaysOnly] = useState(initial?.weekdaysOnly ?? true);
+  const [template, setTemplate] = useState<StrategyTemplate>(initial?.template ?? "always_rolling");
+  const [activeStart, setActiveStart] = useState(initial?.activeStartHhmm ?? "00:00");
+  const [activeEnd, setActiveEnd] = useState(initial?.activeEndHhmm ?? "23:59");
+  const [weekdaysOnly, setWeekdaysOnly] = useState(initial?.weekdaysOnly ?? false);
   const [scheduledRaw, setScheduledRaw] = useState(
     (initial?.scheduledTimes ?? ["08:00", "13:30"]).join(", "),
   );
@@ -75,6 +75,9 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
         alias: alias.trim(),
         isolationDir: isolationDir.trim(),
         workspaceDir: workspaceDir.trim() ? workspaceDir.trim() : null,
+        accountEmail: initial?.accountEmail ?? null,
+        planTier: initial?.planTier ?? null,
+        quotaGroups: initial?.quotaGroups ?? [],
         triggerMode: meta.supportsAutoWarmup ? triggerMode : "manual",
         template: meta.supportsAutoWarmup ? template : "notify_only",
         activeStartHhmm: activeStart,
