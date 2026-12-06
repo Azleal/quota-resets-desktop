@@ -521,6 +521,40 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         ),
         ProbeStepAction::SendSlash
     );
+    // When initial /usage occurred before slash commands finished reloading, retry once at >=3.5s
+    assert_eq!(
+        decide_probe_step(
+            &buf_after_clear,
+            ProbeStepState {
+                elapsed: std::time::Duration::from_secs(6),
+                sent_trust: true,
+                need_pre_cmd: true,
+                sent_pre_cmd: true,
+                pre_cmd_elapsed: Some(std::time::Duration::from_secs(5)),
+                sent_slash: true,
+                slash_elapsed: Some(std::time::Duration::from_secs(4)),
+                ..Default::default()
+            }
+        ),
+        ProbeStepAction::RetrySlash
+    );
+    // After retry already ran, timeout at >=8s cleanly exits
+    assert_eq!(
+        decide_probe_step(
+            &buf_after_clear,
+            ProbeStepState {
+                elapsed: std::time::Duration::from_secs(14),
+                sent_trust: true,
+                need_pre_cmd: true,
+                sent_pre_cmd: true,
+                sent_slash: true,
+                retried_slash: true,
+                slash_elapsed: Some(std::time::Duration::from_secs(8)),
+                ..Default::default()
+            }
+        ),
+        ProbeStepAction::SendExit
+    );
     let buf_with_usage = format!("{buf_after_trust}\nCurrent session 20% used\nResets in 4h");
     assert_eq!(
         decide_probe_step(

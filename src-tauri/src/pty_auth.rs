@@ -337,6 +337,7 @@ pub enum ProbeStepAction {
     AcceptTrust,
     SendPreCommand,
     SendSlash,
+    RetrySlash,
     MarkUsageSeen,
     SendExit,
     Wait,
@@ -350,6 +351,7 @@ pub struct ProbeStepState {
     pub sent_pre_cmd: bool,
     pub pre_cmd_elapsed: Option<Duration>,
     pub sent_slash: bool,
+    pub retried_slash: bool,
     pub slash_elapsed: Option<Duration>,
     pub usage_seen_elapsed: Option<Duration>,
 }
@@ -437,6 +439,17 @@ pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepActi
             if lower.contains("reset") || settled {
                 return ProbeStepAction::SendExit;
             }
+        } else if !state.retried_slash
+            && !lower.contains("models & quota")
+            && !lower.contains("% used")
+            && !lower.contains("% left")
+            && !lower.contains("% remaining")
+            && state
+                .slash_elapsed
+                .map(|d| d >= Duration::from_millis(3500))
+                .unwrap_or(false)
+        {
+            return ProbeStepAction::RetrySlash;
         } else if state
             .slash_elapsed
             .map(|d| d >= Duration::from_secs(8))
@@ -516,6 +529,7 @@ pub fn run_pty_slash_probe(
     let mut sent_pre = false;
     let mut sent_pre_at: Option<Instant> = None;
     let mut sent_slash = false;
+    let mut retried_slash = false;
     let mut sent_slash_at: Option<Instant> = None;
     let mut saw_usage_pct_at: Option<Instant> = None;
 
@@ -537,6 +551,7 @@ pub fn run_pty_slash_probe(
                 sent_pre_cmd: sent_pre,
                 pre_cmd_elapsed: sent_pre_at.map(|t| t.elapsed()),
                 sent_slash,
+                retried_slash,
                 slash_elapsed: sent_slash_at.map(|t| t.elapsed()),
                 usage_seen_elapsed: saw_usage_pct_at.map(|t| t.elapsed()),
             },
@@ -548,6 +563,7 @@ pub fn run_pty_slash_probe(
                 // 若在信任弹窗前误发了斜杠命令，关闭弹窗后重置标志位以便重新执行
                 sent_pre = false;
                 sent_slash = false;
+                retried_slash = false;
                 std::thread::sleep(Duration::from_millis(450));
                 continue;
             }
@@ -567,15 +583,29 @@ pub fn run_pty_slash_probe(
                 std::thread::sleep(Duration::from_millis(250));
                 continue;
             }
+            ProbeStepAction::RetrySlash => {
+                // 若首次 `/usage` 恰好落在 CLI 热加载系统斜杠命令完成之前，清理输入行后重发一次
+                let _ = writer.write_all(b"\x15").and_then(|_| writer.flush());
+                std::thread::sleep(Duration::from_millis(120));
+                write_slash_with_settle(&mut writer, slash_cmd);
+                retried_slash = true;
+                sent_slash_at = Some(Instant::now());
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
             ProbeStepAction::MarkUsageSeen => {
                 if saw_usage_pct_at.is_none() {
                     saw_usage_pct_at = Some(Instant::now());
                 }
             }
             ProbeStepAction::SendExit => {
-                // 先发 ESC 关闭内层模态框（如 AGY Models & Quota），再发 /exit
-                let _ = writer.write_all(b"\x1b/exit\r").and_then(|_| writer.flush());
-                std::thread::sleep(Duration::from_millis(400));
+                // 分步发送 ESC + Ctrl+D Ctrl+D，避免 `\x1b/` 被 Ink 解析成 Alt+/ 而把 `"exit"` 当普通提示词发出耗费额度
+                let _ = writer.write_all(b"\x1b").and_then(|_| writer.flush());
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = writer.write_all(b"\x04").and_then(|_| writer.flush());
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = writer.write_all(b"\x04").and_then(|_| writer.flush());
+                std::thread::sleep(Duration::from_millis(200));
                 break;
             }
             ProbeStepAction::Wait => {}

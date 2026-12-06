@@ -591,7 +591,7 @@ impl DesktopEngine {
             } => {
                 let inv = spec.invocation.clone();
                 let (pty_code, pty_out) = tokio::task::spawn_blocking(move || {
-                    run_pty_slash_probe(&inv, pre_command.as_deref(), &command, 16)
+                    run_pty_slash_probe(&inv, pre_command.as_deref(), &command, 18)
                 })
                 .await
                 .map_err(|e| format!("PTY probe task failed: {e}"))??;
