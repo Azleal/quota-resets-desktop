@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AccountProfile, AppSettings, DashboardSnapshot, TriggerMode } from "../types";
+import type {
+  AccountProfile,
+  AppSettings,
+  AuthSessionInfo,
+  DashboardSnapshot,
+  ProbeActionResponse,
+  TriggerMode,
+} from "../types";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -38,7 +45,11 @@ export interface DesktopApi {
     exhausted: boolean;
   }): Promise<DashboardSnapshot>;
   triggerAccountNow(accountId: string): Promise<string>;
-  probeAccountUsage(accountId: string): Promise<string>;
+  probeAccountUsage(accountId: string): Promise<ProbeActionResponse>;
+  startAuthSession(accountId: string, cols: number, rows: number): Promise<AuthSessionInfo>;
+  writeAuthInput(accountId: string, data: string): Promise<void>;
+  resizeAuthPty(accountId: string, cols: number, rows: number): Promise<void>;
+  closeAuthSession(accountId: string): Promise<void>;
   setGlobalMode(mode: TriggerMode): Promise<DashboardSnapshot>;
   updateSettings(settings: AppSettings): Promise<DashboardSnapshot>;
   syncPulseNow(): Promise<DashboardSnapshot>;
@@ -55,7 +66,14 @@ export const desktopApi: DesktopApi = {
   calibrateAccountWindow: (input) =>
     invoke<DashboardSnapshot>("calibrate_account_window", input),
   triggerAccountNow: (accountId) => invoke<string>("trigger_account_now", { accountId }),
-  probeAccountUsage: (accountId) => invoke<string>("probe_account_usage", { accountId }),
+  probeAccountUsage: (accountId) =>
+    invoke<ProbeActionResponse>("probe_account_usage", { accountId }),
+  startAuthSession: (accountId, cols, rows) =>
+    invoke<AuthSessionInfo>("start_auth_session", { accountId, cols, rows }),
+  writeAuthInput: (accountId, data) => invoke<void>("write_auth_input", { accountId, data }),
+  resizeAuthPty: (accountId, cols, rows) =>
+    invoke<void>("resize_auth_pty", { accountId, cols, rows }),
+  closeAuthSession: (accountId) => invoke<void>("close_auth_session", { accountId }),
   setGlobalMode: (mode) => invoke<DashboardSnapshot>("set_global_mode", { mode }),
   updateSettings: (settings) => invoke<DashboardSnapshot>("update_settings", { settings }),
   syncPulseNow: () => invoke<DashboardSnapshot>("sync_pulse_now"),

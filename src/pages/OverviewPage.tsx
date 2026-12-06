@@ -10,6 +10,7 @@ export interface OverviewPageProps {
   onSetGlobalMode: (mode: TriggerMode) => void;
   onTriggerNow: (accountId: string) => void;
   onProbeUsage: (accountId: string) => void;
+  onStartAuth: (account: AccountView) => void;
   onCalibrate: (account: AccountView) => void;
   onEdit: (account: AccountView) => void;
   onResetBreaker: (accountId: string) => void;
@@ -24,6 +25,7 @@ export function OverviewPage({
   onSetGlobalMode,
   onTriggerNow,
   onProbeUsage,
+  onStartAuth,
   onCalibrate,
   onEdit,
   onResetBreaker,
@@ -112,6 +114,7 @@ export function OverviewPage({
             theme={snapshot.settings.theme}
             onTriggerNow={onTriggerNow}
             onProbeUsage={onProbeUsage}
+            onStartAuth={onStartAuth}
             onCalibrate={onCalibrate}
             onEdit={onEdit}
             onResetBreaker={onResetBreaker}

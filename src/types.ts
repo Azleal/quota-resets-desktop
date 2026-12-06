@@ -29,6 +29,9 @@ export interface AccountProfile {
   windowStartedAt: string | null;
   nextResetAt: string | null;
   exhausted: boolean;
+  remainingPercent: number | null;
+  weeklyRemainingPercent: number | null;
+  sessionHealthy: boolean;
   circuitBroken: boolean;
   circuitReason: string | null;
   lastWarmupAt: string | null;
@@ -39,6 +42,7 @@ export interface AccountView extends AccountProfile {
   status: WindowStatus;
   remainingSeconds: number | null;
   supportsAutoWarmup: boolean;
+  supportsAuthShell: boolean;
   isolationEnvVar: string | null;
   officialDetailUrl: string;
 }
@@ -50,6 +54,7 @@ export interface AppSettings {
   rssUrl: string;
   useRssFallback: boolean;
   pollIntervalSeconds: number;
+  probeIntervalSeconds: number;
   osNotifications: boolean;
   webhookUrl: string;
   locale: "zh" | "en";
@@ -76,7 +81,25 @@ export interface AuditLogEntry {
   action: string;
   outcome: string;
   message: string;
+  sentPrompt: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  costUsd: number | null;
+  remainingPercent: number | null;
   durationMs: number | null;
+}
+
+export interface AuthSessionInfo {
+  accountId: string;
+  program: string;
+  args: string[];
+}
+
+export interface ProbeActionResponse {
+  dashboard: DashboardSnapshot;
+  summary: string;
+  authRequired: boolean;
 }
 
 export interface DashboardSnapshot {

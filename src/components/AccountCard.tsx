@@ -10,6 +10,7 @@ export interface AccountCardProps {
   theme: "dark" | "light";
   onTriggerNow: (accountId: string) => void;
   onProbeUsage: (accountId: string) => void;
+  onStartAuth: (account: AccountView) => void;
   onCalibrate: (account: AccountView) => void;
   onEdit: (account: AccountView) => void;
   onResetBreaker: (accountId: string) => void;
@@ -41,6 +42,7 @@ export function AccountCard({
   theme,
   onTriggerNow,
   onProbeUsage,
+  onStartAuth,
   onCalibrate,
   onEdit,
   onResetBreaker,
@@ -69,6 +71,17 @@ export function AccountCard({
         </span>
       </div>
 
+      {!account.sessionHealthy ? (
+        <div className="breaker-alert">
+          <span>{t.sessionNeedReauth}</span>
+          {account.supportsAuthShell ? (
+            <button type="button" className="pill-btn" onClick={() => onStartAuth(account)}>
+              {t.reauthRequiredBtn}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {account.circuitBroken ? (
         <div className="breaker-alert">
           <span>{account.circuitReason ?? "Circuit breaker active"}</span>
@@ -88,6 +101,20 @@ export function AccountCard({
           <div className="card-metric tabular">
             {account.supportsAutoWarmup ? formatCountdown(account.remainingSeconds) : "Auto Weekly"}
           </div>
+          {account.remainingPercent !== null || account.weeklyRemainingPercent !== null ? (
+            <div className="quota-pct-row tabular">
+              {account.remainingPercent !== null ? (
+                <span>
+                  {t.remaining5hLabel}: <strong>{account.remainingPercent.toFixed(1)}%</strong>
+                </span>
+              ) : null}
+              {account.weeklyRemainingPercent !== null ? (
+                <span>
+                  {t.remainingWeeklyLabel}: <strong>{account.weeklyRemainingPercent.toFixed(1)}%</strong>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         <div className="pulse-chip">
           <span className="pulse-meta">
@@ -106,17 +133,22 @@ export function AccountCard({
 
       <div className="card-actions">
         {account.supportsAutoWarmup ? (
-          <button
-            type="button"
-            className="primary-btn small"
-            onClick={() => onTriggerNow(account.id)}
-          >
-            {t.triggerNow}
-          </button>
+          <>
+            <button
+              type="button"
+              className="primary-btn small"
+              onClick={() => onTriggerNow(account.id)}
+            >
+              {t.triggerNow}
+            </button>
+            <button type="button" className="pill-btn" onClick={() => onProbeUsage(account.id)}>
+              {t.probeUsageBtn}
+            </button>
+          </>
         ) : null}
-        {account.providerId === "agy" ? (
-          <button type="button" className="pill-btn" onClick={() => onProbeUsage(account.id)}>
-            {t.probeUsageBtn}
+        {account.supportsAuthShell ? (
+          <button type="button" className="pill-btn" onClick={() => onStartAuth(account)}>
+            {account.sessionHealthy ? t.authLoginBtn : t.reauthRequiredBtn}
           </button>
         ) : null}
         <button type="button" className="pill-btn" onClick={() => onCalibrate(account)}>

@@ -1,15 +1,26 @@
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
+use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::engine::DesktopEngine;
 use crate::models::{AccountProfile, AppSettings, DashboardSnapshot, TriggerMode};
 use crate::notify::send_webhook;
-use crate::providers::isolation::validate_profile_dir;
+use crate::providers::isolation::{ensure_empty_sandbox_dir, validate_profile_dir};
+use crate::providers::ProbeOutcome;
+use crate::pty_auth::{AuthPtyManager, AuthSessionInfo};
 use crate::pulse::validate_feed_url;
 use crate::tray::refresh_tray_menu;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeActionResponse {
+    pub dashboard: DashboardSnapshot,
+    pub summary: String,
+    pub auth_required: bool,
+}
 
 fn is_allowed_external_host(host: &str) -> bool {
     matches!(
@@ -43,11 +54,15 @@ pub fn upsert_account(
 }
 
 #[tauri::command]
-pub fn delete_account(
+pub async fn delete_account(
     app: AppHandle,
     engine: State<'_, Arc<DesktopEngine>>,
+    pty_mgr: State<'_, Arc<AuthPtyManager>>,
     account_id: String,
 ) -> Result<DashboardSnapshot, String> {
+    let mgr = Arc::clone(&pty_mgr);
+    let id_clone = account_id.clone();
+    let _ = tokio::task::spawn_blocking(move || mgr.close_session(&id_clone)).await;
     engine.db.clear_locks_for_account(&account_id)?;
     engine.db.delete_account(&account_id)?;
     refresh_tray_menu(&app, &engine);
@@ -87,7 +102,8 @@ pub fn calibrate_account_window(
     if next_at.is_none() && started.is_some() && target.window_duration_minutes > 0 {
         if let Some(start_dt) = crate::scheduler::parse_rfc3339_utc(started.as_deref()) {
             next_at = Some(
-                (start_dt + Duration::minutes(i64::from(target.window_duration_minutes))).to_rfc3339(),
+                (start_dt + Duration::minutes(i64::from(target.window_duration_minutes)))
+                    .to_rfc3339(),
             );
         }
     }
@@ -124,16 +140,81 @@ pub async fn trigger_account_now(
 
 #[tauri::command]
 pub async fn probe_account_usage(
+    app: AppHandle,
     engine: State<'_, Arc<DesktopEngine>>,
     account_id: String,
-) -> Result<String, String> {
+) -> Result<ProbeActionResponse, String> {
     let accounts = engine.db.list_accounts()?;
     let acc = accounts
         .into_iter()
         .find(|a| a.id == account_id)
         .ok_or_else(|| "Account not found".to_string())?;
-    let outcome = engine.probe_account(&acc).await?;
-    Ok(format!("{outcome:?}"))
+    let outcome = engine.probe_account(Some(&app), &acc).await?;
+    let (summary, auth_required) = match &outcome {
+        ProbeOutcome::UsageSnapshot { summary, .. } => (summary.clone(), false),
+        ProbeOutcome::AuthRequired(msg) => (msg.clone(), true),
+        ProbeOutcome::RateLimited(msg) => (msg.clone(), false),
+        ProbeOutcome::Failed(msg) => (msg.clone(), false),
+        ProbeOutcome::Unsupported => ("该服务商暂不支持 CLI 余量探针".to_string(), false),
+    };
+    refresh_tray_menu(&app, &engine);
+    let dashboard = engine.build_dashboard_snapshot()?;
+    Ok(ProbeActionResponse {
+        dashboard,
+        summary,
+        auth_required,
+    })
+}
+
+#[tauri::command]
+pub async fn start_auth_session(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    pty_mgr: State<'_, Arc<AuthPtyManager>>,
+    account_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<AuthSessionInfo, String> {
+    let accounts = engine.db.list_accounts()?;
+    let acc = accounts
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| "Account not found".to_string())?;
+    let sandbox = ensure_empty_sandbox_dir(&engine.sandbox_root, &acc.id)?;
+    let mgr = Arc::clone(&pty_mgr);
+    tokio::task::spawn_blocking(move || mgr.start_session(app, &acc, &sandbox, cols, rows))
+        .await
+        .map_err(|e| format!("auth session task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn write_auth_input(
+    pty_mgr: State<'_, Arc<AuthPtyManager>>,
+    account_id: String,
+    data: String,
+) -> Result<(), String> {
+    pty_mgr.write_input(&account_id, &data)
+}
+
+#[tauri::command]
+pub fn resize_auth_pty(
+    pty_mgr: State<'_, Arc<AuthPtyManager>>,
+    account_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    pty_mgr.resize(&account_id, cols, rows)
+}
+
+#[tauri::command]
+pub async fn close_auth_session(
+    pty_mgr: State<'_, Arc<AuthPtyManager>>,
+    account_id: String,
+) -> Result<(), String> {
+    let mgr = Arc::clone(&pty_mgr);
+    tokio::task::spawn_blocking(move || mgr.close_session(&account_id))
+        .await
+        .map_err(|e| format!("close auth session failed: {e}"))?
 }
 
 #[tauri::command]
@@ -159,6 +240,7 @@ pub fn update_settings(
         settings.webhook_url = validate_feed_url(&settings.webhook_url)?;
     }
     settings.poll_interval_seconds = settings.poll_interval_seconds.clamp(60, 3600);
+    settings.probe_interval_seconds = settings.probe_interval_seconds.clamp(30, 3600);
     engine.db.save_settings(&settings)?;
     refresh_tray_menu(&app, &engine);
     engine.build_dashboard_snapshot()

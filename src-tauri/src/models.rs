@@ -62,6 +62,15 @@ pub enum WindowStatus {
     Unknown,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProfile {
@@ -81,6 +90,9 @@ pub struct AccountProfile {
     pub window_started_at: Option<String>,
     pub next_reset_at: Option<String>,
     pub exhausted: bool,
+    pub remaining_percent: Option<f64>,
+    pub weekly_remaining_percent: Option<f64>,
+    pub session_healthy: bool,
     pub circuit_broken: bool,
     pub circuit_reason: Option<String>,
     pub last_warmup_at: Option<String>,
@@ -95,6 +107,7 @@ pub struct AccountView {
     pub status: WindowStatus,
     pub remaining_seconds: Option<i64>,
     pub supports_auto_warmup: bool,
+    pub supports_auth_shell: bool,
     pub isolation_env_var: Option<String>,
     pub official_detail_url: String,
 }
@@ -108,6 +121,7 @@ pub struct AppSettings {
     pub rss_url: String,
     pub use_rss_fallback: bool,
     pub poll_interval_seconds: u64,
+    pub probe_interval_seconds: u64,
     pub os_notifications: bool,
     pub webhook_url: String,
     pub locale: String,
@@ -123,6 +137,7 @@ impl Default for AppSettings {
             rss_url: "https://quota-resets.com/rss.xml".to_string(),
             use_rss_fallback: false,
             poll_interval_seconds: 180,
+            probe_interval_seconds: 60,
             os_notifications: true,
             webhook_url: String::new(),
             locale: "zh".to_string(),
@@ -162,6 +177,12 @@ pub struct AuditLogEntry {
     pub action: String,
     pub outcome: String,
     pub message: String,
+    pub sent_prompt: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub remaining_percent: Option<f64>,
     pub duration_ms: Option<i64>,
 }
 

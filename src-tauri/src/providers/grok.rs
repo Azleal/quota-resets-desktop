@@ -15,6 +15,10 @@ impl ProviderAdapter for GrokAdapter {
         false
     }
 
+    fn supports_auth_shell(&self) -> bool {
+        false
+    }
+
     fn isolation_env_var(&self) -> Option<&'static str> {
         None
     }
@@ -25,5 +29,13 @@ impl ProviderAdapter for GrokAdapter {
         _sandbox_dir: &Path,
     ) -> Result<CliInvocation, String> {
         Err("xAI Grok uses a fixed weekly reset pool and does not require prompt warmup.".to_string())
+    }
+
+    fn build_auth_command(
+        &self,
+        _account: &AccountProfile,
+        _sandbox_dir: &Path,
+    ) -> Result<CliInvocation, String> {
+        Err("xAI Grok does not require a local CLI login session.".to_string())
     }
 }

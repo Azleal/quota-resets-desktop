@@ -6,7 +6,7 @@ pub mod isolation;
 
 use std::path::{Path, PathBuf};
 
-use crate::models::{AccountProfile, ProviderId};
+use crate::models::{AccountProfile, ProviderId, TokenUsage};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliInvocation {
@@ -17,8 +17,27 @@ pub struct CliInvocation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeTransport {
+    Argv,
+    StdinJsonRpc { payload: String },
+    PtySlashCommand { command: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeSpec {
+    pub invocation: CliInvocation,
+    pub transport: ProbeTransport,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum ProbeOutcome {
-    UsageJson { exhausted: bool, summary: String },
+    UsageSnapshot {
+        exhausted: bool,
+        remaining_percent: Option<f64>,
+        weekly_remaining_percent: Option<f64>,
+        next_reset_at: Option<String>,
+        summary: String,
+    },
     Unsupported,
     AuthRequired(String),
     RateLimited(String),
@@ -35,26 +54,47 @@ pub enum FailureClass {
 pub trait ProviderAdapter: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn supports_auto_warmup(&self) -> bool;
+    fn supports_auth_shell(&self) -> bool {
+        true
+    }
     fn isolation_env_var(&self) -> Option<&'static str>;
+
     fn build_warmup_command(
         &self,
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<CliInvocation, String>;
-    fn build_probe_command(
+
+    fn parse_warmup_usage(&self, _stdout: &str) -> TokenUsage {
+        TokenUsage::default()
+    }
+
+    fn build_auth_command(
+        &self,
+        account: &AccountProfile,
+        sandbox_dir: &Path,
+    ) -> Result<CliInvocation, String>;
+
+    fn build_probe_spec(
         &self,
         _account: &AccountProfile,
         _sandbox_dir: &Path,
-    ) -> Result<Option<CliInvocation>, String> {
+    ) -> Result<Option<ProbeSpec>, String> {
         Ok(None)
     }
+
     fn parse_probe_stdout(&self, stdout: &str) -> ProbeOutcome {
-        if stdout.trim().is_empty() {
+        let cleaned = strip_ansi(stdout);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
             ProbeOutcome::Unsupported
         } else {
-            ProbeOutcome::UsageJson {
+            ProbeOutcome::UsageSnapshot {
                 exhausted: false,
-                summary: stdout.trim().chars().take(160).collect(),
+                remaining_percent: None,
+                weekly_remaining_percent: None,
+                next_reset_at: None,
+                summary: trimmed.chars().take(160).collect(),
             }
         }
     }
@@ -93,6 +133,8 @@ pub fn classify_cli_failure(exit_code: Option<i32>, stdout: &str, stderr: &str) 
         || combined.contains("unauthorized")
         || combined.contains("authentication")
         || combined.contains("login required")
+        || combined.contains("please run /login")
+        || combined.contains("please log in")
         || combined.contains("401")
         || combined.contains("403")
         || combined.contains("expired token")
@@ -112,4 +154,73 @@ pub fn classify_cli_failure(exit_code: Option<i32>, stdout: &str, stderr: &str) 
         return FailureClass::AuthRequired;
     }
     FailureClass::Transient
+}
+
+/// 剥离终端 ANSI/OSC/VT 控制转义序列并规整换行，供 `/usage` 屏幕文本与 CLI 输出解析使用。
+pub fn strip_ansi(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some('(' | ')') => {
+                    chars.next();
+                    chars.next();
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch == '\r' {
+            if chars.peek() != Some(&'\n') {
+                out.push('\n');
+            }
+            continue;
+        }
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn round_one_decimal(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+pub fn parse_json_lines_tail(raw: &str) -> Vec<serde_json::Value> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with('{') && trimmed.ends_with('}') {
+                serde_json::from_str::<serde_json::Value>(trimmed).ok()
+            } else {
+                None
+            }
+        })
+        .collect()
 }

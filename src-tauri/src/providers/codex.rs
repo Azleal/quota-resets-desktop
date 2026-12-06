@@ -1,11 +1,30 @@
 use std::path::Path;
 
-use crate::models::{AccountProfile, ProviderId};
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+use crate::models::{AccountProfile, ProviderId, TokenUsage};
 
 use super::isolation::ensure_profile_dir_exists;
-use super::{sanitized_prompt, CliInvocation, ProviderAdapter};
+use super::{
+    parse_json_lines_tail, round_one_decimal, sanitized_prompt, CliInvocation, ProbeOutcome,
+    ProbeSpec, ProbeTransport, ProviderAdapter,
+};
 
 pub struct CodexAdapter;
+
+impl CodexAdapter {
+    fn build_env(&self, account: &AccountProfile) -> Result<Vec<(String, String)>, String> {
+        let mut env_vars = Vec::new();
+        if let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? {
+            env_vars.push((
+                "CODEX_HOME".to_string(),
+                dir.to_string_lossy().into_owned(),
+            ));
+        }
+        Ok(env_vars)
+    }
+}
 
 impl ProviderAdapter for CodexAdapter {
     fn provider_id(&self) -> ProviderId {
@@ -25,17 +44,14 @@ impl ProviderAdapter for CodexAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<CliInvocation, String> {
-        let mut env_vars = Vec::new();
-        if let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? {
-            env_vars.push(("CODEX_HOME".to_string(), dir.to_string_lossy().into_owned()));
-        }
-
+        let env_vars = self.build_env(account)?;
         let prompt = sanitized_prompt(&account.prompt_text);
         Ok(CliInvocation {
             program: "codex".to_string(),
             args: vec![
                 "exec".to_string(),
                 "--skip-git-repo-check".to_string(),
+                "--json".to_string(),
                 "--".to_string(),
                 prompt,
             ],
@@ -43,4 +59,181 @@ impl ProviderAdapter for CodexAdapter {
             cwd: sandbox_dir.to_path_buf(),
         })
     }
+
+    fn parse_warmup_usage(&self, stdout: &str) -> TokenUsage {
+        let events = parse_json_lines_tail(stdout);
+        let usage_root = events
+            .iter()
+            .rev()
+            .find(|v| v.get("type").and_then(Value::as_str) == Some("turn.completed") && v.get("usage").is_some())
+            .or_else(|| events.iter().rev().find(|v| v.get("usage").is_some()));
+
+        let Some(root) = usage_root else {
+            return TokenUsage::default();
+        };
+        let Some(u) = root.get("usage") else {
+            return TokenUsage::default();
+        };
+        let input = u.get("input_tokens").and_then(Value::as_u64);
+        let output = u.get("output_tokens").and_then(Value::as_u64);
+        let cached = u
+            .get("cached_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total = u
+            .get("total_tokens")
+            .and_then(Value::as_u64)
+            .or_else(|| match (input, output) {
+                (Some(i), Some(o)) => Some(i + o + cached),
+                _ => None,
+            });
+        TokenUsage {
+            input_tokens: input,
+            output_tokens: output,
+            total_tokens: total,
+            cost_usd: root.get("cost_usd").and_then(Value::as_f64),
+        }
+    }
+
+    fn build_auth_command(
+        &self,
+        account: &AccountProfile,
+        sandbox_dir: &Path,
+    ) -> Result<CliInvocation, String> {
+        let env_vars = self.build_env(account)?;
+        Ok(CliInvocation {
+            program: "codex".to_string(),
+            args: vec!["login".to_string()],
+            env_vars,
+            cwd: sandbox_dir.to_path_buf(),
+        })
+    }
+
+    fn build_probe_spec(
+        &self,
+        account: &AccountProfile,
+        sandbox_dir: &Path,
+    ) -> Result<Option<ProbeSpec>, String> {
+        let env_vars = self.build_env(account)?;
+        let payload = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"quota_resets_desktop","version":"0.2.0"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}"#,
+            "\n"
+        )
+        .to_string();
+
+        Ok(Some(ProbeSpec {
+            invocation: CliInvocation {
+                program: "codex".to_string(),
+                args: vec![
+                    "app-server".to_string(),
+                    "--listen".to_string(),
+                    "stdio://".to_string(),
+                ],
+                env_vars,
+                cwd: sandbox_dir.to_path_buf(),
+            },
+            transport: ProbeTransport::StdinJsonRpc { payload },
+        }))
+    }
+
+    fn parse_probe_stdout(&self, stdout: &str) -> ProbeOutcome {
+        parse_codex_rate_limits_ndjson(stdout)
+    }
+}
+
+/// 解析 `codex app-server --listen stdio://` 返回的 `account/rateLimits/read` NDJSON 结果。
+pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
+    let items = parse_json_lines_tail(stdout);
+    let target = items
+        .iter()
+        .rev()
+        .find(|v| v.get("id").and_then(Value::as_i64) == Some(2))
+        .or_else(|| {
+            items
+                .iter()
+                .rev()
+                .find(|v| v.pointer("/result/rateLimits").is_some())
+        });
+
+    let Some(msg) = target else {
+        let lower = stdout.to_ascii_lowercase();
+        if lower.contains("unauthorized") || lower.contains("login") || lower.contains("auth") {
+            return ProbeOutcome::AuthRequired("Codex CLI 需要先完成登录授权".to_string());
+        }
+        return ProbeOutcome::Failed("Codex app-server 未返回 account/rateLimits/read 响应".to_string());
+    };
+
+    if let Some(err) = msg.get("error") {
+        let err_msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Codex RPC error")
+            .to_string();
+        let lower = err_msg.to_ascii_lowercase();
+        if lower.contains("auth") || lower.contains("login") || lower.contains("unauthorized") {
+            return ProbeOutcome::AuthRequired(err_msg);
+        }
+        return ProbeOutcome::Failed(err_msg);
+    }
+
+    let Some(limits) = msg
+        .pointer("/result/rateLimits")
+        .or_else(|| msg.get("rateLimits"))
+    else {
+        return ProbeOutcome::Failed("Codex RPC 响应缺少 rateLimits 字段".to_string());
+    };
+
+    let primary = limits.get("primary");
+    let secondary = limits.get("secondary");
+
+    let primary_rem = primary.and_then(extract_codex_window_remaining);
+    let secondary_rem = secondary.and_then(extract_codex_window_remaining);
+    let next_reset_at = primary.and_then(extract_codex_reset_iso);
+
+    let exhausted = primary_rem.map(|p| p <= 0.1).unwrap_or(false);
+    let summary = match (primary_rem, secondary_rem) {
+        (Some(p), Some(s)) => format!("5h 剩余 {p:.1}% · 周剩余 {s:.1}%"),
+        (Some(p), None) => format!("5h 剩余 {p:.1}%"),
+        (None, Some(s)) => format!("周剩余 {s:.1}%"),
+        (None, None) => "已读取 Codex rateLimits".to_string(),
+    };
+
+    ProbeOutcome::UsageSnapshot {
+        exhausted,
+        remaining_percent: primary_rem,
+        weekly_remaining_percent: secondary_rem,
+        next_reset_at,
+        summary,
+    }
+}
+
+fn extract_codex_window_remaining(window: &Value) -> Option<f64> {
+    if let Some(rem) = window
+        .get("remainingPercent")
+        .or_else(|| window.get("remaining_percent"))
+        .and_then(Value::as_f64)
+    {
+        return Some(round_one_decimal(rem.clamp(0.0, 100.0)));
+    }
+    window
+        .get("usedPercent")
+        .or_else(|| window.get("used_percent"))
+        .and_then(Value::as_f64)
+        .map(|used| round_one_decimal((100.0 - used.clamp(0.0, 100.0)).clamp(0.0, 100.0)))
+}
+
+fn extract_codex_reset_iso(window: &Value) -> Option<String> {
+    let raw = window
+        .get("resetsAt")
+        .or_else(|| window.get("resets_at"))?;
+    if let Some(s) = raw.as_str() {
+        return DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc).to_rfc3339());
+    }
+    let ts = raw.as_i64()?;
+    let secs = if ts > 10_000_000_000 { ts / 1000 } else { ts };
+    DateTime::from_timestamp(secs, 0).map(|dt| dt.to_rfc3339())
 }

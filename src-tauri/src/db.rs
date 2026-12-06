@@ -6,11 +6,71 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
     AccountProfile, AppSettings, AuditLogEntry, ProviderId, PulseProviderState, StrategyTemplate,
-    TriggerMode,
+    TokenUsage, TriggerMode,
 };
 
 pub struct DbHandle {
     conn: Mutex<Connection>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuditLogRecord<'a> {
+    pub account_id: Option<&'a str>,
+    pub provider_id: ProviderId,
+    pub action: &'a str,
+    pub outcome: &'a str,
+    pub message: &'a str,
+    pub sent_prompt: Option<&'a str>,
+    pub usage: Option<&'a TokenUsage>,
+    pub remaining_percent: Option<f64>,
+    pub duration_ms: Option<i64>,
+}
+
+impl Default for ProviderId {
+    fn default() -> Self {
+        Self::Claude
+    }
+}
+
+fn default_account(
+    id: &str,
+    provider_id: ProviderId,
+    alias: &str,
+    notify_only: bool,
+) -> AccountProfile {
+    AccountProfile {
+        id: id.to_string(),
+        provider_id,
+        alias: alias.to_string(),
+        isolation_dir: String::new(),
+        workspace_dir: None,
+        trigger_mode: if notify_only { TriggerMode::Manual } else { TriggerMode::Auto },
+        template: if notify_only {
+            StrategyTemplate::NotifyOnly
+        } else {
+            StrategyTemplate::WorkdayPrewarm
+        },
+        active_start_hhmm: if notify_only { "00:00" } else { "07:30" }.to_string(),
+        active_end_hhmm: if notify_only { "23:59" } else { "21:30" }.to_string(),
+        weekdays_only: !notify_only,
+        scheduled_times: if notify_only {
+            vec![]
+        } else {
+            vec!["08:00".to_string(), "13:30".to_string()]
+        },
+        window_duration_minutes: if notify_only { 0 } else { 300 },
+        prompt_text: if notify_only { String::new() } else { ".".to_string() },
+        window_started_at: None,
+        next_reset_at: None,
+        exhausted: false,
+        remaining_percent: None,
+        weekly_remaining_percent: None,
+        session_healthy: true,
+        circuit_broken: false,
+        circuit_reason: None,
+        last_warmup_at: None,
+        last_probe_at: None,
+    }
 }
 
 impl DbHandle {
@@ -61,6 +121,9 @@ impl DbHandle {
               window_started_at TEXT,
               next_reset_at TEXT,
               exhausted INTEGER NOT NULL DEFAULT 0,
+              remaining_percent REAL,
+              weekly_remaining_percent REAL,
+              session_healthy INTEGER NOT NULL DEFAULT 1,
               circuit_broken INTEGER NOT NULL DEFAULT 0,
               circuit_reason TEXT,
               last_warmup_at TEXT,
@@ -90,11 +153,32 @@ impl DbHandle {
               action TEXT NOT NULL,
               outcome TEXT NOT NULL,
               message TEXT NOT NULL,
+              sent_prompt TEXT,
+              input_tokens INTEGER,
+              output_tokens INTEGER,
+              total_tokens INTEGER,
+              cost_usd REAL,
+              remaining_percent REAL,
               duration_ms INTEGER
             );
             ",
         )
         .map_err(|e| format!("migrate sqlite: {e}"))?;
+
+        let alters = [
+            "ALTER TABLE accounts ADD COLUMN remaining_percent REAL",
+            "ALTER TABLE accounts ADD COLUMN weekly_remaining_percent REAL",
+            "ALTER TABLE accounts ADD COLUMN session_healthy INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE audit_logs ADD COLUMN sent_prompt TEXT",
+            "ALTER TABLE audit_logs ADD COLUMN input_tokens INTEGER",
+            "ALTER TABLE audit_logs ADD COLUMN output_tokens INTEGER",
+            "ALTER TABLE audit_logs ADD COLUMN total_tokens INTEGER",
+            "ALTER TABLE audit_logs ADD COLUMN cost_usd REAL",
+            "ALTER TABLE audit_logs ADD COLUMN remaining_percent REAL",
+        ];
+        for sql in alters {
+            let _ = conn.execute(sql, []);
+        }
         Ok(())
     }
 
@@ -102,95 +186,11 @@ impl DbHandle {
         if !self.list_accounts()?.is_empty() {
             return Ok(());
         }
-        let defaults = vec![
-            AccountProfile {
-                id: "claude-default".to_string(),
-                provider_id: ProviderId::Claude,
-                alias: "Claude Code · 主力账号".to_string(),
-                isolation_dir: String::new(),
-                workspace_dir: None,
-                trigger_mode: TriggerMode::Auto,
-                template: StrategyTemplate::WorkdayPrewarm,
-                active_start_hhmm: "07:30".to_string(),
-                active_end_hhmm: "21:30".to_string(),
-                weekdays_only: true,
-                scheduled_times: vec!["08:00".to_string(), "13:30".to_string()],
-                window_duration_minutes: 300,
-                prompt_text: ".".to_string(),
-                window_started_at: None,
-                next_reset_at: None,
-                exhausted: false,
-                circuit_broken: false,
-                circuit_reason: None,
-                last_warmup_at: None,
-                last_probe_at: None,
-            },
-            AccountProfile {
-                id: "codex-default".to_string(),
-                provider_id: ProviderId::Codex,
-                alias: "Codex · 主力账号".to_string(),
-                isolation_dir: String::new(),
-                workspace_dir: None,
-                trigger_mode: TriggerMode::Auto,
-                template: StrategyTemplate::WorkdayPrewarm,
-                active_start_hhmm: "07:30".to_string(),
-                active_end_hhmm: "21:30".to_string(),
-                weekdays_only: true,
-                scheduled_times: vec!["08:00".to_string()],
-                window_duration_minutes: 300,
-                prompt_text: ".".to_string(),
-                window_started_at: None,
-                next_reset_at: None,
-                exhausted: false,
-                circuit_broken: false,
-                circuit_reason: None,
-                last_warmup_at: None,
-                last_probe_at: None,
-            },
-            AccountProfile {
-                id: "agy-default".to_string(),
-                provider_id: ProviderId::Agy,
-                alias: "Antigravity · 主力账号".to_string(),
-                isolation_dir: String::new(),
-                workspace_dir: None,
-                trigger_mode: TriggerMode::Auto,
-                template: StrategyTemplate::WorkdayPrewarm,
-                active_start_hhmm: "07:30".to_string(),
-                active_end_hhmm: "21:30".to_string(),
-                weekdays_only: true,
-                scheduled_times: vec!["08:00".to_string()],
-                window_duration_minutes: 300,
-                prompt_text: ".".to_string(),
-                window_started_at: None,
-                next_reset_at: None,
-                exhausted: false,
-                circuit_broken: false,
-                circuit_reason: None,
-                last_warmup_at: None,
-                last_probe_at: None,
-            },
-            AccountProfile {
-                id: "grok-notify".to_string(),
-                provider_id: ProviderId::Grok,
-                alias: "xAI Grok · 周池监控".to_string(),
-                isolation_dir: String::new(),
-                workspace_dir: None,
-                trigger_mode: TriggerMode::Manual,
-                template: StrategyTemplate::NotifyOnly,
-                active_start_hhmm: "00:00".to_string(),
-                active_end_hhmm: "23:59".to_string(),
-                weekdays_only: false,
-                scheduled_times: vec![],
-                window_duration_minutes: 0,
-                prompt_text: String::new(),
-                window_started_at: None,
-                next_reset_at: None,
-                exhausted: false,
-                circuit_broken: false,
-                circuit_reason: None,
-                last_warmup_at: None,
-                last_probe_at: None,
-            },
+        let defaults = [
+            default_account("claude-default", ProviderId::Claude, "Claude Code · 主力账号", false),
+            default_account("codex-default", ProviderId::Codex, "Codex · 主力账号", false),
+            default_account("agy-default", ProviderId::Agy, "Antigravity · 主力账号", false),
+            default_account("grok-notify", ProviderId::Grok, "xAI Grok · 周池监控", true),
         ];
         for acc in &defaults {
             self.upsert_account(acc)?;
@@ -226,8 +226,18 @@ impl DbHandle {
             .optional()
             .map_err(|e| format!("read kv: {e}"))?;
         match raw {
-            Some(text) => serde_json::from_str::<AppSettings>(&text)
-                .map_err(|e| format!("parse settings: {e}")),
+            Some(text) => {
+                // 解析旧配置时用 Default 兜底新增字段
+                let merged = serde_json::from_str::<serde_json::Value>(&text)
+                    .map_err(|e| format!("parse settings: {e}"))?;
+                let mut base = serde_json::to_value(AppSettings::default()).unwrap();
+                if let (Some(base_obj), Some(in_obj)) = (base.as_object_mut(), merged.as_object()) {
+                    for (k, v) in in_obj {
+                        base_obj.insert(k.clone(), v.clone());
+                    }
+                }
+                serde_json::from_value::<AppSettings>(base).map_err(|e| format!("decode settings: {e}"))
+            }
             None => Ok(AppSettings::default()),
         }
     }
@@ -257,7 +267,8 @@ impl DbHandle {
                 "SELECT id, provider_id, alias, isolation_dir, workspace_dir, trigger_mode, template,
                         active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
                         window_duration_minutes, prompt_text, window_started_at, next_reset_at,
-                        exhausted, circuit_broken, circuit_reason, last_warmup_at, last_probe_at
+                        exhausted, remaining_percent, weekly_remaining_percent, session_healthy,
+                        circuit_broken, circuit_reason, last_warmup_at, last_probe_at
                  FROM accounts ORDER BY provider_id ASC, id ASC",
             )
             .map_err(|e| format!("prepare accounts: {e}"))?;
@@ -284,10 +295,13 @@ impl DbHandle {
                     window_started_at: row.get(13)?,
                     next_reset_at: row.get(14)?,
                     exhausted: row.get::<_, i64>(15)? != 0,
-                    circuit_broken: row.get::<_, i64>(16)? != 0,
-                    circuit_reason: row.get(17)?,
-                    last_warmup_at: row.get(18)?,
-                    last_probe_at: row.get(19)?,
+                    remaining_percent: row.get(16)?,
+                    weekly_remaining_percent: row.get(17)?,
+                    session_healthy: row.get::<_, i64>(18)? != 0,
+                    circuit_broken: row.get::<_, i64>(19)? != 0,
+                    circuit_reason: row.get(20)?,
+                    last_warmup_at: row.get(21)?,
+                    last_probe_at: row.get(22)?,
                 })
             })
             .map_err(|e| format!("query accounts: {e}"))?;
@@ -312,8 +326,9 @@ impl DbHandle {
                id, provider_id, alias, isolation_dir, workspace_dir, trigger_mode, template,
                active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
                window_duration_minutes, prompt_text, window_started_at, next_reset_at,
-               exhausted, circuit_broken, circuit_reason, last_warmup_at, last_probe_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+               exhausted, remaining_percent, weekly_remaining_percent, session_healthy,
+               circuit_broken, circuit_reason, last_warmup_at, last_probe_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
              ON CONFLICT(id) DO UPDATE SET
                provider_id = excluded.provider_id,
                alias = excluded.alias,
@@ -330,6 +345,9 @@ impl DbHandle {
                window_started_at = excluded.window_started_at,
                next_reset_at = excluded.next_reset_at,
                exhausted = excluded.exhausted,
+               remaining_percent = excluded.remaining_percent,
+               weekly_remaining_percent = excluded.weekly_remaining_percent,
+               session_healthy = excluded.session_healthy,
                circuit_broken = excluded.circuit_broken,
                circuit_reason = excluded.circuit_reason,
                last_warmup_at = excluded.last_warmup_at,
@@ -351,6 +369,9 @@ impl DbHandle {
                 acc.window_started_at,
                 acc.next_reset_at,
                 if acc.exhausted { 1_i64 } else { 0_i64 },
+                acc.remaining_percent,
+                acc.weekly_remaining_percent,
+                if acc.session_healthy { 1_i64 } else { 0_i64 },
                 if acc.circuit_broken { 1_i64 } else { 0_i64 },
                 acc.circuit_reason,
                 acc.last_warmup_at,
@@ -406,7 +427,6 @@ impl DbHandle {
         Ok(())
     }
 
-    /// 原子更新单账号窗口激活状态（避免覆盖并发编辑的别名或触发规则，且不会复活已删除账号）。
     pub fn record_warmup_success(
         &self,
         account_id: &str,
@@ -420,6 +440,8 @@ impl DbHandle {
                    window_started_at = ?2,
                    next_reset_at = ?3,
                    exhausted = 0,
+                   remaining_percent = NULL,
+                   session_healthy = 1,
                    circuit_broken = 0,
                    circuit_reason = NULL,
                    last_warmup_at = ?2
@@ -435,6 +457,7 @@ impl DbHandle {
         account_id: &str,
         reason: &str,
         exhausted: bool,
+        session_healthy: bool,
     ) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let rows = conn
@@ -442,9 +465,15 @@ impl DbHandle {
                 "UPDATE accounts SET
                    circuit_broken = 1,
                    circuit_reason = ?2,
-                   exhausted = CASE WHEN ?3 = 1 THEN 1 ELSE exhausted END
+                   exhausted = CASE WHEN ?3 = 1 THEN 1 ELSE exhausted END,
+                   session_healthy = ?4
                  WHERE id = ?1",
-                params![account_id, reason, if exhausted { 1_i64 } else { 0_i64 }],
+                params![
+                    account_id,
+                    reason,
+                    if exhausted { 1_i64 } else { 0_i64 },
+                    if session_healthy { 1_i64 } else { 0_i64 }
+                ],
             )
             .map_err(|e| format!("record circuit break: {e}"))?;
         Ok(rows > 0)
@@ -454,7 +483,7 @@ impl DbHandle {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let rows = conn
             .execute(
-                "UPDATE accounts SET circuit_broken = 0, circuit_reason = NULL WHERE id = ?1",
+                "UPDATE accounts SET circuit_broken = 0, circuit_reason = NULL, session_healthy = 1 WHERE id = ?1",
                 params![account_id],
             )
             .map_err(|e| format!("reset circuit breaker: {e}"))?;
@@ -465,13 +494,32 @@ impl DbHandle {
         &self,
         account_id: &str,
         exhausted: bool,
+        remaining_percent: Option<f64>,
+        weekly_remaining_percent: Option<f64>,
+        next_reset_at: Option<&str>,
+        session_healthy: bool,
         probed_at: &str,
     ) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let rows = conn
             .execute(
-                "UPDATE accounts SET exhausted = ?2, last_probe_at = ?3 WHERE id = ?1",
-                params![account_id, if exhausted { 1_i64 } else { 0_i64 }, probed_at],
+                "UPDATE accounts SET
+                   exhausted = ?2,
+                   remaining_percent = COALESCE(?3, remaining_percent),
+                   weekly_remaining_percent = COALESCE(?4, weekly_remaining_percent),
+                   next_reset_at = COALESCE(?5, next_reset_at),
+                   session_healthy = ?6,
+                   last_probe_at = ?7
+                 WHERE id = ?1",
+                params![
+                    account_id,
+                    if exhausted { 1_i64 } else { 0_i64 },
+                    remaining_percent,
+                    weekly_remaining_percent,
+                    next_reset_at,
+                    if session_healthy { 1_i64 } else { 0_i64 },
+                    probed_at
+                ],
             )
             .map_err(|e| format!("record probe result: {e}"))?;
         Ok(rows > 0)
@@ -561,27 +609,28 @@ impl DbHandle {
         Ok(out)
     }
 
-    pub fn append_log(
-        &self,
-        account_id: Option<&str>,
-        provider_id: ProviderId,
-        action: &str,
-        outcome: &str,
-        message: &str,
-        duration_ms: Option<i64>,
-    ) -> Result<(), String> {
+    pub fn append_log_record(&self, rec: &AuditLogRecord<'_>) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let u = rec.usage;
         conn.execute(
-            "INSERT INTO audit_logs (created_at, account_id, provider_id, action, outcome, message, duration_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO audit_logs (
+               created_at, account_id, provider_id, action, outcome, message,
+               sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 Utc::now().to_rfc3339(),
-                account_id,
-                provider_id.as_str(),
-                action,
-                outcome,
-                message,
-                duration_ms,
+                rec.account_id,
+                rec.provider_id.as_str(),
+                rec.action,
+                rec.outcome,
+                rec.message,
+                rec.sent_prompt,
+                u.and_then(|x| x.input_tokens.map(|v| v as i64)),
+                u.and_then(|x| x.output_tokens.map(|v| v as i64)),
+                u.and_then(|x| x.total_tokens.map(|v| v as i64)),
+                u.and_then(|x| x.cost_usd),
+                rec.remaining_percent,
+                rec.duration_ms,
             ],
         )
         .map_err(|e| format!("insert log: {e}"))?;
@@ -597,7 +646,8 @@ impl DbHandle {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, created_at, account_id, provider_id, action, outcome, message, duration_ms
+                "SELECT id, created_at, account_id, provider_id, action, outcome, message,
+                        sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
                  FROM audit_logs ORDER BY id DESC LIMIT ?1",
             )
             .map_err(|e| format!("prepare logs: {e}"))?;
@@ -611,7 +661,13 @@ impl DbHandle {
                     action: row.get(4)?,
                     outcome: row.get(5)?,
                     message: row.get(6)?,
-                    duration_ms: row.get(7)?,
+                    sent_prompt: row.get(7)?,
+                    input_tokens: row.get::<_, Option<i64>>(8)?.and_then(|v| u64::try_from(v).ok()),
+                    output_tokens: row.get::<_, Option<i64>>(9)?.and_then(|v| u64::try_from(v).ok()),
+                    total_tokens: row.get::<_, Option<i64>>(10)?.and_then(|v| u64::try_from(v).ok()),
+                    cost_usd: row.get(11)?,
+                    remaining_percent: row.get(12)?,
+                    duration_ms: row.get(13)?,
                 })
             })
             .map_err(|e| format!("query logs: {e}"))?;

@@ -23,6 +23,9 @@ export function NotificationsPage({
   const [pollIntervalSeconds, setPollIntervalSeconds] = useState(
     snapshot.settings.pollIntervalSeconds,
   );
+  const [probeIntervalSeconds, setProbeIntervalSeconds] = useState(
+    snapshot.settings.probeIntervalSeconds,
+  );
   const [useRssFallback, setUseRssFallback] = useState(snapshot.settings.useRssFallback);
   const [osNotifications, setOsNotifications] = useState(snapshot.settings.osNotifications);
   const [webhookUrl, setWebhookUrl] = useState(snapshot.settings.webhookUrl);
@@ -32,6 +35,7 @@ export function NotificationsPage({
     setPulseUrl(snapshot.settings.pulseUrl);
     setRssUrl(snapshot.settings.rssUrl);
     setPollIntervalSeconds(snapshot.settings.pollIntervalSeconds);
+    setProbeIntervalSeconds(snapshot.settings.probeIntervalSeconds);
     setUseRssFallback(snapshot.settings.useRssFallback);
     setOsNotifications(snapshot.settings.osNotifications);
     setWebhookUrl(snapshot.settings.webhookUrl);
@@ -46,6 +50,7 @@ export function NotificationsPage({
         pulseUrl,
         rssUrl,
         pollIntervalSeconds,
+        probeIntervalSeconds,
         useRssFallback,
         osNotifications,
         webhookUrl,
@@ -103,7 +108,7 @@ export function NotificationsPage({
 
         <div className="form-grid" style={{ marginTop: 10 }}>
           <label className="field-label">
-            <span>{locale === "zh" ? "同步间隔（秒，60–3600）" : "Poll Interval (sec)"}</span>
+            <span>{locale === "zh" ? "同步间隔（秒，60–3600）" : "Pulse Poll Interval (sec)"}</span>
             <input
               type="number"
               min={60}
@@ -111,6 +116,19 @@ export function NotificationsPage({
               className="field-input"
               value={pollIntervalSeconds}
               onChange={(e) => setPollIntervalSeconds(Number(e.target.value) || 180)}
+            />
+          </label>
+          <label className="field-label">
+            <span>
+              {locale === "zh" ? "CLI /usage 轮询间隔（秒，30–3600）" : "CLI /usage Probe Interval (sec)"}
+            </span>
+            <input
+              type="number"
+              min={30}
+              max={3600}
+              className="field-input"
+              value={probeIntervalSeconds}
+              onChange={(e) => setProbeIntervalSeconds(Number(e.target.value) || 60)}
             />
           </label>
           <label className="field-label">

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AccountModal } from "./components/AccountModal";
+import { AuthTerminalModal } from "./components/AuthTerminalModal";
 import { CalibrateModal } from "./components/CalibrateModal";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { desktopApi, isTauriRuntime, type DesktopApi } from "./lib/tauri";
@@ -19,6 +20,7 @@ const BROWSER_PREVIEW_SNAPSHOT: DashboardSnapshot = {
     rssUrl: "https://quota-resets.com/rss.xml",
     useRssFallback: false,
     pollIntervalSeconds: 180,
+    probeIntervalSeconds: 60,
     osNotifications: true,
     webhookUrl: "",
     locale: "zh",
@@ -42,6 +44,9 @@ const BROWSER_PREVIEW_SNAPSHOT: DashboardSnapshot = {
       windowStartedAt: null,
       nextResetAt: null,
       exhausted: false,
+      remainingPercent: 100,
+      weeklyRemainingPercent: 95,
+      sessionHealthy: true,
       circuitBroken: false,
       circuitReason: null,
       lastWarmupAt: null,
@@ -49,6 +54,7 @@ const BROWSER_PREVIEW_SNAPSHOT: DashboardSnapshot = {
       status: "unknown",
       remainingSeconds: null,
       supportsAutoWarmup: true,
+      supportsAuthShell: true,
       isolationEnvVar: "CLAUDE_CONFIG_DIR",
       officialDetailUrl: "https://quota-resets.com/providers/claude",
     },
@@ -69,6 +75,7 @@ export function App({ api = desktopApi }: AppProps) {
   const [editingAccount, setEditingAccount] = useState<AccountProfile | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [calibrating, setCalibrating] = useState<AccountView | null>(null);
+  const [authTarget, setAuthTarget] = useState<AccountView | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -164,9 +171,9 @@ export function App({ api = desktopApi }: AppProps) {
 
   async function handleProbeUsage(id: string) {
     try {
-      const msg = await api.probeAccountUsage(id);
-      showToast(msg);
-      setSnapshot(await api.getDashboard());
+      const res = await api.probeAccountUsage(id);
+      setSnapshot(res.dashboard);
+      showToast(res.summary);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
@@ -208,6 +215,7 @@ export function App({ api = desktopApi }: AppProps) {
             onSetGlobalMode={(m) => void handleSetMode(m)}
             onTriggerNow={(id) => void handleTriggerNow(id)}
             onProbeUsage={(id) => void handleProbeUsage(id)}
+            onStartAuth={(acc) => setAuthTarget(acc)}
             onCalibrate={(acc) => setCalibrating(acc)}
             onEdit={(acc) => {
               setEditingAccount(acc);
@@ -284,6 +292,19 @@ export function App({ api = desktopApi }: AppProps) {
             setSnapshot(updated);
           }}
           onClose={() => setCalibrating(null)}
+        />
+      ) : null}
+
+      {authTarget ? (
+        <AuthTerminalModal
+          account={authTarget}
+          locale={locale}
+          api={api}
+          onVerified={(dashboard, summary) => {
+            setSnapshot(dashboard);
+            showToast(summary);
+          }}
+          onClose={() => setAuthTarget(null)}
         />
       ) : null}
     </div>

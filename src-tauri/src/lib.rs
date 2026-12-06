@@ -4,21 +4,23 @@ pub mod engine;
 pub mod models;
 pub mod notify;
 pub mod providers;
+pub mod pty_auth;
 pub mod pulse;
 pub mod scheduler;
 pub mod tray;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::db::DbHandle;
 use crate::engine::DesktopEngine;
+use crate::pty_auth::AuthPtyManager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -40,7 +42,10 @@ pub fn run() {
                 http,
                 sandbox_root,
             });
+            let pty_mgr = Arc::new(AuthPtyManager::new());
+
             app.manage(Arc::clone(&engine));
+            app.manage(Arc::clone(&pty_mgr));
 
             tray::setup_tray(app.handle(), &engine)?;
 
@@ -48,19 +53,29 @@ pub fn run() {
             let loop_engine = Arc::clone(&engine);
             tauri::async_runtime::spawn(async move {
                 let _ = loop_engine.sync_pulse(Some(&app_handle)).await;
-                let mut tick_count: u64 = 0;
+                let mut last_sched = Instant::now();
+                let mut last_probe = Instant::now();
+                let mut last_pulse = Instant::now();
+
                 loop {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                    tick_count = tick_count.wrapping_add(1);
-                    let _ = loop_engine.run_scheduler_tick(&app_handle).await;
-                    let interval_ticks = loop_engine
-                        .db
-                        .get_settings()
-                        .map(|s| (s.poll_interval_seconds / 30).max(2))
-                        .unwrap_or(6);
-                    if tick_count % interval_ticks == 0 {
-                        let _ = loop_engine.sync_pulse(Some(&app_handle)).await;
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    let settings = loop_engine.db.get_settings().unwrap_or_default();
+
+                    if last_sched.elapsed().as_secs() >= 30 {
+                        let _ = loop_engine.run_scheduler_tick(&app_handle).await;
+                        last_sched = Instant::now();
                     }
+
+                    if last_probe.elapsed().as_secs() >= settings.probe_interval_seconds.max(30) {
+                        let _ = loop_engine.run_probe_cycle(Some(&app_handle)).await;
+                        last_probe = Instant::now();
+                    }
+
+                    if last_pulse.elapsed().as_secs() >= settings.poll_interval_seconds.max(60) {
+                        let _ = loop_engine.sync_pulse(Some(&app_handle)).await;
+                        last_pulse = Instant::now();
+                    }
+
                     tray::refresh_tray_menu(&app_handle, &loop_engine);
                 }
             });
@@ -84,12 +99,24 @@ pub fn run() {
             commands::calibrate_account_window,
             commands::trigger_account_now,
             commands::probe_account_usage,
+            commands::start_auth_session,
+            commands::write_auth_input,
+            commands::resize_auth_pty,
+            commands::close_auth_session,
             commands::set_global_mode,
             commands::update_settings,
             commands::sync_pulse_now,
             commands::test_webhook,
             commands::open_external_url,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Quota Resets Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building Quota Resets Desktop");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(pty_mgr) = app_handle.try_state::<Arc<AuthPtyManager>>() {
+                pty_mgr.close_all();
+            }
+        }
+    });
 }

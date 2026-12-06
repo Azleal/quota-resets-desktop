@@ -113,6 +113,89 @@ pub fn build_idempotency_key(account: &AccountProfile, local_dt: NaiveDateTime, 
     format!("{}:day:{}", account.id, local_dt.format("%Y-%m-%d-%H"))
 }
 
+/// 评估当前时刻（不看窗口校准时间，仅校验服务能力、熔断状态与激活时段/排班策略）是否允许自动唤醒。
+pub fn is_auto_policy_permitted<Tz: TimeZone>(
+    account: &AccountProfile,
+    global_mode: TriggerMode,
+    now_utc: DateTime<Utc>,
+    local_tz: &Tz,
+    lock_exists: impl Fn(&str) -> bool,
+) -> Result<(Option<String>, String), &'static str> {
+    let adapter = get_adapter(account.provider_id);
+    if !adapter.supports_auto_warmup() {
+        return Err("provider_fixed_schedule");
+    }
+    if account.circuit_broken {
+        return Err("circuit_broken");
+    }
+    if !account.session_healthy {
+        return Err("auth_required");
+    }
+    if matches!(global_mode, TriggerMode::Paused | TriggerMode::Manual) {
+        return Err("global_mode_blocked");
+    }
+    if matches!(account.trigger_mode, TriggerMode::Paused | TriggerMode::Manual)
+        || matches!(account.template, StrategyTemplate::NotifyOnly)
+    {
+        return Err("account_mode_manual_or_paused");
+    }
+
+    let local_naive = now_utc.with_timezone(local_tz).naive_local();
+    if account.weekdays_only && !is_weekday(local_naive.weekday()) {
+        return Err("weekend_quiet");
+    }
+
+    let effective_scheduled = matches!(global_mode, TriggerMode::Scheduled)
+        || matches!(account.trigger_mode, TriggerMode::Scheduled)
+        || matches!(account.template, StrategyTemplate::ScheduledTimes);
+
+    if effective_scheduled {
+        let Some(slot_id) = matching_scheduled_slot(account, local_naive) else {
+            return Err("outside_scheduled_slot");
+        };
+        let key = format!("{}:sched:{}", account.id, slot_id);
+        if lock_exists(&key) {
+            return Err("idempotent_locked");
+        }
+        return Ok((Some(key), "scheduled_slot_ready".to_string()));
+    }
+
+    if matches!(account.template, StrategyTemplate::WorkdayPrewarm)
+        && !is_within_hhmm_range(
+            local_naive.time(),
+            &account.active_start_hhmm,
+            &account.active_end_hhmm,
+        )
+    {
+        return Err("outside_active_hours");
+    }
+
+    Ok((None, "window_ready_idle".to_string()))
+}
+
+/// 基于官方 `usage` 探针回报的真实剩余百分比与重置时间，判断是否已重置为 100% 且需要立即唤醒开窗。
+/// 防止同一活跃周期因微量 token 仍显示 100% 而反复触发：若当前已持有未来的 `next_reset_at` 且并非刚从 `<99.9%` 跃迁回 `100%`，返回 false。
+pub fn should_trigger_after_probe(
+    prev_remaining: Option<f64>,
+    new_remaining: Option<f64>,
+    effective_next_reset_at: Option<&str>,
+    now_utc: DateTime<Utc>,
+) -> bool {
+    let Some(curr) = new_remaining else {
+        return false;
+    };
+    if curr < 99.9 {
+        return false;
+    }
+    if prev_remaining.map(|p| p < 99.9).unwrap_or(false) {
+        return true;
+    }
+    let has_active_future_window = parse_rfc3339_utc(effective_next_reset_at)
+        .map(|dt| dt > now_utc)
+        .unwrap_or(false);
+    !has_active_future_window
+}
+
 pub fn evaluate_auto_trigger<Tz: TimeZone>(
     account: &AccountProfile,
     global_mode: TriggerMode,
@@ -120,21 +203,10 @@ pub fn evaluate_auto_trigger<Tz: TimeZone>(
     local_tz: &Tz,
     lock_exists: impl Fn(&str) -> bool,
 ) -> AutoDecision {
-    let adapter = get_adapter(account.provider_id);
-    if !adapter.supports_auto_warmup() {
-        return AutoDecision::Skip("provider_fixed_schedule");
-    }
-    if account.circuit_broken {
-        return AutoDecision::Skip("circuit_broken");
-    }
-    if matches!(global_mode, TriggerMode::Paused | TriggerMode::Manual) {
-        return AutoDecision::Skip("global_mode_blocked");
-    }
-    if matches!(account.trigger_mode, TriggerMode::Paused | TriggerMode::Manual)
-        || matches!(account.template, StrategyTemplate::NotifyOnly)
-    {
-        return AutoDecision::Skip("account_mode_manual_or_paused");
-    }
+    let policy = match is_auto_policy_permitted(account, global_mode, now_utc, local_tz, &lock_exists) {
+        Ok(p) => p,
+        Err(reason) => return AutoDecision::Skip(reason),
+    };
 
     let eval = evaluate_account_window(account, now_utc);
     if matches!(eval.status, WindowStatus::Unknown) {
@@ -145,42 +217,15 @@ pub fn evaluate_auto_trigger<Tz: TimeZone>(
     }
 
     let local_naive = now_utc.with_timezone(local_tz).naive_local();
-    if account.weekdays_only && !is_weekday(local_naive.weekday()) {
-        return AutoDecision::Skip("weekend_quiet");
-    }
-
-    let effective_scheduled =
-        matches!(global_mode, TriggerMode::Scheduled)
-            || matches!(account.trigger_mode, TriggerMode::Scheduled)
-            || matches!(account.template, StrategyTemplate::ScheduledTimes);
-
-    if effective_scheduled {
-        let Some(slot_id) = matching_scheduled_slot(account, local_naive) else {
-            return AutoDecision::Skip("outside_scheduled_slot");
-        };
-        let key = format!("{}:sched:{}", account.id, slot_id);
-        if lock_exists(&key) {
-            return AutoDecision::Skip("idempotent_locked");
-        }
-        return AutoDecision::Trigger {
-            window_key: key,
-            reason: "scheduled_slot_ready".to_string(),
-        };
-    }
-
-    if matches!(account.template, StrategyTemplate::WorkdayPrewarm)
-        && !is_within_hhmm_range(local_naive.time(), &account.active_start_hhmm, &account.active_end_hhmm)
-    {
-        return AutoDecision::Skip("outside_active_hours");
-    }
-
-    let key = build_idempotency_key(account, local_naive, None);
+    let key = policy
+        .0
+        .unwrap_or_else(|| build_idempotency_key(account, local_naive, None));
     if lock_exists(&key) {
         return AutoDecision::Skip("idempotent_locked");
     }
 
     AutoDecision::Trigger {
         window_key: key,
-        reason: "window_ready_idle".to_string(),
+        reason: policy.1,
     }
 }
