@@ -14,6 +14,8 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
   const t = MESSAGES[locale];
   const [providerId, setProviderId] = useState<ProviderId>(initial?.providerId ?? "codex");
   const [alias, setAlias] = useState(initial?.alias ?? "");
+  const [accountEmail, setAccountEmail] = useState(initial?.accountEmail ?? "");
+  const [planTier, setPlanTier] = useState(initial?.planTier ?? "");
   const [isolationDir, setIsolationDir] = useState(initial?.isolationDir ?? "");
   const [workspaceDir, setWorkspaceDir] = useState(initial?.workspaceDir ?? "");
   const [triggerMode, setTriggerMode] = useState<TriggerMode>(initial?.triggerMode ?? "auto");
@@ -75,8 +77,8 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
         alias: alias.trim(),
         isolationDir: isolationDir.trim(),
         workspaceDir: workspaceDir.trim() ? workspaceDir.trim() : null,
-        accountEmail: initial?.accountEmail ?? null,
-        planTier: initial?.planTier ?? null,
+        accountEmail: accountEmail.trim() ? accountEmail.trim() : null,
+        planTier: planTier.trim() ? planTier.trim() : null,
         quotaGroups: initial?.quotaGroups ?? [],
         triggerMode: meta.supportsAutoWarmup ? triggerMode : "manual",
         template: meta.supportsAutoWarmup ? template : "notify_only",
@@ -139,6 +141,39 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
               value={alias}
               onChange={(e) => setAlias(e.target.value)}
               placeholder={locale === "zh" ? "如 Codex 工作号 / AGY 账号2" : "e.g. Codex Work #2"}
+            />
+          </label>
+        </div>
+
+        <div className="form-grid" style={{ marginTop: 10 }}>
+          <label className="field-label">
+            <span>
+              {locale === "zh"
+                ? "账号邮箱 / 身份标识（可选）"
+                : "Account Email / ID (Optional)"}
+            </span>
+            <input
+              className="field-input"
+              value={accountEmail}
+              onChange={(e) => setAccountEmail(e.target.value)}
+              placeholder={
+                locale === "zh"
+                  ? "Claude/Codex 自动识别；AGY 可填账号备注"
+                  : "Auto-detected on Claude/Codex"
+              }
+            />
+          </label>
+          <label className="field-label">
+            <span>
+              {locale === "zh"
+                ? "订阅档位（可选）"
+                : "Subscription Tier (Optional)"}
+            </span>
+            <input
+              className="field-input"
+              value={planTier}
+              onChange={(e) => setPlanTier(e.target.value)}
+              placeholder={locale === "zh" ? "如 Pro / Ultra / Claude Max" : "e.g. Pro / Ultra"}
             />
           </label>
         </div>

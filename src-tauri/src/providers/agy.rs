@@ -392,19 +392,13 @@ impl ProviderAdapter for AgyAdapter {
                 .collect()
         };
 
-        let plan_tier = if quota_groups.len() > 1 {
-            Some(format!("{} 个模型分档池", quota_groups.len()))
-        } else {
-            None
-        };
-
         ProbeOutcome::UsageSnapshot {
             exhausted,
             remaining_percent: min_5h,
             weekly_remaining_percent: min_weekly,
             next_reset_at: soonest_future_5h_reset.map(|d| d.to_rfc3339()),
             account_email: None,
-            plan_tier,
+            plan_tier: None,
             quota_groups,
             summary,
         }

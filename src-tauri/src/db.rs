@@ -137,6 +137,26 @@ impl DbHandle {
         for sql in alters {
             let _ = conn.execute(sql, []);
         }
+
+        // 一次性清理早期脚手架预置进既有数据库的 4 个假占位账号及过时占位档位文本（仅执行一次）
+        let purged: Option<String> = conn
+            .query_row(
+                "SELECT v FROM kv_store WHERE k = 'seeded_placeholders_purged_v1'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if purged.is_none() {
+            let _ = conn.execute_batch(
+                "
+                DELETE FROM idempotency_locks WHERE account_id IN ('claude-default', 'codex-default', 'agy-default', 'grok-notify');
+                DELETE FROM accounts WHERE id IN ('claude-default', 'codex-default', 'agy-default', 'grok-notify');
+                UPDATE accounts SET plan_tier = NULL WHERE plan_tier LIKE '%个模型分档池';
+                INSERT OR REPLACE INTO kv_store (k, v) VALUES ('seeded_placeholders_purged_v1', '1');
+                ",
+            );
+        }
         Ok(())
     }
 
@@ -298,9 +318,15 @@ impl DbHandle {
                scheduled_times_json = excluded.scheduled_times_json,
                window_duration_minutes = excluded.window_duration_minutes,
                prompt_text = excluded.prompt_text,
-               -- 隔离目录变更时清空旧凭证状态；否则保留实时探针/唤醒运行态，防止编辑表单回写陈旧快照
-               account_email = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.account_email END,
-               plan_tier = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.plan_tier END,
+               -- 隔离目录变更时按新配置重置运行态；未变更时保留实时探针状态并允许补充/保留邮箱与档位信息
+               account_email = CASE
+                 WHEN accounts.isolation_dir != excluded.isolation_dir THEN excluded.account_email
+                 ELSE COALESCE(excluded.account_email, accounts.account_email)
+               END,
+               plan_tier = CASE
+                 WHEN accounts.isolation_dir != excluded.isolation_dir THEN excluded.plan_tier
+                 ELSE COALESCE(excluded.plan_tier, accounts.plan_tier)
+               END,
                quota_groups_json = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.quota_groups_json END,
                remaining_percent = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.remaining_percent END,
                weekly_remaining_percent = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.weekly_remaining_percent END,

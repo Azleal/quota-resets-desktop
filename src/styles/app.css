@@ -325,45 +325,103 @@ body {
   font-size: 0.8rem;
 }
 
-.quota-groups-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.quota-group-row {
+.account-meta-strip {
   display: grid;
-  grid-template-columns: minmax(220px, 1.4fr) minmax(150px, 1fr) minmax(150px, 1fr);
-  gap: 14px;
-  align-items: center;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px 14px;
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
 }
 
+.meta-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.meta-k {
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.meta-v {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.quota-groups-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.quota-group-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.quota-group-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .quota-group-name {
-  font-size: 0.86rem;
+  font-size: 0.9rem;
   font-weight: 700;
 }
 
-.quota-group-models {
-  font-size: 0.75rem;
-  color: var(--muted);
-  margin-top: 2px;
+.model-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.quota-group-bucket {
+.model-tag {
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.quota-buckets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.quota-bucket-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 
-.quota-bucket-val {
+.quota-bucket-top {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.84rem;
+  justify-content: space-between;
+  font-size: 0.86rem;
+}
+
+.quota-bucket-sub {
+  font-size: 0.74rem;
+  color: var(--muted);
 }
 
 .unstarted-badge {

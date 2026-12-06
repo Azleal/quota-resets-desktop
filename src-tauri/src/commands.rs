@@ -48,6 +48,16 @@ pub fn upsert_account(
         let _ = validate_profile_dir(ws)?;
     }
     account.prompt_text = crate::providers::sanitized_prompt(&account.prompt_text);
+    account.account_email = account
+        .account_email
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    account.plan_tier = account
+        .plan_tier
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     // 禁止通过 IPC 传入或篡改服务端下发的模型组定义与模型参数
     account.quota_groups.clear();
     let saved_id = account.id.clone();

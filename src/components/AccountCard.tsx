@@ -60,6 +60,8 @@ export function AccountCard({
   const meta = PROVIDER_META_MAP[account.providerId];
   const accent = theme === "light" ? meta.accentLight : meta.accentDark;
   const pulseTime = formatShortTime(pulse?.latestResetAt ?? null, locale);
+  const lastProbeText = formatShortTime(account.lastProbeAt, locale);
+  const lastWarmupText = formatShortTime(account.lastWarmupAt, locale);
 
   return (
     <article className="account-card" style={{ ["--card-accent" as string]: accent }}>
@@ -79,7 +81,6 @@ export function AccountCard({
               {account.isolationDir
                 ? `${account.isolationEnvVar ?? "Profile"}: ${account.isolationDir}`
                 : t.isolationDefault}
-              {account.workspaceDir ? ` · ${t.workspaceLabel}: ${account.workspaceDir}` : ""}
             </div>
           </div>
         </div>
@@ -95,6 +96,41 @@ export function AccountCard({
           ) : (
             <span className="card-countdown-inline tabular">Auto Weekly</span>
           )}
+        </div>
+      </div>
+
+      <div className="account-meta-strip">
+        <div className="meta-kv">
+          <span className="meta-k">{t.accountEmailLabel}</span>
+          <span className="meta-v tabular">
+            {account.accountEmail ??
+              (locale === "zh"
+                ? account.providerId === "agy"
+                  ? "AGY CLI 未返回邮箱（可在编辑策略中标注）"
+                  : "探测/登录后自动显示"
+                : "Not reported by CLI")}
+          </span>
+        </div>
+        <div className="meta-kv">
+          <span className="meta-k">{locale === "zh" ? "订阅档位" : "Plan Tier"}</span>
+          <span className="meta-v tabular">
+            {account.planTier ??
+              (locale === "zh" ? "可在编辑策略中标注" : "Unset")}
+          </span>
+        </div>
+        {account.workspaceDir ? (
+          <div className="meta-kv">
+            <span className="meta-k">{t.workspaceLabel}</span>
+            <span className="meta-v tabular">{account.workspaceDir}</span>
+          </div>
+        ) : null}
+        <div className="meta-kv">
+          <span className="meta-k">{locale === "zh" ? "最近探测" : "Last Probe"}</span>
+          <span className="meta-v tabular">{lastProbeText ?? "--"}</span>
+        </div>
+        <div className="meta-kv">
+          <span className="meta-k">{locale === "zh" ? "最近激活" : "Last Warmup"}</span>
+          <span className="meta-v tabular">{lastWarmupText ?? "--"}</span>
         </div>
       </div>
 
@@ -131,65 +167,94 @@ export function AccountCard({
           {account.quotaGroups.map((group) => {
             const p5 = group.fiveHour;
             const pw = group.weekly;
-            const p5Reset = p5 ? formatFutureCountdown(p5.resetAt) : null;
-            const pwReset = pw ? formatShortTime(pw.resetAt, locale) : null;
+            const p5Countdown = p5 ? formatFutureCountdown(p5.resetAt) : null;
+            const p5ResetTime = p5 ? formatShortTime(p5.resetAt, locale) : null;
+            const pwCountdown = pw ? formatFutureCountdown(pw.resetAt) : null;
+            const pwResetTime = pw ? formatShortTime(pw.resetAt, locale) : null;
+            const modelList = group.modelsSummary
+              ? group.modelsSummary
+                  .split(",")
+                  .map((m) => m.trim())
+                  .filter(Boolean)
+              : [];
+
             return (
-              <div key={group.groupName} className="quota-group-row">
-                <div className="quota-group-info">
+              <div key={group.groupName} className="quota-group-block">
+                <div className="quota-group-header">
                   <div className="quota-group-name">{group.groupName}</div>
-                  {group.modelsSummary ? (
-                    <div className="quota-group-models">{group.modelsSummary}</div>
+                  {modelList.length > 0 ? (
+                    <div className="model-tags-row">
+                      {modelList.map((modelName) => (
+                        <span key={modelName} className="model-tag">
+                          {modelName}
+                        </span>
+                      ))}
+                    </div>
                   ) : null}
                 </div>
 
-                <div className="quota-group-bucket">
-                  <div className="stat-label">{t.remaining5hLabel}</div>
-                  {p5 ? (
-                    <>
-                      <div className="quota-bucket-val tabular">
-                        <strong>{p5.remainingPercent.toFixed(1)}%</strong>
-                        {p5.unstarted ? (
-                          <span className="unstarted-badge">{t.unstartedWindow}</span>
-                        ) : p5Reset ? (
-                          <span className="hint-text">({p5Reset})</span>
-                        ) : null}
-                      </div>
-                      <div className="quota-meter-track" aria-hidden="true">
-                        <div
-                          className="quota-meter-fill"
-                          style={{
-                            width: `${Math.max(0, Math.min(100, p5.remainingPercent))}%`,
-                            background: accent,
-                          }}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <span className="hint-text">--</span>
-                  )}
-                </div>
+                <div className="quota-buckets-grid">
+                  <div className="quota-bucket-card">
+                    <div className="quota-bucket-top">
+                      <span className="stat-label">{t.remaining5hLabel}</span>
+                      {p5 ? (
+                        <strong className="tabular">{p5.remainingPercent.toFixed(1)}%</strong>
+                      ) : (
+                        <span className="hint-text">--</span>
+                      )}
+                    </div>
+                    {p5 ? (
+                      <>
+                        <div className="quota-meter-track" aria-hidden="true">
+                          <div
+                            className="quota-meter-fill"
+                            style={{
+                              width: `${Math.max(0, Math.min(100, p5.remainingPercent))}%`,
+                              background: accent,
+                            }}
+                          />
+                        </div>
+                        <div className="quota-bucket-sub tabular">
+                          {p5.unstarted ? (
+                            <span className="unstarted-badge">{t.unstartedWindow}</span>
+                          ) : (
+                            <span>
+                              {p5Countdown ? `${p5Countdown} · ` : ""}
+                              {p5ResetTime ? `${locale === "zh" ? "重置" : "Resets"} ${p5ResetTime}` : ""}
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
 
-                <div className="quota-group-bucket">
-                  <div className="stat-label">{t.remainingWeeklyLabel}</div>
-                  {pw ? (
-                    <>
-                      <div className="quota-bucket-val tabular">
-                        <strong>{pw.remainingPercent.toFixed(1)}%</strong>
-                        {pwReset ? <span className="hint-text">({pwReset})</span> : null}
-                      </div>
-                      <div className="quota-meter-track" aria-hidden="true">
-                        <div
-                          className="quota-meter-fill"
-                          style={{
-                            width: `${Math.max(0, Math.min(100, pw.remainingPercent))}%`,
-                            background: accent,
-                          }}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <span className="hint-text">--</span>
-                  )}
+                  <div className="quota-bucket-card">
+                    <div className="quota-bucket-top">
+                      <span className="stat-label">{t.remainingWeeklyLabel}</span>
+                      {pw ? (
+                        <strong className="tabular">{pw.remainingPercent.toFixed(1)}%</strong>
+                      ) : (
+                        <span className="hint-text">--</span>
+                      )}
+                    </div>
+                    {pw ? (
+                      <>
+                        <div className="quota-meter-track" aria-hidden="true">
+                          <div
+                            className="quota-meter-fill"
+                            style={{
+                              width: `${Math.max(0, Math.min(100, pw.remainingPercent))}%`,
+                              background: accent,
+                            }}
+                          />
+                        </div>
+                        <div className="quota-bucket-sub tabular">
+                          {pwCountdown ? `${pwCountdown} · ` : ""}
+                          {pwResetTime ? `${locale === "zh" ? "重置" : "Resets"} ${pwResetTime}` : ""}
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
               </div>
             );

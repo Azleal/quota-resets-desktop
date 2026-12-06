@@ -316,10 +316,13 @@ describe("Quota Resets Desktop UI & Security", () => {
     render(<App api={api} />);
 
     expect(await screen.findByText("Claude Main")).toBeInTheDocument();
-    expect(screen.getByText("alice@example.com")).toBeInTheDocument();
-    expect(screen.getByText("Claude Max")).toBeInTheDocument();
+    expect(screen.getAllByText("alice@example.com").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Claude Max").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Gemini Models")).toBeInTheDocument();
+    expect(screen.getByText("Gemini 4 Neon")).toBeInTheDocument();
     expect(screen.getByText("Claude and GPT models")).toBeInTheDocument();
+    expect(screen.getByText("Claude Opus 5.5")).toBeInTheDocument();
+    expect(screen.getByText("Claude Sonnet 5.5")).toBeInTheDocument();
     expect(screen.getByText("Unstarted · Ready")).toBeInTheDocument();
     expect(screen.getByText("Grok Weekly")).toBeInTheDocument();
 

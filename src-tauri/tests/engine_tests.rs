@@ -275,7 +275,7 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
             assert_eq!(remaining_percent, Some(99.6));
             assert_eq!(weekly_remaining_percent, Some(14.9));
             assert!(next_reset_at.is_some());
-            assert_eq!(plan_tier.as_deref(), Some("2 个模型分档池"));
+            assert_eq!(plan_tier, None);
             assert_eq!(quota_groups.len(), 2);
 
             let gemini = &quota_groups[0];
@@ -545,6 +545,47 @@ async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
     assert_eq!(after_edit.alias, "Renamed Claude");
     assert_eq!(after_edit.remaining_percent, Some(95.0));
     assert!(after_edit.session_healthy);
+
+    // Editing isolation_dir + account_email/plan_tier applies updated identity & clears old quota cache
+    let mut moved_edit = make_account("claude-test", ProviderId::Claude);
+    moved_edit.isolation_dir = "~/.quota-resets-desktop/profiles/claude/other".to_string();
+    moved_edit.account_email = Some("new@example.com".to_string());
+    moved_edit.plan_tier = Some("Google AI Ultra".to_string());
+    db.upsert_account(&moved_edit).unwrap();
+    let after_move = db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "claude-test")
+        .unwrap();
+    assert_eq!(after_move.account_email.as_deref(), Some("new@example.com"));
+    assert_eq!(after_move.plan_tier.as_deref(), Some("Google AI Ultra"));
+    assert_eq!(after_move.remaining_percent, None);
+
+    // One-time migration purges legacy fake placeholders while keeping user-created accounts
+    let migrate_tmp = tempfile::NamedTempFile::new().unwrap();
+    let seed_db = DbHandle::open_file(migrate_tmp.path()).unwrap();
+    seed_db.set_kv("seeded_placeholders_purged_v1", "").unwrap();
+    drop(seed_db);
+    let raw_conn = rusqlite::Connection::open(migrate_tmp.path()).unwrap();
+    raw_conn
+        .execute("DELETE FROM kv_store WHERE k = 'seeded_placeholders_purged_v1'", [])
+        .unwrap();
+    drop(raw_conn);
+    let prep_db = DbHandle::open_file(migrate_tmp.path()).unwrap();
+    prep_db.upsert_account(&make_account("agy-default", ProviderId::Agy)).unwrap();
+    prep_db.upsert_account(&make_account("user-real-1", ProviderId::Agy)).unwrap();
+    let raw_conn2 = rusqlite::Connection::open(migrate_tmp.path()).unwrap();
+    raw_conn2
+        .execute("DELETE FROM kv_store WHERE k = 'seeded_placeholders_purged_v1'", [])
+        .unwrap();
+    drop(raw_conn2);
+    drop(prep_db);
+
+    let reopened = DbHandle::open_file(migrate_tmp.path()).unwrap();
+    let ids: Vec<String> = reopened.list_accounts().unwrap().into_iter().map(|a| a.id).collect();
+    assert!(!ids.contains(&"agy-default".to_string()));
+    assert!(ids.contains(&"user-real-1".to_string()));
 
     // Token usage persistence & audit log pruning cap at 300
     let usage = TokenUsage {
