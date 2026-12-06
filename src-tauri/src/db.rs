@@ -36,7 +36,76 @@ impl DbHandle {
             conn: Mutex::new(conn),
         };
         handle.migrate()?;
+        if let Some(app_data) = path.parent() {
+            handle.backfill_missing_isolation(app_data)?;
+        }
         Ok(handle)
+    }
+
+    /// 为历史未配置独立隔离目录或随机工作区的 CLI 账号自动补全唯一隔离路径；
+    /// 若此前 `isolation_dir` 为空（曾落入系统默认全局 HOME），同步重置受串号污染的缓存态，提示在各自独立环境重新授权。
+    pub fn backfill_missing_isolation(&self, app_data_root: &Path) -> Result<(), String> {
+        let accounts = self.list_accounts()?;
+        let sandbox_root = app_data_root.join("sandbox");
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        for acc in accounts {
+            if acc.provider_id == ProviderId::Grok {
+                continue;
+            }
+            let had_empty_iso = acc.isolation_dir.trim().is_empty();
+            let had_empty_ws = acc
+                .workspace_dir
+                .as_deref()
+                .map(str::trim)
+                .map(|s| s.is_empty())
+                .unwrap_or(true);
+            if !had_empty_iso && !had_empty_ws {
+                continue;
+            }
+            let (iso_dir, ws_dir) = crate::providers::isolation::ensure_account_isolation_paths(
+                app_data_root,
+                &sandbox_root,
+                acc.provider_id,
+                (!had_empty_iso).then_some(acc.isolation_dir.as_str()),
+                acc.workspace_dir.as_deref(),
+                "",
+                None,
+            )?;
+            if had_empty_iso {
+                conn.execute(
+                    "UPDATE accounts SET
+                       isolation_dir = ?2,
+                       workspace_dir = ?3,
+                       account_email = NULL,
+                       plan_tier = NULL,
+                       quota_groups_json = NULL,
+                       remaining_percent = NULL,
+                       weekly_remaining_percent = NULL,
+                       window_started_at = NULL,
+                       next_reset_at = NULL,
+                       exhausted = 0,
+                       session_healthy = 0,
+                       circuit_broken = 0,
+                       circuit_reason = NULL,
+                       last_warmup_at = NULL,
+                       last_probe_at = NULL
+                     WHERE id = ?1",
+                    params![acc.id, iso_dir, ws_dir],
+                )
+                .map_err(|e| format!("backfill unisolated account: {e}"))?;
+                let _ = conn.execute(
+                    "DELETE FROM idempotency_locks WHERE account_id = ?1",
+                    params![acc.id],
+                );
+            } else {
+                conn.execute(
+                    "UPDATE accounts SET workspace_dir = ?2 WHERE id = ?1",
+                    params![acc.id, ws_dir],
+                )
+                .map_err(|e| format!("backfill workspace dir: {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     pub fn open_in_memory() -> Result<Self, String> {
@@ -309,7 +378,7 @@ impl DbHandle {
                provider_id = excluded.provider_id,
                alias = excluded.alias,
                isolation_dir = excluded.isolation_dir,
-               workspace_dir = excluded.workspace_dir,
+               workspace_dir = COALESCE(excluded.workspace_dir, accounts.workspace_dir),
                trigger_mode = excluded.trigger_mode,
                template = excluded.template,
                active_start_hhmm = excluded.active_start_hhmm,
@@ -539,23 +608,6 @@ impl DbHandle {
                 ],
             )
             .map_err(|e| format!("record probe result: {e}"))?;
-        Ok(rows > 0)
-    }
-
-    pub fn calibrate_window(
-        &self,
-        account_id: &str,
-        started_at: Option<&str>,
-        next_reset_at: Option<&str>,
-        exhausted: bool,
-    ) -> Result<bool, String> {
-        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let rows = conn
-            .execute(
-                "UPDATE accounts SET window_started_at = ?2, next_reset_at = ?3, exhausted = ?4 WHERE id = ?1",
-                params![account_id, started_at, next_reset_at, if exhausted { 1_i64 } else { 0_i64 }],
-            )
-            .map_err(|e| format!("calibrate window: {e}"))?;
         Ok(rows > 0)
     }
 

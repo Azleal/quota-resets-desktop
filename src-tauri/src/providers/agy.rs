@@ -13,8 +13,6 @@ use super::{
 
 pub struct AgyAdapter;
 
-type AgyEnvAndArgs = (Vec<(String, String)>, Vec<String>);
-
 fn is_safe_model_id(raw: &str) -> bool {
     !raw.is_empty()
         && !raw.starts_with('-')
@@ -25,39 +23,48 @@ fn is_safe_model_id(raw: &str) -> bool {
 }
 
 impl AgyAdapter {
-    fn build_env_and_args(&self, account: &AccountProfile) -> Result<AgyEnvAndArgs, String> {
-        let mut env_vars = Vec::new();
-        if let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? {
-            // 为 AGY 跨平台（macOS + Windows）注入隔离主目录环境变量，避免不同账号覆盖默认凭证目录
-            let dir_str = dir.to_string_lossy().into_owned();
-            env_vars.push(("HOME".to_string(), dir_str.clone()));
-            env_vars.push(("USERPROFILE".to_string(), dir_str));
-            let appdata_roaming = dir.join("AppData").join("Roaming");
-            let appdata_local = dir.join("AppData").join("Local");
-            let _ = std::fs::create_dir_all(&appdata_roaming);
-            let _ = std::fs::create_dir_all(&appdata_local);
-            env_vars.push((
+    fn build_env(&self, account: &AccountProfile) -> Result<Vec<(String, String)>, String> {
+        let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? else {
+            return Err("AGY 账号缺少独立隔离目录，已阻止执行以防串号".to_string());
+        };
+        let dir_str = dir.to_string_lossy().into_owned();
+        let xdg_config = dir.join(".config");
+        let xdg_data = dir.join(".local").join("share");
+        let xdg_cache = dir.join(".cache");
+        let appdata_roaming = dir.join("AppData").join("Roaming");
+        let appdata_local = dir.join("AppData").join("Local");
+        for sub in [&xdg_config, &xdg_data, &xdg_cache, &appdata_roaming, &appdata_local] {
+            let _ = std::fs::create_dir_all(sub);
+        }
+        Ok(vec![
+            ("HOME".to_string(), dir_str.clone()),
+            ("USERPROFILE".to_string(), dir_str),
+            (
+                "XDG_CONFIG_HOME".to_string(),
+                xdg_config.to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_DATA_HOME".to_string(),
+                xdg_data.to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_CACHE_HOME".to_string(),
+                xdg_cache.to_string_lossy().into_owned(),
+            ),
+            (
                 "APPDATA".to_string(),
                 appdata_roaming.to_string_lossy().into_owned(),
-            ));
-            env_vars.push((
+            ),
+            (
                 "LOCALAPPDATA".to_string(),
                 appdata_local.to_string_lossy().into_owned(),
-            ));
-        }
-        let mut extra_args = Vec::new();
-        if let Some(ws) = account
-            .workspace_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Some(valid_ws) = ensure_profile_dir_exists(ws)? {
-                extra_args.push("--add-dir".to_string());
-                extra_args.push(valid_ws.to_string_lossy().into_owned());
-            }
-        }
-        Ok((env_vars, extra_args))
+            ),
+            // 强制 AGY 使用文件凭据存储，禁止多个账号共用并覆盖 macOS Keychain 全局条目
+            (
+                "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_string(),
+                "1".to_string(),
+            ),
+        ])
     }
 }
 
@@ -157,7 +164,7 @@ impl ProviderAdapter for AgyAdapter {
         sandbox_dir: &Path,
         model: Option<&str>,
     ) -> Result<CliInvocation, String> {
-        let (env_vars, mut extra_args) = self.build_env_and_args(account)?;
+        let env_vars = self.build_env(account)?;
         let prompt = sanitized_prompt(&account.prompt_text);
         let mut args = vec![
             "-p".to_string(),
@@ -174,7 +181,6 @@ impl ProviderAdapter for AgyAdapter {
             args.push("--model".to_string());
             args.push(model_id.to_string());
         }
-        args.append(&mut extra_args);
 
         Ok(CliInvocation {
             program: "agy".to_string(),
@@ -231,7 +237,7 @@ impl ProviderAdapter for AgyAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<CliInvocation, String> {
-        let (env_vars, _) = self.build_env_and_args(account)?;
+        let env_vars = self.build_env(account)?;
         Ok(CliInvocation {
             program: "agy".to_string(),
             args: vec![],
@@ -245,7 +251,7 @@ impl ProviderAdapter for AgyAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<Option<ProbeSpec>, String> {
-        let (env_vars, _) = self.build_env_and_args(account)?;
+        let env_vars = self.build_env(account)?;
         // 严格通过交互式已登录 `agy` TUI 内部发起 `/usage` 获取真实账号邮箱与全部模型分档配额，不传 CLI 查询参数
         Ok(Some(ProbeSpec {
             invocation: CliInvocation {

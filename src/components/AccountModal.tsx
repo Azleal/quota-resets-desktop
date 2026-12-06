@@ -14,10 +14,6 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
   const t = MESSAGES[locale];
   const [providerId, setProviderId] = useState<ProviderId>(initial?.providerId ?? "codex");
   const [alias, setAlias] = useState(initial?.alias ?? "");
-  const [accountEmail, setAccountEmail] = useState(initial?.accountEmail ?? "");
-  const [planTier, setPlanTier] = useState(initial?.planTier ?? "");
-  const [isolationDir, setIsolationDir] = useState(initial?.isolationDir ?? "");
-  const [workspaceDir, setWorkspaceDir] = useState(initial?.workspaceDir ?? "");
   const [triggerMode, setTriggerMode] = useState<TriggerMode>(initial?.triggerMode ?? "auto");
   const [template, setTemplate] = useState<StrategyTemplate>(initial?.template ?? "always_rolling");
   const [activeStart, setActiveStart] = useState(initial?.activeStartHhmm ?? "00:00");
@@ -75,10 +71,11 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
         id,
         providerId,
         alias: alias.trim(),
-        isolationDir: isolationDir.trim(),
-        workspaceDir: workspaceDir.trim() ? workspaceDir.trim() : null,
-        accountEmail: accountEmail.trim() ? accountEmail.trim() : null,
-        planTier: planTier.trim() ? planTier.trim() : null,
+        // 隔离目录与随机工作区由桌面端后端按账号唯一自动分配并持久化复用，无需手工配置
+        isolationDir: initial?.isolationDir ?? "",
+        workspaceDir: initial?.workspaceDir ?? null,
+        accountEmail: initial?.accountEmail ?? null,
+        planTier: initial?.planTier ?? null,
         quotaGroups: initial?.quotaGroups ?? [],
         triggerMode: meta.supportsAutoWarmup ? triggerMode : "manual",
         template: meta.supportsAutoWarmup ? template : "notify_only",
@@ -135,7 +132,7 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
           </label>
 
           <label className="field-label">
-            <span>{locale === "zh" ? "账号别名" : "Account Alias"}</span>
+            <span>{locale === "zh" ? "备注名称" : "Account Alias"}</span>
             <input
               className="field-input"
               value={alias}
@@ -145,72 +142,18 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
           </label>
         </div>
 
-        <div className="form-grid" style={{ marginTop: 10 }}>
-          <label className="field-label">
-            <span>
-              {locale === "zh"
-                ? "账号邮箱 / 身份标识（可选）"
-                : "Account Email / ID (Optional)"}
-            </span>
-            <input
-              className="field-input"
-              value={accountEmail}
-              onChange={(e) => setAccountEmail(e.target.value)}
-              placeholder={
-                locale === "zh"
-                  ? "Claude/Codex 自动识别；AGY 可填账号备注"
-                  : "Auto-detected on Claude/Codex"
-              }
-            />
-          </label>
-          <label className="field-label">
-            <span>
-              {locale === "zh"
-                ? "订阅档位（可选）"
-                : "Subscription Tier (Optional)"}
-            </span>
-            <input
-              className="field-input"
-              value={planTier}
-              onChange={(e) => setPlanTier(e.target.value)}
-              placeholder={locale === "zh" ? "如 Pro / Ultra / Claude Max" : "e.g. Pro / Ultra"}
-            />
-          </label>
-        </div>
-
-        <label className="field-label" style={{ marginTop: 10 }}>
-          <span>
-            {locale === "zh" ? "隔离配置目录" : "Isolation Profile Directory"} ({meta.isolationVarLabel})
-          </span>
-          <input
-            className="field-input"
-            value={isolationDir}
-            onChange={(e) => setIsolationDir(e.target.value)}
-            placeholder={
-              meta.suggestedIsolationPrefix
-                ? `${meta.suggestedIsolationPrefix}work`
-                : locale === "zh"
-                  ? "留空"
-                  : "Optional"
-            }
-          />
-        </label>
-
-        {providerId === "agy" ? (
-          <label className="field-label" style={{ marginTop: 10 }}>
-            <span>{locale === "zh" ? "关联 AGY 工作区目录（可选）" : "AGY Workspace Dir (Optional)"}</span>
-            <input
-              className="field-input"
-              value={workspaceDir}
-              onChange={(e) => setWorkspaceDir(e.target.value)}
-              placeholder="/Users/.../workspace"
-            />
-          </label>
-        ) : null}
+        <p className="hint-text" style={{ marginTop: 10 }}>
+          {locale === "zh"
+            ? "保存后会自动分配独立认证目录与专属随机空工作区；邮箱、订阅档位与模型配额在授权后自动读取。"
+            : "An isolated credential profile and deterministic random sandbox workspace will be assigned automatically; email and tier are detected upon login."}
+        </p>
 
         {meta.supportsAutoWarmup ? (
-          <>
-            <div style={{ marginTop: 14 }}>
+          <details className="strategy-details" open={Boolean(initial)}>
+            <summary>
+              {locale === "zh" ? "触发策略与时段设置（默认全天候自动滚动）" : "Trigger Strategy (Default 24/7 Rolling)"}
+            </summary>
+            <div style={{ marginTop: 12 }}>
               <div className="field-label" style={{ marginBottom: 6 }}>
                 <span>{locale === "zh" ? "快捷策略模板" : "Strategy Template"}</span>
               </div>
@@ -284,7 +227,7 @@ export function AccountModal({ initial, locale, onSave, onClose }: AccountModalP
               />
               <span>{locale === "zh" ? "仅工作日自动触发（周末休眠省额度）" : "Weekdays only"}</span>
             </label>
-          </>
+          </details>
         ) : (
           <p className="hint-text" style={{ marginTop: 12 }}>
             {locale === "zh"

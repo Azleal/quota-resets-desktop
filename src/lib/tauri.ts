@@ -38,12 +38,6 @@ export interface DesktopApi {
   upsertAccount(account: AccountProfile): Promise<DashboardSnapshot>;
   deleteAccount(accountId: string): Promise<DashboardSnapshot>;
   resetCircuitBreaker(accountId: string): Promise<DashboardSnapshot>;
-  calibrateAccountWindow(input: {
-    accountId: string;
-    windowStartedAt: string | null;
-    nextResetAt: string | null;
-    exhausted: boolean;
-  }): Promise<DashboardSnapshot>;
   triggerAccountNow(accountId: string): Promise<string>;
   probeAccountUsage(accountId: string): Promise<ProbeActionResponse>;
   startAuthSession(accountId: string, cols: number, rows: number): Promise<AuthSessionInfo>;
@@ -62,8 +56,6 @@ export const desktopApi: DesktopApi = {
   deleteAccount: (accountId) => invoke<DashboardSnapshot>("delete_account", { accountId }),
   resetCircuitBreaker: (accountId) =>
     invoke<DashboardSnapshot>("reset_circuit_breaker", { accountId }),
-  calibrateAccountWindow: (input) =>
-    invoke<DashboardSnapshot>("calibrate_account_window", input),
   triggerAccountNow: (accountId) => invoke<string>("trigger_account_now", { accountId }),
   probeAccountUsage: (accountId) =>
     invoke<ProbeActionResponse>("probe_account_usage", { accountId }),

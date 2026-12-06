@@ -1,20 +1,17 @@
 import { MESSAGES, formatCountdown, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
-import type { AccountView, PulseProviderState, WindowStatus } from "../types";
+import type { AccountView, WindowStatus } from "../types";
 import { ProviderIcon } from "./ProviderIcon";
 
 export interface AccountCardProps {
   account: AccountView;
-  pulse?: PulseProviderState;
   locale: Locale;
   theme: "dark" | "light";
   onTriggerNow: (accountId: string) => void;
   onProbeUsage: (accountId: string) => void;
   onStartAuth: (account: AccountView) => void;
-  onCalibrate: (account: AccountView) => void;
   onEdit: (account: AccountView) => void;
   onResetBreaker: (accountId: string) => void;
-  onOpenDetailUrl: (url: string) => void;
 }
 
 const STATUS_MSG_KEY: Record<WindowStatus, keyof (typeof MESSAGES)["zh"]> = {
@@ -45,23 +42,20 @@ function formatFutureCountdown(iso: string | null): string | null {
 
 export function AccountCard({
   account,
-  pulse,
   locale,
   theme,
   onTriggerNow,
   onProbeUsage,
   onStartAuth,
-  onCalibrate,
   onEdit,
   onResetBreaker,
-  onOpenDetailUrl,
 }: AccountCardProps) {
   const t = MESSAGES[locale];
   const meta = PROVIDER_META_MAP[account.providerId];
   const accent = theme === "light" ? meta.accentLight : meta.accentDark;
-  const pulseTime = formatShortTime(pulse?.latestResetAt ?? null, locale);
   const lastProbeText = formatShortTime(account.lastProbeAt, locale);
   const lastWarmupText = formatShortTime(account.lastWarmupAt, locale);
+  const wsLeaf = account.workspaceDir?.split(/[/\\]/).filter(Boolean).pop();
 
   return (
     <article className="account-card" style={{ ["--card-accent" as string]: accent }}>
@@ -77,10 +71,8 @@ export function AccountCard({
               ) : null}
             </div>
             <div className="card-vendor">
-              {meta.displayName} ·{" "}
-              {account.isolationDir
-                ? `${account.isolationEnvVar ?? "Profile"}: ${account.isolationDir}`
-                : t.isolationDefault}
+              {meta.displayName}
+              {wsLeaf ? ` · ${wsLeaf}` : ` · ${t.isolationDefault}`}
             </div>
           </div>
         </div>
@@ -96,6 +88,15 @@ export function AccountCard({
           ) : (
             <span className="card-countdown-inline tabular">Auto Weekly</span>
           )}
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`${account.alias} ${t.editBtn}`}
+            title={t.editBtn}
+            onClick={() => onEdit(account)}
+          >
+            ⚙
+          </button>
         </div>
       </div>
 
@@ -103,27 +104,15 @@ export function AccountCard({
         <div className="meta-kv">
           <span className="meta-k">{t.accountEmailLabel}</span>
           <span className="meta-v tabular">
-            {account.accountEmail ??
-              (locale === "zh"
-                ? account.providerId === "agy"
-                  ? "AGY CLI 未返回邮箱（可在编辑策略中标注）"
-                  : "探测/登录后自动显示"
-                : "Not reported by CLI")}
+            {account.accountEmail ?? (locale === "zh" ? "授权登录后自动读取" : "Detected after login")}
           </span>
         </div>
         <div className="meta-kv">
           <span className="meta-k">{locale === "zh" ? "订阅档位" : "Plan Tier"}</span>
           <span className="meta-v tabular">
-            {account.planTier ??
-              (locale === "zh" ? "可在编辑策略中标注" : "Unset")}
+            {account.planTier ?? (locale === "zh" ? "授权登录后自动识别" : "Auto-detected")}
           </span>
         </div>
-        {account.workspaceDir ? (
-          <div className="meta-kv">
-            <span className="meta-k">{t.workspaceLabel}</span>
-            <span className="meta-v tabular">{account.workspaceDir}</span>
-          </div>
-        ) : null}
         <div className="meta-kv">
           <span className="meta-k">{locale === "zh" ? "最近探测" : "Last Probe"}</span>
           <span className="meta-v tabular">{lastProbeText ?? "--"}</span>
@@ -137,11 +126,6 @@ export function AccountCard({
       {!account.sessionHealthy ? (
         <div className="breaker-alert">
           <span>{t.sessionNeedReauth}</span>
-          {account.supportsAuthShell ? (
-            <button type="button" className="pill-btn" onClick={() => onStartAuth(account)}>
-              {t.reauthRequiredBtn}
-            </button>
-          ) : null}
         </div>
       ) : null}
 
@@ -291,29 +275,14 @@ export function AccountCard({
           </>
         ) : null}
         {account.supportsAuthShell ? (
-          <button type="button" className="pill-btn" onClick={() => onStartAuth(account)}>
+          <button
+            type="button"
+            className={!account.sessionHealthy ? "primary-btn small" : "pill-btn"}
+            onClick={() => onStartAuth(account)}
+          >
             {account.sessionHealthy ? t.authLoginBtn : t.reauthRequiredBtn}
           </button>
         ) : null}
-        <button type="button" className="pill-btn" onClick={() => onCalibrate(account)}>
-          {t.calibrateBtn}
-        </button>
-        <button type="button" className="pill-btn" onClick={() => onEdit(account)}>
-          {t.editBtn}
-        </button>
-        <div className="card-actions-right">
-          <span className="pulse-meta">
-            {t.officialPulseLabel}: {pulseTime ?? t.noPulseYet}
-          </span>
-          <button
-            type="button"
-            className="link-btn"
-            aria-label={`${account.alias} ${t.viewOnWeb}`}
-            onClick={() => onOpenDetailUrl(pulse?.detailUrl ?? account.officialDetailUrl)}
-          >
-            {t.viewOnWeb}
-          </button>
-        </div>
       </div>
     </article>
   );

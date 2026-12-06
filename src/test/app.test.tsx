@@ -252,22 +252,6 @@ function makeMockApi(): DesktopApi {
       };
       return Promise.resolve(state);
     }),
-    calibrateAccountWindow: vi.fn((input) => {
-      state = {
-        ...state,
-        accounts: state.accounts.map((a) =>
-          a.id === input.accountId
-            ? {
-                ...a,
-                windowStartedAt: input.windowStartedAt,
-                nextResetAt: input.nextResetAt,
-                exhausted: input.exhausted,
-              }
-            : a,
-        ),
-      };
-      return Promise.resolve(state);
-    }),
     triggerAccountNow: vi.fn(() => Promise.resolve("Window activated")),
     probeAccountUsage: vi.fn(() =>
       Promise.resolve({
@@ -345,9 +329,10 @@ describe("Quota Resets Desktop UI & Security", () => {
       expect(api.probeAccountUsage).toHaveBeenCalledWith("claude-main");
     });
 
-    // Jump to quota-resets.com details; reset breaker & trigger manually
-    fireEvent.click(screen.getByRole("button", { name: /Claude Main Details/i }));
-    expect(api.openExternalUrl).toHaveBeenCalledWith("https://quota-resets.com/providers/claude");
+    // Card footer buttons trimmed: Calibrate and Official Fallback links must NOT clutter cards
+    expect(screen.queryByRole("button", { name: "Calibrate" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Details/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "↻ Refresh" }).length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Reset Breaker" }));
     await waitFor(() => {
@@ -357,19 +342,11 @@ describe("Quota Resets Desktop UI & Security", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Trigger Now" })[0]!);
     expect(await screen.findByText("Window activated")).toBeInTheDocument();
 
-    // Calibrate modal submits updated window state
-    fireEvent.click(screen.getAllByRole("button", { name: "Calibrate" })[0]!);
-    fireEvent.click(screen.getByLabelText("Quota Exhausted"));
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(api.calibrateAccountWindow).toHaveBeenCalledWith(
-        expect.objectContaining({ accountId: "claude-main", exhausted: true }),
-      );
-    });
-
-    // Two distinct non-ASCII aliases must not collide on account ID and default to always_rolling
+    // Two distinct non-ASCII aliases must not collide on account ID, omit manual tier/email/dir fields, and default to always_rolling
     for (const alias of ["工作号 2", "个人号 2"]) {
       fireEvent.click(screen.getByRole("button", { name: "+ Add Account" }));
+      expect(screen.queryByLabelText(/Isolation Profile/i)).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/Subscription Tier/i)).not.toBeInTheDocument();
       fireEvent.change(screen.getByPlaceholderText(/Codex Work/i), { target: { value: alias } });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
       expect(await screen.findByText(alias)).toBeInTheDocument();

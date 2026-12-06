@@ -6,7 +6,9 @@ use quota_resets_desktop_lib::models::{
     WindowStatus,
 };
 use quota_resets_desktop_lib::notify::send_webhook_with_opts;
-use quota_resets_desktop_lib::providers::isolation::validate_profile_dir;
+use quota_resets_desktop_lib::providers::isolation::{
+    ensure_account_isolation_paths, resolve_account_sandbox_dir, validate_profile_dir,
+};
 use quota_resets_desktop_lib::providers::{
     classify_cli_failure, get_adapter, sanitized_prompt, FailureClass, ProbeOutcome,
     ProbeTransport,
@@ -143,6 +145,52 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         .invocation
         .env_vars
         .contains(&("USERPROFILE".to_string(), agy_acc.isolation_dir.clone())));
+    assert!(agy_probe.invocation.env_vars.contains(&(
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_string(),
+        "1".to_string()
+    )));
+    assert!(agy_probe
+        .invocation
+        .env_vars
+        .iter()
+        .any(|(k, v)| k == "XDG_CONFIG_HOME" && v.starts_with(&agy_acc.isolation_dir)));
+
+    // Fail-closed: empty isolation_dir must be rejected to prevent cross-account credential overwrite
+    let unisolated_agy = make_account("agy-empty", ProviderId::Agy);
+    assert!(agy_adapter.build_auth_command(&unisolated_agy, &sandbox).is_err());
+    assert!(agy_adapter.build_probe_spec(&unisolated_agy, &sandbox).is_err());
+    assert!(claude_adapter.build_auth_command(&unisolated_agy, &sandbox).is_err());
+    assert!(codex_adapter.build_auth_command(&unisolated_agy, &sandbox).is_err());
+
+    // Randomized per-account directories are distinct across accounts and deterministic for the same account
+    let app_root = tmp.path().join("app-data");
+    let sb_root = app_root.join("sandbox");
+    let (iso_a, ws_a) =
+        ensure_account_isolation_paths(&app_root, &sb_root, ProviderId::Agy, None, None, "", None)
+            .unwrap();
+    let (iso_b, ws_b) =
+        ensure_account_isolation_paths(&app_root, &sb_root, ProviderId::Agy, None, None, "", None)
+            .unwrap();
+    assert_ne!(iso_a, iso_b);
+    assert_ne!(ws_a, ws_b);
+    let (iso_a2, ws_a2) = ensure_account_isolation_paths(
+        &app_root,
+        &sb_root,
+        ProviderId::Agy,
+        Some(&iso_a),
+        ws_a.as_deref(),
+        "",
+        None,
+    )
+    .unwrap();
+    assert_eq!(iso_a, iso_a2);
+    assert_eq!(ws_a, ws_a2);
+    let mut agy_with_ws = agy_acc.clone();
+    agy_with_ws.workspace_dir = ws_a.clone();
+    assert_eq!(
+        resolve_account_sandbox_dir(&sb_root, &agy_with_ws).unwrap(),
+        std::path::PathBuf::from(ws_a.unwrap())
+    );
 
     let agy_3p_warmup = agy_adapter
         .build_warmup_command_for_model(&agy_acc, &sandbox, Some("claude-sonnet-5-5-low"))
@@ -521,12 +569,13 @@ async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
     // Fresh DB must start with zero fake seeded accounts
     assert!(db.list_accounts().unwrap().is_empty());
 
+    let tmp = tempfile::tempdir().unwrap();
     let mut acc = make_account("claude-test", ProviderId::Claude);
+    acc.isolation_dir = tmp.path().join("prof-claude-test").to_string_lossy().into_owned();
     acc.next_reset_at = Some((Utc::now() - Duration::minutes(10)).to_rfc3339());
     acc.remaining_percent = Some(100.0);
     db.upsert_account(&acc).unwrap();
 
-    let tmp = tempfile::tempdir().unwrap();
     let engine = DesktopEngine::new(
         Arc::clone(&db),
         reqwest::Client::builder()
@@ -546,6 +595,7 @@ async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
 
     // Live warmup failure when CLI is missing releases the cycle lock & trips circuit breaker
     let mut isolated_fail = make_account("claude-missing", ProviderId::Claude);
+    isolated_fail.isolation_dir = tmp.path().join("prof-claude-missing").to_string_lossy().into_owned();
     isolated_fail.next_reset_at = Some((Utc::now() - Duration::minutes(5)).to_rfc3339());
     db.upsert_account(&isolated_fail).unwrap();
     let prev_path = std::env::var_os("PATH");
@@ -617,6 +667,7 @@ async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
 
     // Editing alias/template with unchanged isolation_dir must preserve runtime probe fields
     let mut stale_edit = make_account("claude-test", ProviderId::Claude);
+    stale_edit.isolation_dir = acc.isolation_dir.clone();
     stale_edit.alias = "Renamed Claude".to_string();
     stale_edit.remaining_percent = None;
     stale_edit.session_healthy = false;
@@ -647,30 +698,43 @@ async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
     assert_eq!(after_move.plan_tier.as_deref(), Some("Google AI Ultra"));
     assert_eq!(after_move.remaining_percent, None);
 
-    // One-time migration purges legacy fake placeholders while keeping user-created accounts
-    let migrate_tmp = tempfile::NamedTempFile::new().unwrap();
-    let seed_db = DbHandle::open_file(migrate_tmp.path()).unwrap();
+    // One-time migration purges legacy fake placeholders while backfilling unique isolation dirs for real unisolated accounts
+    let migrate_tmp = tempfile::TempDir::new().unwrap();
+    let migrate_db_path = migrate_tmp.path().join("test.db");
+    let seed_db = DbHandle::open_file(&migrate_db_path).unwrap();
     seed_db.set_kv("seeded_placeholders_purged_v1", "").unwrap();
     drop(seed_db);
-    let raw_conn = rusqlite::Connection::open(migrate_tmp.path()).unwrap();
+    let raw_conn = rusqlite::Connection::open(&migrate_db_path).unwrap();
     raw_conn
         .execute("DELETE FROM kv_store WHERE k = 'seeded_placeholders_purged_v1'", [])
         .unwrap();
     drop(raw_conn);
-    let prep_db = DbHandle::open_file(migrate_tmp.path()).unwrap();
+    let prep_db = DbHandle::open_file(&migrate_db_path).unwrap();
     prep_db.upsert_account(&make_account("agy-default", ProviderId::Agy)).unwrap();
-    prep_db.upsert_account(&make_account("user-real-1", ProviderId::Agy)).unwrap();
-    let raw_conn2 = rusqlite::Connection::open(migrate_tmp.path()).unwrap();
+    let mut polluted_real = make_account("user-real-1", ProviderId::Agy);
+    polluted_real.account_email = Some("leaked@example.com".to_string());
+    prep_db.upsert_account(&polluted_real).unwrap();
+    prep_db.upsert_account(&make_account("user-real-2", ProviderId::Agy)).unwrap();
+    let raw_conn2 = rusqlite::Connection::open(&migrate_db_path).unwrap();
     raw_conn2
         .execute("DELETE FROM kv_store WHERE k = 'seeded_placeholders_purged_v1'", [])
         .unwrap();
     drop(raw_conn2);
     drop(prep_db);
 
-    let reopened = DbHandle::open_file(migrate_tmp.path()).unwrap();
-    let ids: Vec<String> = reopened.list_accounts().unwrap().into_iter().map(|a| a.id).collect();
+    let reopened = DbHandle::open_file(&migrate_db_path).unwrap();
+    let rows = reopened.list_accounts().unwrap();
+    let ids: Vec<String> = rows.iter().map(|a| a.id.clone()).collect();
     assert!(!ids.contains(&"agy-default".to_string()));
     assert!(ids.contains(&"user-real-1".to_string()));
+    let r1 = rows.iter().find(|a| a.id == "user-real-1").unwrap();
+    let r2 = rows.iter().find(|a| a.id == "user-real-2").unwrap();
+    assert!(!r1.isolation_dir.is_empty());
+    assert!(!r2.isolation_dir.is_empty());
+    assert_ne!(r1.isolation_dir, r2.isolation_dir);
+    assert_ne!(r1.workspace_dir, r2.workspace_dir);
+    assert_eq!(r1.account_email, None);
+    assert!(!r1.session_healthy);
 
     // Token usage persistence & audit log pruning cap at 300
     let usage = TokenUsage {

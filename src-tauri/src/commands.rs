@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -8,7 +7,10 @@ use tauri_plugin_opener::OpenerExt;
 use crate::engine::DesktopEngine;
 use crate::models::{AccountProfile, AppSettings, DashboardSnapshot, TriggerMode};
 use crate::notify::send_webhook;
-use crate::providers::isolation::{ensure_empty_sandbox_dir, validate_profile_dir};
+use crate::providers::isolation::{
+    cleanup_internal_account_dirs, ensure_account_isolation_paths, resolve_account_sandbox_dir,
+    validate_profile_dir,
+};
 use crate::providers::ProbeOutcome;
 use crate::pty_auth::{AuthPtyManager, AuthSessionInfo};
 use crate::pulse::validate_feed_url;
@@ -47,6 +49,23 @@ pub fn upsert_account(
     if let Some(ws) = account.workspace_dir.as_deref() {
         let _ = validate_profile_dir(ws)?;
     }
+    let existing = engine
+        .db
+        .list_accounts()?
+        .into_iter()
+        .find(|a| a.id == account.id);
+    let app_data_root = engine.sandbox_root.parent().unwrap_or(&engine.sandbox_root);
+    let (resolved_iso, resolved_ws) = ensure_account_isolation_paths(
+        app_data_root,
+        &engine.sandbox_root,
+        account.provider_id,
+        existing.as_ref().map(|a| a.isolation_dir.as_str()),
+        existing.as_ref().and_then(|a| a.workspace_dir.as_deref()),
+        &account.isolation_dir,
+        account.workspace_dir.as_deref(),
+    )?;
+    account.isolation_dir = resolved_iso;
+    account.workspace_dir = resolved_ws;
     account.prompt_text = crate::providers::sanitized_prompt(&account.prompt_text);
     account.account_email = account
         .account_email
@@ -84,11 +103,25 @@ pub async fn delete_account(
     pty_mgr: State<'_, Arc<AuthPtyManager>>,
     account_id: String,
 ) -> Result<DashboardSnapshot, String> {
+    let existing = engine
+        .db
+        .list_accounts()?
+        .into_iter()
+        .find(|a| a.id == account_id);
     let mgr = Arc::clone(&pty_mgr);
     let id_clone = account_id.clone();
     let _ = tokio::task::spawn_blocking(move || mgr.close_session(&id_clone)).await;
     engine.db.clear_locks_for_account(&account_id)?;
     engine.db.delete_account(&account_id)?;
+    if let Some(acc) = existing {
+        let app_data_root = engine.sandbox_root.parent().unwrap_or(&engine.sandbox_root);
+        cleanup_internal_account_dirs(
+            app_data_root,
+            &engine.sandbox_root,
+            &acc.isolation_dir,
+            acc.workspace_dir.as_deref(),
+        );
+    }
     refresh_tray_menu(&app, &engine);
     engine.build_dashboard_snapshot()
 }
@@ -104,41 +137,6 @@ pub fn reset_circuit_breaker(
     }
     engine.db.clear_locks_for_account(&account_id)?;
     refresh_tray_menu(&app, &engine);
-    engine.build_dashboard_snapshot()
-}
-
-#[tauri::command]
-pub fn calibrate_account_window(
-    engine: State<'_, Arc<DesktopEngine>>,
-    account_id: String,
-    window_started_at: Option<String>,
-    next_reset_at: Option<String>,
-    exhausted: bool,
-) -> Result<DashboardSnapshot, String> {
-    let started = window_started_at.filter(|s| !s.trim().is_empty());
-    let mut next_at = next_reset_at.filter(|s| !s.trim().is_empty());
-    let accounts = engine.db.list_accounts()?;
-    let target = accounts
-        .iter()
-        .find(|a| a.id == account_id)
-        .ok_or_else(|| "Account not found".to_string())?;
-
-    if next_at.is_none() && started.is_some() && target.window_duration_minutes > 0 {
-        if let Some(start_dt) = crate::scheduler::parse_rfc3339_utc(started.as_deref()) {
-            next_at = Some(
-                (start_dt + Duration::minutes(i64::from(target.window_duration_minutes)))
-                    .to_rfc3339(),
-            );
-        }
-    }
-    if !engine.db.calibrate_window(
-        &account_id,
-        started.as_deref(),
-        next_at.as_deref(),
-        exhausted,
-    )? {
-        return Err("Account not found".to_string());
-    }
     engine.build_dashboard_snapshot()
 }
 
@@ -194,7 +192,7 @@ pub async fn start_auth_session(
         .into_iter()
         .find(|a| a.id == account_id)
         .ok_or_else(|| "Account not found".to_string())?;
-    let sandbox = ensure_empty_sandbox_dir(&engine.sandbox_root, &acc.id)?;
+    let sandbox = resolve_account_sandbox_dir(&engine.sandbox_root, &acc)?;
     let mgr = Arc::clone(&pty_mgr);
     tokio::task::spawn_blocking(move || mgr.start_session(app, &acc, &sandbox, cols, rows))
         .await

@@ -10,7 +10,7 @@ use crate::cli_runner::{run_cli_invocation, run_jsonrpc_invocation};
 use crate::db::{AuditLogRecord, DbHandle};
 use crate::models::{AccountProfile, AccountView, DashboardSnapshot};
 use crate::notify::dispatch_notification;
-use crate::providers::isolation::ensure_empty_sandbox_dir;
+use crate::providers::isolation::resolve_account_sandbox_dir;
 use crate::providers::{
     classify_cli_failure, get_adapter, sanitized_prompt, FailureClass, ProbeOutcome, ProbeTransport,
 };
@@ -424,7 +424,7 @@ impl DesktopEngine {
         group_label: Option<&str>,
     ) -> Result<String, String> {
         let adapter = get_adapter(acc.provider_id);
-        let sandbox = ensure_empty_sandbox_dir(&self.sandbox_root, &acc.id)?;
+        let sandbox = resolve_account_sandbox_dir(&self.sandbox_root, acc)?;
         let invocation =
             adapter.build_warmup_command_for_model(acc, &sandbox, model_override)?;
         let raw_prompt = sanitized_prompt(&acc.prompt_text);
@@ -574,7 +574,7 @@ impl DesktopEngine {
         acc: &AccountProfile,
     ) -> Result<ProbeOutcome, String> {
         let adapter = get_adapter(acc.provider_id);
-        let sandbox = ensure_empty_sandbox_dir(&self.sandbox_root, &acc.id)?;
+        let sandbox = resolve_account_sandbox_dir(&self.sandbox_root, acc)?;
         let Some(spec) = adapter.build_probe_spec(acc, &sandbox)? else {
             return Ok(ProbeOutcome::Unsupported);
         };

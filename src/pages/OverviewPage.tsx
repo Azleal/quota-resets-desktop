@@ -12,10 +12,8 @@ export interface OverviewPageProps {
   onTriggerNow: (accountId: string) => void;
   onProbeUsage: (accountId: string) => void;
   onStartAuth: (account: AccountView) => void;
-  onCalibrate: (account: AccountView) => void;
   onEdit: (account: AccountView) => void;
   onResetBreaker: (accountId: string) => void;
-  onOpenDetailUrl: (url: string) => void;
   onAddAccount: () => void;
 }
 
@@ -26,10 +24,8 @@ export function OverviewPage({
   onTriggerNow,
   onProbeUsage,
   onStartAuth,
-  onCalibrate,
   onEdit,
   onResetBreaker,
-  onOpenDetailUrl,
   onAddAccount,
 }: OverviewPageProps) {
   const [filterVendor, setFilterVendor] = useState<ProviderId | "all">("all");
@@ -38,7 +34,6 @@ export function OverviewPage({
   const visibleAccounts = snapshot.accounts.filter((a) =>
     filterVendor === "all" ? true : a.providerId === filterVendor,
   );
-  const pulseMap = new Map(snapshot.pulses.map((p) => [p.providerId, p]));
 
   const vendorGroups = PROVIDER_META_LIST.map((meta) => ({
     meta,
@@ -129,16 +124,13 @@ export function OverviewPage({
                     <AccountCard
                       key={acc.id}
                       account={acc}
-                      pulse={pulseMap.get(acc.providerId)}
                       locale={locale}
                       theme={snapshot.settings.theme}
                       onTriggerNow={onTriggerNow}
                       onProbeUsage={onProbeUsage}
                       onStartAuth={onStartAuth}
-                      onCalibrate={onCalibrate}
                       onEdit={onEdit}
                       onResetBreaker={onResetBreaker}
-                      onOpenDetailUrl={onOpenDetailUrl}
                     />
                   ))}
                 </div>

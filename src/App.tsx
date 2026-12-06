@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AccountModal } from "./components/AccountModal";
 import { AuthTerminalModal } from "./components/AuthTerminalModal";
-import { CalibrateModal } from "./components/CalibrateModal";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { desktopApi, isTauriRuntime, type DesktopApi } from "./lib/tauri";
 import { AccountsPage } from "./pages/AccountsPage";
@@ -36,7 +35,6 @@ export function App({ api = desktopApi }: AppProps) {
   const [tab, setTab] = useState<NavTab>("overview");
   const [editingAccount, setEditingAccount] = useState<AccountProfile | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [calibrating, setCalibrating] = useState<AccountView | null>(null);
   const [authTarget, setAuthTarget] = useState<AccountView | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -179,13 +177,11 @@ export function App({ api = desktopApi }: AppProps) {
             onTriggerNow={(id) => void handleTriggerNow(id)}
             onProbeUsage={(id) => void handleProbeUsage(id)}
             onStartAuth={(acc) => setAuthTarget(acc)}
-            onCalibrate={(acc) => setCalibrating(acc)}
             onEdit={(acc) => {
               setEditingAccount(acc);
               setShowAddModal(true);
             }}
             onResetBreaker={(id) => void api.resetCircuitBreaker(id).then(setSnapshot)}
-            onOpenDetailUrl={(url) => void api.openExternalUrl(url)}
             onAddAccount={() => {
               setEditingAccount(null);
               setShowAddModal(true);
@@ -227,18 +223,6 @@ export function App({ api = desktopApi }: AppProps) {
           locale={locale}
           onSave={handleSaveAccount}
           onClose={() => setShowAddModal(false)}
-        />
-      ) : null}
-
-      {calibrating ? (
-        <CalibrateModal
-          account={calibrating}
-          locale={locale}
-          onSubmit={async (input) => {
-            const updated = await api.calibrateAccountWindow(input);
-            setSnapshot(updated);
-          }}
-          onClose={() => setCalibrating(null)}
         />
       ) : null}
 

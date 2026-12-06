@@ -98,7 +98,6 @@ pub fn run() {
             commands::upsert_account,
             commands::delete_account,
             commands::reset_circuit_breaker,
-            commands::calibrate_account_window,
             commands::trigger_account_now,
             commands::probe_account_usage,
             commands::start_auth_session,

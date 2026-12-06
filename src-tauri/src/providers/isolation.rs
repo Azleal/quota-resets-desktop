@@ -1,4 +1,8 @@
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Component, Path, PathBuf};
+
+use crate::models::{AccountProfile, ProviderId};
 
 const FORBIDDEN_SYSTEM_PREFIXES: &[&str] = &[
     "/system",
@@ -67,6 +71,107 @@ pub fn validate_profile_dir(raw: &str) -> Result<Option<PathBuf>, String> {
         }
     }
     Ok(Some(expanded))
+}
+
+pub fn generate_random_dir_token() -> String {
+    let mut bytes = [0_u8; 8];
+    #[cfg(unix)]
+    {
+        if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+            let _ = std::io::Read::read_exact(&mut file, &mut bytes);
+        }
+    }
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write(&bytes);
+    let a = h1.finish();
+    let b = RandomState::new().build_hasher().finish();
+    format!("{:08x}{:04x}", (a >> 32) as u32, (b & 0xffff) as u16)
+}
+
+/// 为每个账号分配（或确定性复用）独立的随机凭据隔离目录与空沙盒工作区目录，杜绝留空回落系统全局 `$HOME`。
+pub fn ensure_account_isolation_paths(
+    app_data_root: &Path,
+    sandbox_root: &Path,
+    provider: ProviderId,
+    existing_iso: Option<&str>,
+    existing_ws: Option<&str>,
+    requested_iso: &str,
+    requested_ws: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    if provider == ProviderId::Grok {
+        return Ok((String::new(), None));
+    }
+
+    let pick_existing = |raw: Option<&str>| -> Result<Option<PathBuf>, String> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => ensure_profile_dir_exists(s),
+            None => Ok(None),
+        }
+    };
+
+    let iso_path = if let Some(p) = pick_existing(Some(requested_iso))? {
+        p
+    } else if let Some(p) = pick_existing(existing_iso)? {
+        p
+    } else {
+        let dir = app_data_root
+            .join("profiles")
+            .join(format!("{}-{}", provider.as_str(), generate_random_dir_token()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("create isolation profile dir '{}': {e}", dir.display()))?;
+        dir
+    };
+
+    let ws_path = if let Some(p) = pick_existing(existing_ws)? {
+        p
+    } else if let Some(p) = pick_existing(requested_ws)? {
+        p
+    } else {
+        let dir = sandbox_root.join(format!("{}-{}", provider.as_str(), generate_random_dir_token()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("create workspace sandbox dir '{}': {e}", dir.display()))?;
+        dir
+    };
+
+    Ok((
+        iso_path.to_string_lossy().into_owned(),
+        Some(ws_path.to_string_lossy().into_owned()),
+    ))
+}
+
+/// 解析账号的空白工作区沙盒目录：优先确定性复用已分配并落库的 `workspace_dir`，否则兜底落入 `sandbox_root/<account_id>`。
+pub fn resolve_account_sandbox_dir(
+    base_sandbox_root: &Path,
+    account: &AccountProfile,
+) -> Result<PathBuf, String> {
+    if let Some(ws) = account.workspace_dir.as_deref() {
+        if let Some(dir) = ensure_profile_dir_exists(ws)? {
+            return Ok(dir);
+        }
+    }
+    ensure_empty_sandbox_dir(base_sandbox_root, &account.id)
+}
+
+/// 仅删除明确位于应用数据内部 `profiles/` 或 `sandbox/` 下的隔离目录，绝不误删外部目录。
+pub fn cleanup_internal_account_dirs(
+    app_data_root: &Path,
+    sandbox_root: &Path,
+    isolation_dir: &str,
+    workspace_dir: Option<&str>,
+) {
+    let profiles_root = app_data_root.join("profiles");
+    for (base, raw) in [
+        (&profiles_root, Some(isolation_dir)),
+        (&sandbox_root.to_path_buf(), workspace_dir),
+    ] {
+        let Some(candidate) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let path = PathBuf::from(candidate);
+        if path.starts_with(base) && path != *base && path.exists() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
 }
 
 /// 创建空白隔离沙盒工作目录（防止 CLI 读取当前项目代码或历史上下文消耗大量 Token）。

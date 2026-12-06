@@ -31,8 +31,14 @@
   box-sizing: border-box;
 }
 
-body {
+html,
+body,
+#root {
+  height: 100%;
   margin: 0;
+}
+
+body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
@@ -43,7 +49,8 @@ body {
 .desktop-shell {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
 }
@@ -51,6 +58,8 @@ body {
 .sidebar {
   display: flex;
   flex-direction: column;
+  height: 100%;
+  overflow-y: auto;
   padding: 18px 14px;
   border-right: 1px solid var(--border);
   background: var(--surface);
@@ -124,6 +133,7 @@ body {
 }
 
 .main-pane {
+  height: 100%;
   padding: 24px 28px;
   overflow-y: auto;
 }
@@ -653,6 +663,40 @@ body {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 6px;
+}
+
+.icon-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.strategy-details {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-subtle);
+}
+
+.strategy-details summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .xterm-host {

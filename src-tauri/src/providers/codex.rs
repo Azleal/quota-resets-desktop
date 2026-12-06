@@ -15,14 +15,13 @@ pub struct CodexAdapter;
 
 impl CodexAdapter {
     fn build_env(&self, account: &AccountProfile) -> Result<Vec<(String, String)>, String> {
-        let mut env_vars = Vec::new();
-        if let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? {
-            env_vars.push((
-                "CODEX_HOME".to_string(),
-                dir.to_string_lossy().into_owned(),
-            ));
-        }
-        Ok(env_vars)
+        let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? else {
+            return Err("Codex 账号缺少独立隔离目录，已阻止执行以防串号".to_string());
+        };
+        Ok(vec![(
+            "CODEX_HOME".to_string(),
+            dir.to_string_lossy().into_owned(),
+        )])
     }
 }
 

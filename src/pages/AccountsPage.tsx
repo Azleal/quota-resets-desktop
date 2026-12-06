@@ -35,9 +35,10 @@ export function AccountsPage({
         <table className="data-table">
           <thead>
             <tr>
-              <th>{locale === "zh" ? "账号别名" : "Alias"}</th>
+              <th>{locale === "zh" ? "备注" : "Alias"}</th>
               <th>{locale === "zh" ? "厂商" : "Provider"}</th>
-              <th>{locale === "zh" ? "隔离环境与路径" : "Isolation Profile"}</th>
+              <th>{locale === "zh" ? "识别账号" : "Account"}</th>
+              <th>{locale === "zh" ? "隔离空间" : "Workspace"}</th>
               <th>{locale === "zh" ? "触发模板" : "Template"}</th>
               <th>{locale === "zh" ? "操作" : "Actions"}</th>
             </tr>
@@ -45,16 +46,17 @@ export function AccountsPage({
           <tbody>
             {accounts.map((acc) => {
               const meta = PROVIDER_META_MAP[acc.providerId];
+              const wsLeaf =
+                acc.workspaceDir?.split(/[/\\]/).filter(Boolean).pop() ??
+                acc.isolationDir.split(/[/\\]/).filter(Boolean).pop();
               return (
                 <tr key={acc.id}>
                   <td>
                     <strong>{acc.alias}</strong>
                   </td>
                   <td>{meta.displayName}</td>
-                  <td className="tabular">
-                    {acc.isolationEnvVar ? `${acc.isolationEnvVar}: ` : ""}
-                    {acc.isolationDir || t.isolationDefault}
-                  </td>
+                  <td className="tabular">{acc.accountEmail ?? "--"}</td>
+                  <td className="tabular">{wsLeaf ?? t.isolationDefault}</td>
                   <td>
                     {acc.template} ({acc.activeStartHhmm}–{acc.activeEndHhmm})
                   </td>
