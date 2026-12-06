@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::db::AuditLogRecord;
 use crate::engine::DesktopEngine;
 use crate::models::{AccountProfile, AppSettings, DashboardSnapshot, TriggerMode};
 use crate::notify::send_webhook;
@@ -132,10 +133,25 @@ pub fn reset_circuit_breaker(
     engine: State<'_, Arc<DesktopEngine>>,
     account_id: String,
 ) -> Result<DashboardSnapshot, String> {
+    let existing = engine
+        .db
+        .list_accounts()?
+        .into_iter()
+        .find(|a| a.id == account_id);
     if !engine.db.reset_circuit_breaker(&account_id)? {
         return Err("Account not found".to_string());
     }
     engine.db.clear_locks_for_account(&account_id)?;
+    if let Some(acc) = existing {
+        let _ = engine.db.append_log_record(&AuditLogRecord {
+            account_id: Some(&acc.id),
+            provider_id: acc.provider_id,
+            action: "reset_breaker",
+            outcome: "ok",
+            message: "手动解除限流熔断状态",
+            ..Default::default()
+        });
+    }
     refresh_tray_menu(&app, &engine);
     engine.build_dashboard_snapshot()
 }
@@ -193,8 +209,19 @@ pub async fn start_auth_session(
         .find(|a| a.id == account_id)
         .ok_or_else(|| "Account not found".to_string())?;
     let sandbox = resolve_account_sandbox_dir(&engine.sandbox_root, &acc)?;
+    let login_msg = format!("打开官方 {} CLI 登录终端（独立隔离环境）", acc.provider_id.as_str());
+    let _ = engine.db.append_log_record(&AuditLogRecord {
+        account_id: Some(&acc.id),
+        provider_id: acc.provider_id,
+        action: "auth_login",
+        outcome: "ok",
+        message: &login_msg,
+        ..Default::default()
+    });
+    let _ = app.emit("dashboard-updated", ());
+    let app_for_session = app.clone();
     let mgr = Arc::clone(&pty_mgr);
-    tokio::task::spawn_blocking(move || mgr.start_session(app, &acc, &sandbox, cols, rows))
+    tokio::task::spawn_blocking(move || mgr.start_session(app_for_session, &acc, &sandbox, cols, rows))
         .await
         .map_err(|e| format!("auth session task failed: {e}"))?
 }
@@ -220,9 +247,26 @@ pub fn resize_auth_pty(
 
 #[tauri::command]
 pub async fn close_auth_session(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
     pty_mgr: State<'_, Arc<AuthPtyManager>>,
     account_id: String,
 ) -> Result<(), String> {
+    if let Ok(Some(acc)) = engine
+        .db
+        .list_accounts()
+        .map(|list| list.into_iter().find(|a| a.id == account_id))
+    {
+        let _ = engine.db.append_log_record(&AuditLogRecord {
+            account_id: Some(&acc.id),
+            provider_id: acc.provider_id,
+            action: "auth_complete",
+            outcome: "ok",
+            message: "关闭 CLI 登录终端并准备校验授权会话",
+            ..Default::default()
+        });
+        let _ = app.emit("dashboard-updated", ());
+    }
     let mgr = Arc::clone(&pty_mgr);
     tokio::task::spawn_blocking(move || mgr.close_session(&account_id))
         .await

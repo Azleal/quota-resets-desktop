@@ -1,13 +1,7 @@
-import { useState } from "react";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { IconChevron, IconDashboard, IconGear, IconList, IconUsers } from "./CardActionIcons";
 
-export type NavTab =
-  | "overview"
-  | "accounts"
-  | "logs"
-  | "settings-alerts"
-  | "settings-preferences";
+export type NavTab = "overview" | "accounts" | "logs" | "settings";
 
 export interface SidebarProps {
   activeTab: NavTab;
@@ -21,15 +15,11 @@ export interface SidebarProps {
   onOpenWebsite: () => void;
 }
 
-const MAIN_NAV_ITEMS = [
-  { id: "overview", labelKey: "navOverview", icon: IconDashboard },
-  { id: "accounts", labelKey: "navAccounts", icon: IconUsers },
-  { id: "logs", labelKey: "navLogs", icon: IconList },
-] as const;
-
-const SETTINGS_SUB_ITEMS = [
-  { id: "settings-alerts", labelKey: "navSettingsAlerts" },
-  { id: "settings-preferences", labelKey: "navSettingsPrefs" },
+const NAV_ITEMS = [
+  { id: "overview", labelKey: "navOverview", icon: IconDashboard, bottom: false },
+  { id: "accounts", labelKey: "navAccounts", icon: IconUsers, bottom: false },
+  { id: "logs", labelKey: "navLogs", icon: IconList, bottom: false },
+  { id: "settings", labelKey: "navSettings", icon: IconGear, bottom: true },
 ] as const;
 
 export function Sidebar({
@@ -44,21 +34,6 @@ export function Sidebar({
   onOpenWebsite,
 }: SidebarProps) {
   const t = MESSAGES[locale];
-  const [settingsExpanded, setSettingsExpanded] = useState(true);
-  const isSettingsActive = activeTab === "settings-alerts" || activeTab === "settings-preferences";
-
-  function handleSettingsGroupClick() {
-    if (collapsed) {
-      onSelectTab(isSettingsActive ? activeTab : "settings-alerts");
-      return;
-    }
-    if (!isSettingsActive) {
-      setSettingsExpanded(true);
-      onSelectTab("settings-alerts");
-      return;
-    }
-    setSettingsExpanded((prev) => !prev);
-  }
 
   return (
     <aside
@@ -88,13 +63,13 @@ export function Sidebar({
       </div>
 
       <nav className="sidebar-nav">
-        {MAIN_NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
+        {NAV_ITEMS.map(({ id, labelKey, icon: Icon, bottom }) => {
           const label = t[labelKey];
           return (
             <button
               key={id}
               type="button"
-              className={`nav-item ${activeTab === id ? "active" : ""}`}
+              className={`nav-item ${bottom ? "nav-item-bottom" : ""} ${activeTab === id ? "active" : ""}`}
               aria-current={activeTab === id ? "page" : undefined}
               aria-label={label}
               data-tooltip={collapsed ? label : undefined}
@@ -106,48 +81,6 @@ export function Sidebar({
             </button>
           );
         })}
-
-        <div className="nav-group nav-group-bottom">
-          <button
-            type="button"
-            className={`nav-item nav-item-group ${isSettingsActive ? "active" : ""}`}
-            aria-expanded={!collapsed ? settingsExpanded : undefined}
-            aria-label={t.navSettings}
-            data-tooltip={collapsed ? t.navSettings : undefined}
-            data-tooltip-align="left"
-            onClick={handleSettingsGroupClick}
-          >
-            <IconGear className="nav-item-icon" />
-            {!collapsed ? (
-              <>
-                <span className="nav-item-label">{t.navSettings}</span>
-                <IconChevron
-                  className="nav-group-caret"
-                  direction={settingsExpanded ? "down" : "right"}
-                />
-              </>
-            ) : null}
-          </button>
-
-          {!collapsed && settingsExpanded ? (
-            <div className="sidebar-submenu" role="group" aria-label={t.navSettings}>
-              {SETTINGS_SUB_ITEMS.map(({ id, labelKey }) => {
-                const subLabel = t[labelKey];
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`nav-subitem ${activeTab === id ? "active" : ""}`}
-                    aria-current={activeTab === id ? "page" : undefined}
-                    onClick={() => onSelectTab(id)}
-                  >
-                    {subLabel}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
       </nav>
 
       <div className="sidebar-foot">

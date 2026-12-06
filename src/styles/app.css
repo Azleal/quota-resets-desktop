@@ -37,7 +37,10 @@ html,
 body,
 #root {
   height: 100%;
+  width: 100%;
   margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 body {
@@ -51,11 +54,12 @@ body {
 .desktop-shell {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
+  width: 100%;
   height: 100vh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);
-  transition: grid-template-columns 0.16s ease;
 }
 
 .desktop-shell.collapsed {
@@ -67,6 +71,8 @@ body {
   flex-direction: column;
   height: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: none;
   padding: 16px 14px;
   border-right: 1px solid var(--border);
   background: var(--surface);
@@ -83,6 +89,7 @@ body {
   justify-content: space-between;
   gap: 8px;
   padding: 4px 6px 14px;
+  white-space: nowrap;
 }
 
 .sidebar.collapsed .sidebar-brand {
@@ -109,16 +116,23 @@ body {
 
 .brand-text {
   min-width: 0;
+  white-space: nowrap;
 }
 
 .brand-name {
   font-weight: 700;
   font-size: 0.98rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .brand-sub {
   font-size: 0.72rem;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sidebar-nav {
@@ -141,6 +155,7 @@ body {
   border-radius: 9px;
   font-size: 0.88rem;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -160,45 +175,8 @@ body {
   text-overflow: ellipsis;
 }
 
-.nav-group-caret {
-  margin-left: auto;
-  opacity: 0.72;
-}
-
-.nav-group-bottom {
+.nav-item-bottom {
   margin-top: auto;
-  padding-top: 8px;
-}
-
-.sidebar-submenu {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 3px;
-  padding-left: 26px;
-}
-
-.nav-subitem {
-  text-align: left;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  padding: 6px 10px;
-  border-radius: 7px;
-  font-size: 0.8rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.nav-subitem:hover,
-.nav-subitem.active {
-  color: var(--text);
-  background: var(--accent-soft);
-}
-
-.nav-subitem.active {
-  color: var(--accent);
-  font-weight: 600;
 }
 
 .nav-item:hover,
@@ -217,6 +195,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  white-space: nowrap;
 }
 
 .sidebar-toggles {
@@ -230,8 +209,11 @@ body {
 
 .main-pane {
   height: 100%;
+  min-width: 0;
   padding: 24px 28px;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: none;
 }
 
 .page-wrap {
@@ -1039,13 +1021,14 @@ body {
 
 .table-scroll-wrap {
   width: 100%;
-  overflow-x: auto;
+  overflow-x: hidden;
   padding-bottom: 24px;
 }
 
 .data-table.fixed-table {
+  width: 100%;
   table-layout: fixed;
-  min-width: 820px;
+  min-width: 0;
 }
 
 .data-table.fixed-table th {
@@ -1055,6 +1038,45 @@ body {
 .data-table.fixed-table td {
   position: relative;
   vertical-align: middle;
+}
+
+.vendor-logo-th,
+.vendor-logo-cell {
+  text-align: center;
+}
+
+.vendor-logo-cell > svg {
+  vertical-align: middle;
+}
+
+.settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.settings-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 14px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: -1px;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.settings-tab:hover {
+  color: var(--text);
+}
+
+.settings-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
 }
 
 .table-sub-muted {

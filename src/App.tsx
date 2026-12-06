@@ -231,14 +231,18 @@ export function App({ api = desktopApi }: AppProps) {
         ) : null}
 
         {tab === "logs" ? (
-          <LogsPage logs={snapshot.logs} accounts={snapshot.accounts} locale={locale} />
+          <LogsPage
+            logs={snapshot.logs}
+            accounts={snapshot.accounts}
+            locale={locale}
+            theme={snapshot.settings.theme}
+          />
         ) : null}
 
-        {tab === "settings-alerts" || tab === "settings-preferences" ? (
+        {tab === "settings" ? (
           <NotificationsPage
             snapshot={snapshot}
             locale={locale}
-            section={tab === "settings-alerts" ? "alerts" : "preferences"}
             onUpdateSettings={handleUpdateSettings}
             onTestWebhook={(url) => api.testWebhook(url)}
             onOpenWebsite={() => void api.openExternalUrl("https://quota-resets.com")}

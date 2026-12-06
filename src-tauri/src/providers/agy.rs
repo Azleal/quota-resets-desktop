@@ -496,7 +496,8 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
         let tail: String = cleaned
             .lines()
             .rev()
-            .filter(|l| !l.trim().is_empty())
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !is_box_border_line(l))
             .take(2)
             .collect::<Vec<_>>()
             .into_iter()
@@ -504,7 +505,7 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
             .collect::<Vec<_>>()
             .join(" | ");
         return ProbeOutcome::Failed(if tail.is_empty() {
-            "AGY `/usage` 窗口未返回可识别的配额组信息".to_string()
+            "AGY `/usage` 探测超时或弹窗未渲染完成（未捕获到 Models & Quota 面板，已保留上次有效配额）".to_string()
         } else {
             tail.chars().take(160).collect()
         });
@@ -651,4 +652,33 @@ fn extract_agy_banner_identity(cleaned: &str) -> (Option<String>, Option<String>
         }
     }
     (best_email, best_tier)
+}
+
+fn is_box_border_line(line: &str) -> bool {
+    !line.is_empty()
+        && line.chars().all(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '─' | '━' | '═' | '-' | '_' | '|' | '│' | '┌' | '┐' | '└' | '┘' | '├'
+                        | '┤' | '┬' | '┴' | '┼' | '╭' | '╮' | '╰' | '╯'
+                )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_agy_border_only_screen_returns_clear_diagnostic() {
+        let raw = "\n────────────────────────────────────────\n  \n────────────────────────────────────────\n";
+        match parse_agy_usage_screen(raw) {
+            ProbeOutcome::Failed(msg) => {
+                assert!(msg.contains("Models & Quota"), "unexpected msg: {msg}");
+                assert!(!msg.contains('─'), "should strip border noise: {msg}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
 }

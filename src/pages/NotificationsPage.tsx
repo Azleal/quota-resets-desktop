@@ -5,21 +5,22 @@ import type { AppSettings, DashboardSnapshot } from "../types";
 export interface NotificationsPageProps {
   snapshot: DashboardSnapshot;
   locale: Locale;
-  section: "alerts" | "preferences";
   onUpdateSettings: (next: AppSettings) => Promise<void>;
   onTestWebhook: (url: string) => Promise<string>;
   onOpenWebsite: () => void;
 }
 
+type SettingsSection = "alerts" | "preferences";
+
 export function NotificationsPage({
   snapshot,
   locale,
-  section,
   onUpdateSettings,
   onTestWebhook,
   onOpenWebsite,
 }: NotificationsPageProps) {
   const t = MESSAGES[locale];
+  const [section, setSection] = useState<SettingsSection>("alerts");
   const [probeIntervalSeconds, setProbeIntervalSeconds] = useState(
     snapshot.settings.probeIntervalSeconds,
   );
@@ -57,20 +58,45 @@ export function NotificationsPage({
     }
   }
 
-  if (section === "preferences") {
-    return (
-      <div className="page-wrap">
-        <header className="page-head">
-          <div>
-            <h1>{t.navSettingsPrefs}</h1>
-            <p className="hint-text">
-              {locale === "zh"
+  return (
+    <div className="page-wrap">
+      <header className="page-head">
+        <div>
+          <h1>{t.navSettings}</h1>
+          <p className="hint-text">
+            {section === "alerts"
+              ? locale === "zh"
+                ? "额度实时数据由本地官方 CLI `/usage` 探针直接获取；官网公告仅在后台低频（每 15 分钟）内置兜底。"
+                : "Quotas are probed directly via local official CLI `/usage`; official reset notices run silently as a low-frequency fallback."
+              : locale === "zh"
                 ? "调整界面主题、显示语言与桌面端本地存储说明。"
                 : "Customize appearance theme, interface language, and local storage guarantees."}
-            </p>
-          </div>
-        </header>
+          </p>
+        </div>
+      </header>
 
+      <div className="settings-tabs" role="tablist" aria-label={t.navSettings}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === "alerts"}
+          className={`settings-tab ${section === "alerts" ? "active" : ""}`}
+          onClick={() => setSection("alerts")}
+        >
+          {t.navSettingsAlerts}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === "preferences"}
+          className={`settings-tab ${section === "preferences" ? "active" : ""}`}
+          onClick={() => setSection("preferences")}
+        >
+          {t.navSettingsPrefs}
+        </button>
+      </div>
+
+      {section === "preferences" ? (
         <div className="panel-card settings-pref-card">
           <div className="settings-pref-row">
             <div>
@@ -146,79 +172,64 @@ export function NotificationsPage({
             </button>
           </div>
         </div>
-      </div>
-    );
-  }
+      ) : (
+        <form className="panel-card" onSubmit={handleSave}>
+          <div className="form-grid">
+            <label className="field-label">
+              <span>
+                {locale === "zh"
+                  ? "本地 CLI `/usage` 探测间隔（秒，30–3600）"
+                  : "Local CLI /usage Probe Interval (sec, 30–3600)"}
+              </span>
+              <input
+                type="number"
+                min={30}
+                max={3600}
+                className="field-input"
+                value={probeIntervalSeconds}
+                onChange={(e) => setProbeIntervalSeconds(Number(e.target.value) || 60)}
+              />
+            </label>
+            <label className="field-label">
+              <span>{locale === "zh" ? "个人 IM / 手机 Webhook（可选）" : "Personal Webhook (Optional)"}</span>
+              <input
+                className="field-input"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                placeholder="https://api.day.app/<key>/ 或 Slack/Discord Webhook"
+              />
+            </label>
+          </div>
 
-  return (
-    <div className="page-wrap">
-      <header className="page-head">
-        <div>
-          <h1>{t.navSettingsAlerts}</h1>
-          <p className="hint-text">
-            {locale === "zh"
-              ? "额度实时数据由本地官方 CLI `/usage` 探针直接获取；官网公告仅在后台低频（每 15 分钟）内置兜底。"
-              : "Quotas are probed directly via local official CLI `/usage`; official reset notices run silently as a low-frequency fallback."}
-          </p>
-        </div>
-      </header>
-
-      <form className="panel-card" onSubmit={handleSave}>
-        <div className="form-grid">
-          <label className="field-label">
+          <label className="check-row" style={{ marginTop: 12 }}>
+            <input
+              type="checkbox"
+              checked={osNotifications}
+              onChange={(e) => setOsNotifications(e.target.checked)}
+            />
             <span>
               {locale === "zh"
-                ? "本地 CLI `/usage` 探测间隔（秒，30–3600）"
-                : "Local CLI /usage Probe Interval (sec, 30–3600)"}
+                ? "启用 macOS / Windows 桌面原生提醒（窗口激活、限流熔断与需重新授权时通知）"
+                : "Enable OS native desktop notifications"}
             </span>
-            <input
-              type="number"
-              min={30}
-              max={3600}
-              className="field-input"
-              value={probeIntervalSeconds}
-              onChange={(e) => setProbeIntervalSeconds(Number(e.target.value) || 60)}
-            />
           </label>
-          <label className="field-label">
-            <span>{locale === "zh" ? "个人 IM / 手机 Webhook（可选）" : "Personal Webhook (Optional)"}</span>
-            <input
-              className="field-input"
-              value={webhookUrl}
-              onChange={(e) => setWebhookUrl(e.target.value)}
-              placeholder="https://api.day.app/<key>/ 或 Slack/Discord Webhook"
-            />
-          </label>
-        </div>
 
-        <label className="check-row" style={{ marginTop: 12 }}>
-          <input
-            type="checkbox"
-            checked={osNotifications}
-            onChange={(e) => setOsNotifications(e.target.checked)}
-          />
-          <span>
-            {locale === "zh"
-              ? "启用 macOS / Windows 桌面原生提醒（窗口激活、限流熔断与需重新授权时通知）"
-              : "Enable OS native desktop notifications"}
-          </span>
-        </label>
+          {feedback ? (
+            <p className="hint-text" style={{ marginTop: 10 }}>
+              {feedback}
+            </p>
+          ) : null}
 
-        {feedback ? (
-          <p className="hint-text" style={{ marginTop: 10 }}>
-            {feedback}
-          </p>
-        ) : null}
-
-        <div className="modal-actions">
-          <button type="button" className="pill-btn" onClick={() => void handleTest()}>
-            {t.testWebhookBtn}
-          </button>
-          <button type="submit" className="primary-btn">
-            {t.saveBtn}
-          </button>
-        </div>
-      </form>
+          <div className="modal-actions">
+            <button type="button" className="pill-btn" onClick={() => void handleTest()}>
+              {t.testWebhookBtn}
+            </button>
+            <button type="submit" className="primary-btn">
+              {t.saveBtn}
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }

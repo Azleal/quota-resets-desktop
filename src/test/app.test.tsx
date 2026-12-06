@@ -410,11 +410,12 @@ describe("Quota Resets Desktop UI & Security", () => {
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].template).toBe("always_rolling");
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].activeStartHhmm).toBe("08:30");
 
-    // Settings parent group is last in sidebar nav, with Alerts & Probe and Appearance & Language sub-items
-    const navButtons = Array.from(document.querySelectorAll(".sidebar-nav > .nav-item, .sidebar-nav > .nav-group > .nav-item"));
+    // Settings is placed last in sidebar nav and exposes horizontal tabs on the right pane
+    const navButtons = Array.from(document.querySelectorAll(".sidebar-nav > .nav-item"));
     expect(navButtons[navButtons.length - 1]).toHaveTextContent("Settings");
 
-    fireEvent.click(screen.getByRole("button", { name: "Alerts & Probe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("tab", { name: "Alerts & Probe" })).toBeInTheDocument();
     expect(screen.queryByText(/Pulse JSON/i)).not.toBeInTheDocument();
     const probeInput = screen.getByLabelText(/Local CLI \/usage Probe Interval/i);
     fireEvent.change(probeInput, { target: { value: "90" } });
@@ -427,7 +428,7 @@ describe("Quota Resets Desktop UI & Security", () => {
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Appearance & Language" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance & Language" }));
     fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Light" }));
     await waitFor(() => {
       expect(api.updateSettings).toHaveBeenLastCalledWith(
@@ -435,11 +436,12 @@ describe("Quota Resets Desktop UI & Security", () => {
       );
     });
 
-    // Audit Logs tab displays target account alias + compact tokens, and opens Detail modal with prompt & model
+    // Audit Logs tab displays full YYYY-MM-DD date, provider icon, alias tooltip, readable action + compact tokens, and opens Detail modal
     fireEvent.click(screen.getByRole("button", { name: "Audit Logs" }));
     expect(screen.getByText("Claude Primary")).toBeInTheDocument();
     expect(screen.getByText(/16 tok/)).toBeInTheDocument();
-    expect(screen.getByText(/warmup_sent · gemini-4-neon/)).toBeInTheDocument();
+    expect(screen.getByText(/Warmup · gemini-4-neon/)).toBeInTheDocument();
+    expect(screen.getByText(/2026-12-06/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "View" }));
     expect(await screen.findByText("Audit Log Details")).toBeInTheDocument();

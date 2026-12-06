@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ProviderIcon } from "../components/ProviderIcon";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
 import type { AccountView, AuditLogEntry, ProviderId } from "../types";
@@ -7,6 +8,7 @@ export interface LogsPageProps {
   logs: AuditLogEntry[];
   accounts?: AccountView[];
   locale: Locale;
+  theme?: "dark" | "light";
 }
 
 interface ParsedPrompt {
@@ -21,11 +23,11 @@ function splitPromptAndModel(sentPrompt: string | null): ParsedPrompt {
   return { prompt: match[1].trim() || null, model: match[2].trim() || null };
 }
 
-function formatCompactTime(iso: string): string {
+function formatFullDateTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function formatTokensSummary(entry: AuditLogEntry): string {
@@ -44,11 +46,31 @@ function formatTokensSummary(entry: AuditLogEntry): string {
   return parts.length > 0 ? parts.join(" · ") : "—";
 }
 
-function formatProvider(providerId: string): string {
-  return PROVIDER_META_MAP[providerId as ProviderId]?.displayName ?? providerId;
+function formatActionLabel(action: string, locale: Locale): string {
+  const isZh = locale === "zh";
+  switch (action) {
+    case "probe":
+      return isZh ? "/usage 探测" : "/usage Probe";
+    case "warmup_sent":
+      return isZh ? "唤醒激活" : "Warmup";
+    case "manual_trigger":
+      return isZh ? "手动激活" : "Manual Trigger";
+    case "auth_login":
+      return isZh ? "CLI 登录" : "CLI Login";
+    case "auth_complete":
+      return isZh ? "授权验证" : "Auth Check";
+    case "reset_breaker":
+      return isZh ? "解除熔断" : "Reset Breaker";
+    case "circuit_break":
+      return isZh ? "限流熔断" : "Circuit Break";
+    case "pulse_fallback":
+      return isZh ? "官网兜底" : "Pulse Sync";
+    default:
+      return action;
+  }
 }
 
-export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
+export function LogsPage({ logs, accounts = [], locale, theme = "dark" }: LogsPageProps) {
   const t = MESSAGES[locale];
   const [selected, setSelected] = useState<AuditLogEntry | null>(null);
 
@@ -69,15 +91,24 @@ export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
   function resolveAccountLabel(entry: AuditLogEntry): {
     alias: string;
     detail: string;
+    providerName: string;
+    accent: string;
   } {
     const acc = entry.accountId ? accountById.get(entry.accountId) : undefined;
-    const vendor = formatProvider(entry.providerId);
+    const meta = PROVIDER_META_MAP[entry.providerId as ProviderId];
+    const providerName = meta?.displayName ?? entry.providerId;
+    const accent = meta ? (theme === "light" ? meta.accentLight : meta.accentDark) : "var(--accent)";
     if (!acc) {
       const fallbackId = entry.accountId ?? "—";
-      return { alias: fallbackId, detail: `${fallbackId} · ${vendor}` };
+      return { alias: fallbackId, detail: `${fallbackId} · ${providerName}`, providerName, accent };
     }
     const emailPart = acc.accountEmail ? ` (${acc.accountEmail})` : "";
-    return { alias: acc.alias, detail: `${acc.alias}${emailPart} · ${vendor}` };
+    return {
+      alias: acc.alias,
+      detail: `${acc.alias}${emailPart} · ${providerName}`,
+      providerName,
+      accent,
+    };
   }
 
   const selectedParsed = selected ? splitPromptAndModel(selected.sentPrompt) : null;
@@ -90,8 +121,8 @@ export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
           <h1>{t.navLogs}</h1>
           <p className="hint-text">
             {locale === "zh"
-              ? "单行紧凑展示执行摘要；点击任意行或「查看」可展开完整消息、模型与 Token 消耗详情。"
-              : "Compact single-line audit view; click any row or View to inspect sent prompt, model, and token details."}
+              ? "单行紧凑展示执行记录；悬停备注查看账号邮箱，点击任意行或「查看」展开完整消息、模型与 Token 消耗。"
+              : "Compact audit view; hover alias for account email, or click any row / View for prompt, model, and token details."}
           </p>
         </div>
       </header>
@@ -103,18 +134,20 @@ export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
           <div className="table-scroll-wrap">
             <table className="data-table fixed-table logs-table">
               <colgroup>
-                <col style={{ width: "126px" }} />
-                <col style={{ width: "148px" }} />
-                <col style={{ width: "160px" }} />
-                <col style={{ width: "152px" }} />
-                <col style={{ width: "86px" }} />
+                <col style={{ width: "164px" }} />
+                <col style={{ width: "48px" }} />
+                <col style={{ width: "13%" }} />
+                <col style={{ width: "15%" }} />
+                <col style={{ width: "16%" }} />
+                <col style={{ width: "70px" }} />
                 <col />
-                <col style={{ width: "74px" }} />
+                <col style={{ width: "68px" }} />
               </colgroup>
               <thead>
                 <tr>
                   <th>{locale === "zh" ? "时间" : "Time"}</th>
-                  <th>{locale === "zh" ? "目标账号" : "Account"}</th>
+                  <th className="vendor-logo-th">{locale === "zh" ? "厂商" : "Vendor"}</th>
+                  <th>{locale === "zh" ? "账号备注" : "Account"}</th>
                   <th>{locale === "zh" ? "动作 / 模型" : "Action / Model"}</th>
                   <th>{locale === "zh" ? "Token / 余量" : "Tokens / Quota"}</th>
                   <th>{locale === "zh" ? "结果" : "Outcome"}</th>
@@ -126,10 +159,9 @@ export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
                 {logs.map((entry) => {
                   const accInfo = resolveAccountLabel(entry);
                   const parsed = splitPromptAndModel(entry.sentPrompt);
-                  const fullTime = new Date(entry.createdAt).toLocaleString();
-                  const actionModel = parsed.model
-                    ? `${entry.action} · ${parsed.model}`
-                    : entry.action;
+                  const fullTime = formatFullDateTime(entry.createdAt);
+                  const actionText = formatActionLabel(entry.action, locale);
+                  const actionModel = parsed.model ? `${actionText} · ${parsed.model}` : actionText;
                   const summary = parsed.prompt
                     ? `${parsed.prompt} — ${entry.message}`
                     : entry.message;
@@ -141,12 +173,22 @@ export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
                       onClick={() => setSelected(entry)}
                     >
                       <td className="tabular" data-tooltip={fullTime} data-tooltip-pos="bottom">
-                        <div className="ellipsis-line">{formatCompactTime(entry.createdAt)}</div>
+                        <div className="ellipsis-line">{fullTime}</div>
+                      </td>
+                      <td
+                        className="vendor-logo-cell"
+                        data-tooltip={accInfo.providerName}
+                        data-tooltip-pos="bottom"
+                      >
+                        <ProviderIcon
+                          providerId={entry.providerId as ProviderId}
+                          color={accInfo.accent}
+                          size={16}
+                        />
                       </td>
                       <td data-tooltip={accInfo.detail} data-tooltip-pos="bottom">
                         <div className="ellipsis-line">
                           <strong>{accInfo.alias}</strong>
-                          <span className="table-sub-muted"> · {formatProvider(entry.providerId)}</span>
                         </div>
                       </td>
                       <td className="tabular" data-tooltip={actionModel} data-tooltip-pos="bottom">
@@ -197,7 +239,7 @@ export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
             <div className="log-detail-grid">
               <div className="log-detail-item">
                 <span className="log-detail-label">{locale === "zh" ? "执行时间" : "Timestamp"}</span>
-                <span className="tabular">{new Date(selected.createdAt).toLocaleString()}</span>
+                <span className="tabular">{formatFullDateTime(selected.createdAt)}</span>
               </div>
               <div className="log-detail-item">
                 <span className="log-detail-label">{locale === "zh" ? "目标账号" : "Account"}</span>
@@ -206,7 +248,7 @@ export function LogsPage({ logs, accounts = [], locale }: LogsPageProps) {
               <div className="log-detail-item">
                 <span className="log-detail-label">{locale === "zh" ? "动作 / 结果" : "Action / Outcome"}</span>
                 <span className="tabular">
-                  {selected.action} · {selected.outcome}
+                  {formatActionLabel(selected.action, locale)} · {selected.outcome}
                   {selected.durationMs !== null ? ` (${selected.durationMs}ms)` : ""}
                 </span>
               </div>

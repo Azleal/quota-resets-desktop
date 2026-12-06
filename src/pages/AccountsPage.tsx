@@ -35,12 +35,12 @@ export function AccountsPage({
         <div className="table-scroll-wrap">
           <table className="data-table fixed-table accounts-table">
             <colgroup>
-              <col style={{ width: "130px" }} />
-              <col style={{ width: "110px" }} />
-              <col style={{ width: "210px" }} />
-              <col style={{ width: "155px" }} />
-              <col style={{ width: "160px" }} />
-              <col style={{ width: "148px" }} />
+              <col style={{ width: "14%" }} />
+              <col style={{ width: "11%" }} />
+              <col style={{ width: "26%" }} />
+              <col style={{ width: "16%" }} />
+              <col style={{ width: "18%" }} />
+              <col style={{ width: "15%" }} />
             </colgroup>
             <thead>
               <tr>
