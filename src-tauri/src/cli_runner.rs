@@ -4,6 +4,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::providers::isolation::LEAKY_HOST_AGENT_ENVS;
 use crate::providers::CliInvocation;
 
 /// 跨平台解析 CLI 可执行文件路径，弥补 macOS Finder `.app` 最小化 PATH 与 Windows `.cmd` 垫片差异。
@@ -77,6 +78,9 @@ pub async fn run_cli_invocation(
     let resolved = resolve_cli_program(&inv.program);
     let mut cmd = Command::new(&resolved);
     cmd.args(&inv.args).current_dir(&inv.cwd);
+    for key in LEAKY_HOST_AGENT_ENVS {
+        cmd.env_remove(key);
+    }
     for (k, v) in &inv.env_vars {
         cmd.env(k, v);
     }
@@ -117,6 +121,9 @@ pub async fn run_jsonrpc_invocation(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    for key in LEAKY_HOST_AGENT_ENVS {
+        cmd.env_remove(key);
+    }
     for (k, v) in &inv.env_vars {
         cmd.env(k, v);
     }

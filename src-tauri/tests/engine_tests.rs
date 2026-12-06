@@ -8,6 +8,7 @@ use quota_resets_desktop_lib::models::{
 use quota_resets_desktop_lib::notify::send_webhook_with_opts;
 use quota_resets_desktop_lib::providers::isolation::{
     ensure_account_isolation_paths, resolve_account_sandbox_dir, validate_profile_dir,
+    LEAKY_HOST_AGENT_ENVS,
 };
 use quota_resets_desktop_lib::providers::{
     classify_cli_failure, get_adapter, sanitized_prompt, FailureClass, ProbeOutcome,
@@ -83,6 +84,12 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     assert!(claude_cmd
         .env_vars
         .contains(&("CLAUDE_CONFIG_DIR".to_string(), claude_acc.isolation_dir.clone())));
+    assert!(claude_cmd.env_vars.contains(&(
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(),
+        claude_acc.isolation_dir.clone()
+    )));
+    assert!(LEAKY_HOST_AGENT_ENVS.contains(&"ANTHROPIC_API_KEY"));
+    assert!(LEAKY_HOST_AGENT_ENVS.contains(&"ORCA_CODEX_HOME"));
     let claude_auth = claude_adapter.build_auth_command(&claude_acc, &sandbox).unwrap();
     assert_eq!(claude_auth.program, "claude");
     assert_eq!(claude_auth.args, vec!["auth", "login"]);
@@ -111,6 +118,19 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     assert!(codex_cmd
         .env_vars
         .contains(&("CODEX_HOME".to_string(), codex_acc.isolation_dir.clone())));
+    let codex_cfg = std::fs::read_to_string(codex_dir.join("config.toml")).unwrap();
+    assert!(codex_cfg.contains("cli_auth_credentials_store = \"file\""));
+    // Existing keyring store or TOML section must be cleanly forced to top-level file store
+    std::fs::write(
+        codex_dir.join("config.toml"),
+        "cli_auth_credentials_store = \"keyring\"\n[features]\nfoo = true\n",
+    )
+    .unwrap();
+    let _ = codex_adapter.build_auth_command(&codex_acc, &sandbox).unwrap();
+    let codex_cfg2 = std::fs::read_to_string(codex_dir.join("config.toml")).unwrap();
+    assert!(codex_cfg2.starts_with("cli_auth_credentials_store = \"file\""));
+    assert!(codex_cfg2.contains("[features]"));
+    assert!(!codex_cfg2.contains("\"keyring\""));
     let codex_auth = codex_adapter.build_auth_command(&codex_acc, &sandbox).unwrap();
     assert_eq!(codex_auth.args, vec!["login"]);
     let codex_probe = codex_adapter
@@ -154,6 +174,16 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         .env_vars
         .iter()
         .any(|(k, v)| k == "XDG_CONFIG_HOME" && v.starts_with(&agy_acc.isolation_dir)));
+    assert!(agy_probe
+        .invocation
+        .env_vars
+        .iter()
+        .any(|(k, v)| k == "ANTIGRAVITY_GEMINI_DIR" && v.starts_with(&agy_acc.isolation_dir)));
+    assert!(agy_probe
+        .invocation
+        .env_vars
+        .iter()
+        .any(|(k, v)| k == "ANTIGRAVITY_APP_DATA_DIR" && v.starts_with(&agy_acc.isolation_dir)));
 
     // Fail-closed: empty isolation_dir must be rejected to prevent cross-account credential overwrite
     let unisolated_agy = make_account("agy-empty", ProviderId::Agy);

@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::cli_runner::resolve_cli_program;
 use crate::models::AccountProfile;
+use crate::providers::isolation::LEAKY_HOST_AGENT_ENVS;
 use crate::providers::{get_adapter, strip_ansi, CliInvocation};
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +75,9 @@ fn build_pty_command(resolved: &Path, inv: &CliInvocation) -> CommandBuilder {
 
     cmd.args(&inv.args);
     cmd.cwd(&inv.cwd);
+    for key in LEAKY_HOST_AGENT_ENVS {
+        cmd.env_remove(key);
+    }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     for (k, v) in &inv.env_vars {

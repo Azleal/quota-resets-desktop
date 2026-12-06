@@ -31,9 +31,19 @@ impl AgyAdapter {
         let xdg_config = dir.join(".config");
         let xdg_data = dir.join(".local").join("share");
         let xdg_cache = dir.join(".cache");
+        let gemini_dir = dir.join(".gemini");
+        let app_data_dir = gemini_dir.join("antigravity-cli");
         let appdata_roaming = dir.join("AppData").join("Roaming");
         let appdata_local = dir.join("AppData").join("Local");
-        for sub in [&xdg_config, &xdg_data, &xdg_cache, &appdata_roaming, &appdata_local] {
+        for sub in [
+            &xdg_config,
+            &xdg_data,
+            &xdg_cache,
+            &gemini_dir,
+            &app_data_dir,
+            &appdata_roaming,
+            &appdata_local,
+        ] {
             let _ = std::fs::create_dir_all(sub);
         }
         Ok(vec![
@@ -50,6 +60,14 @@ impl AgyAdapter {
             (
                 "XDG_CACHE_HOME".to_string(),
                 xdg_cache.to_string_lossy().into_owned(),
+            ),
+            (
+                "ANTIGRAVITY_GEMINI_DIR".to_string(),
+                gemini_dir.to_string_lossy().into_owned(),
+            ),
+            (
+                "ANTIGRAVITY_APP_DATA_DIR".to_string(),
+                app_data_dir.to_string_lossy().into_owned(),
             ),
             (
                 "APPDATA".to_string(),

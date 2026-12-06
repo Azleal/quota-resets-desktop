@@ -18,10 +18,31 @@ impl ClaudeAdapter {
         let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? else {
             return Err("Claude 账号缺少独立隔离目录，已阻止执行以防串号".to_string());
         };
-        Ok(vec![(
-            "CLAUDE_CONFIG_DIR".to_string(),
-            dir.to_string_lossy().into_owned(),
-        )])
+        let dir_str = dir.to_string_lossy().into_owned();
+        let xdg_config = dir.join(".config");
+        let xdg_data = dir.join(".local").join("share");
+        let xdg_cache = dir.join(".cache");
+        for sub in [&xdg_config, &xdg_data, &xdg_cache] {
+            let _ = std::fs::create_dir_all(sub);
+        }
+        // 锁定 CLAUDE_CONFIG_DIR 与 CLAUDE_SECURESTORAGE_CONFIG_DIR，确保 .credentials.json/.claude.json
+        // 与 macOS Keychain sha256 分桶（Claude Code-credentials-<hash>）在多账号间完全物理隔离
+        Ok(vec![
+            ("CLAUDE_CONFIG_DIR".to_string(), dir_str.clone()),
+            ("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(), dir_str),
+            (
+                "XDG_CONFIG_HOME".to_string(),
+                xdg_config.to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_DATA_HOME".to_string(),
+                xdg_data.to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_CACHE_HOME".to_string(),
+                xdg_cache.to_string_lossy().into_owned(),
+            ),
+        ])
     }
 }
 

@@ -18,11 +18,45 @@ impl CodexAdapter {
         let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? else {
             return Err("Codex 账号缺少独立隔离目录，已阻止执行以防串号".to_string());
         };
+        // 强制将 Codex OAuth 凭据写入当前账号专属 `$CODEX_HOME/auth.json`，避免多账号共用系统 Keyring 发生覆盖串号
+        ensure_codex_file_credentials_store(&dir)?;
         Ok(vec![(
             "CODEX_HOME".to_string(),
             dir.to_string_lossy().into_owned(),
         )])
     }
+}
+
+/// 在账号专属 `$CODEX_HOME/config.toml` 中确保顶层设置 `cli_auth_credentials_store = "file"`。
+fn ensure_codex_file_credentials_store(codex_home: &Path) -> Result<(), String> {
+    let config_path = codex_home.join("config.toml");
+    let existing = match std::fs::read_to_string(&config_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => {
+            return Err(format!(
+                "read codex config '{}': {err}",
+                config_path.display()
+            ));
+        }
+    };
+    let mut lines: Vec<String> = existing.lines().map(ToString::to_string).collect();
+    let mut updated = false;
+    for line in &mut lines {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('#') && trimmed.starts_with("cli_auth_credentials_store") {
+            *line = "cli_auth_credentials_store = \"file\"".to_string();
+            updated = true;
+            break;
+        }
+    }
+    if !updated {
+        // 必须放在顶层（任何 `[section]` 之前），否则 TOML 会将其归入上一段落
+        lines.insert(0, "cli_auth_credentials_store = \"file\"".to_string());
+    }
+    let next = format!("{}\n", lines.join("\n").trim_end_matches('\n'));
+    std::fs::write(&config_path, next)
+        .map_err(|e| format!("write codex config '{}': {e}", config_path.display()))
 }
 
 impl ProviderAdapter for CodexAdapter {

@@ -4,6 +4,28 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::models::{AccountProfile, ProviderId};
 
+/// 启动任何子进程或 PTY 前必须清理的宿主环境变量（含 shell 残留、ORCA 注入变量与 API Key 覆盖项），
+/// 防止多账号并行或探测时串用到宿主默认会话/凭据。
+pub const LEAKY_HOST_AGENT_ENVS: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_CUSTOM_OAUTH_URL",
+    "ANTHROPIC_API_KEY",
+    "CODEX_HOME",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "ANTIGRAVITY_GEMINI_DIR",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "ORCA_CLAUDE_INJECTED_CONFIG_DIR",
+    "ORCA_CLAUDE_USER_CONFIG_DIR",
+    "ORCA_CODEX_HOME",
+];
+
 const FORBIDDEN_SYSTEM_PREFIXES: &[&str] = &[
     "/system",
     "/library",
