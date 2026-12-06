@@ -422,6 +422,11 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
         });
     }
 
+    // 若模态框内未捕获到 `Account:` 行，回退读取顶部 `Antigravity CLI` 欢迎区显示的用户邮箱
+    if account_email.is_none() {
+        account_email = extract_agy_banner_email(&cleaned);
+    }
+
     let min_5h = quota_groups
         .iter()
         .filter_map(|g| g.five_hour.as_ref().map(|b| b.remaining_percent))
@@ -480,4 +485,21 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
         quota_groups,
         summary,
     }
+}
+
+fn extract_agy_banner_email(cleaned: &str) -> Option<String> {
+    let lines: Vec<&str> = cleaned.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.to_ascii_lowercase().contains("antigravity cli") {
+            for candidate_line in lines.iter().skip(i).take(4) {
+                for tok in candidate_line.split_whitespace() {
+                    let clean_tok = tok.trim_matches(|c: char| !c.is_ascii_graphic() || c == ',');
+                    if clean_tok.contains('@') && clean_tok.contains('.') {
+                        return Some(clean_tok.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
 }

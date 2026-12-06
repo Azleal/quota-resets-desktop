@@ -515,9 +515,16 @@ pub fn run_pty_slash_probe(
                 continue;
             }
             ProbeStepAction::SendSlash => {
-                let _ = writer
-                    .write_all(slash_cmd.as_bytes())
-                    .and_then(|_| writer.flush());
+                // 先输入指令正文，微等 150ms 让 TUI 自动补全列表锁定到目标斜杠指令后再发送回车
+                if let Some(body) = slash_cmd.strip_suffix('\r') {
+                    let _ = writer.write_all(body.as_bytes()).and_then(|_| writer.flush());
+                    std::thread::sleep(Duration::from_millis(150));
+                    let _ = writer.write_all(b"\r").and_then(|_| writer.flush());
+                } else {
+                    let _ = writer
+                        .write_all(slash_cmd.as_bytes())
+                        .and_then(|_| writer.flush());
+                }
                 sent_slash = true;
                 sent_slash_at = Some(Instant::now());
                 std::thread::sleep(Duration::from_millis(250));

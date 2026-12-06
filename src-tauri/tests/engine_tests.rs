@@ -323,6 +323,27 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         ProbeOutcome::AuthRequired(_)
     ));
 
+    // Also verify welcome/clear banner email fallback when Account: line is absent
+    let banner_fallback = concat!(
+        "Antigravity CLI 1.5.25\n",
+        "user@example.com\n",
+        "Models & Quota\n",
+        "GEMINI MODELS\n",
+        "Five Hour Limit Remaining\n",
+        "92.0%\n"
+    );
+    match agy.parse_probe_stdout(banner_fallback) {
+        ProbeOutcome::UsageSnapshot {
+            account_email,
+            remaining_percent,
+            ..
+        } => {
+            assert_eq!(account_email.as_deref(), Some("user@example.com"));
+            assert_eq!(remaining_percent, Some(92.0));
+        }
+        other => panic!("unexpected banner fallback result: {other:?}"),
+    }
+
     // 4. Append-only PTY trust prompt -> /usage -> /exit transition state machine
     let buf_with_trust = "Do you trust the files in this folder? 1. Yes, proceed";
     assert_eq!(
