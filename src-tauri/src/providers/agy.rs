@@ -1,14 +1,14 @@
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
 use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo, TokenUsage};
 
 use super::isolation::ensure_profile_dir_exists;
 use super::{
-    parse_json_lines_tail, round_one_decimal, sanitized_prompt, CliInvocation, ProbeOutcome,
-    ProbeSpec, ProbeTransport, ProviderAdapter,
+    parse_json_lines_tail, round_one_decimal, sanitized_prompt, strip_ansi, CliInvocation,
+    ProbeOutcome, ProbeSpec, ProbeTransport, ProviderAdapter,
 };
 
 pub struct AgyAdapter;
@@ -70,20 +70,64 @@ fn infer_warmup_model_for_group(group_name: &str) -> Option<String> {
     }
 }
 
-fn normalize_agy_reset_time(raw: Option<&str>, now: DateTime<Utc>) -> (Option<String>, bool) {
-    let Some(s) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
-        return (None, true);
-    };
-    let Ok(dt) = DateTime::parse_from_rfc3339(s) else {
-        return (None, true);
-    };
-    let utc_dt = dt.with_timezone(&Utc);
-    // AGY 对未开窗的 5h 配额桶返回 `1970-01-01T00:00:00Z`，视为未开始 (`reset_at = None`)
-    if utc_dt.timestamp() <= 86_400 {
-        return (None, true);
+fn parse_refreshes_in_iso(line: &str, now: DateTime<Utc>) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let idx = lower.find("in ")?;
+    let mut total_secs: i64 = 0;
+    for part in lower[idx + 3..].split_whitespace() {
+        let token = part.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if let Some(d) = token.strip_suffix('d') {
+            if let Ok(v) = d.parse::<i64>() {
+                total_secs += v * 86_400;
+            }
+        } else if let Some(h) = token.strip_suffix('h') {
+            if let Ok(v) = h.parse::<i64>() {
+                total_secs += v * 3_600;
+            }
+        } else if let Some(m) = token.strip_suffix('m') {
+            if let Ok(v) = m.parse::<i64>() {
+                total_secs += v * 60;
+            }
+        } else if let Some(s) = token.strip_suffix('s') {
+            if let Ok(v) = s.parse::<i64>() {
+                total_secs += v;
+            }
+        }
     }
-    let expired = utc_dt <= now;
-    (Some(utc_dt.to_rfc3339()), expired)
+    if total_secs > 0 {
+        Some((now + Duration::seconds(total_secs)).to_rfc3339())
+    } else {
+        None
+    }
+}
+
+fn extract_percent_from_bar_line(line: &str) -> Option<f64> {
+    let pct_idx = line.find('%')?;
+    let prefix = line[..pct_idx].trim_end();
+    let num_str: String = prefix
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if num_str.is_empty() {
+        return None;
+    }
+    let val: f64 = num_str.parse().ok()?;
+    Some(round_one_decimal(val.clamp(0.0, 100.0)))
+}
+
+fn normalize_group_title(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "gemini models" {
+        "Gemini Models".to_string()
+    } else if lower == "claude and gpt models" {
+        "Claude and GPT models".to_string()
+    } else {
+        raw.trim().to_string()
+    }
 }
 
 impl ProviderAdapter for AgyAdapter {
@@ -202,205 +246,238 @@ impl ProviderAdapter for AgyAdapter {
         sandbox_dir: &Path,
     ) -> Result<Option<ProbeSpec>, String> {
         let (env_vars, _) = self.build_env_and_args(account)?;
+        // 严格通过交互式已登录 `agy` TUI 内部发起 `/usage` 获取真实账号邮箱与全部模型分档配额，不传 CLI 查询参数
         Ok(Some(ProbeSpec {
             invocation: CliInvocation {
                 program: "agy".to_string(),
-                args: vec!["usage".to_string(), "--json".to_string()],
+                args: vec![],
                 env_vars,
                 cwd: sandbox_dir.to_path_buf(),
             },
-            transport: ProbeTransport::Argv,
+            transport: ProbeTransport::PtySlashCommand {
+                command: "/usage\r".to_string(),
+            },
         }))
     }
 
     fn parse_probe_stdout(&self, stdout: &str) -> ProbeOutcome {
-        let trimmed = stdout.trim();
-        if trimmed.is_empty() {
-            return ProbeOutcome::Unsupported;
+        parse_agy_usage_screen(stdout)
+    }
+}
+
+/// 解析交互式 `agy` TUI 内 `/usage` (`Models & Quota`) 屏幕输出，提取真实账号邮箱与各模型分档 5h/周限配额。
+pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
+    let cleaned = strip_ansi(raw);
+    let lower_all = cleaned.to_ascii_lowercase();
+    let now = Utc::now();
+
+    // 定位最后一次渲染的 Models & Quota 模态框内容，避免启动早期瞬态加载帧干扰
+    let section = match lower_all.rfind("models & quota") {
+        Some(byte_idx) if cleaned.is_char_boundary(byte_idx) => &cleaned[byte_idx..],
+        _ => cleaned.as_str(),
+    };
+    let lower_sec = section.to_ascii_lowercase();
+
+    if !lower_sec.contains("models & quota")
+        && (lower_all.contains("not signed in")
+            || lower_all.contains("please sign in")
+            || lower_all.contains("launch the cli without arguments to sign in")
+            || lower_all.contains("not logged in"))
+    {
+        return ProbeOutcome::AuthRequired("AGY CLI 需要先完成登录授权".to_string());
+    }
+
+    let mut account_email: Option<String> = None;
+    let mut quota_groups: Vec<ModelQuotaGroup> = Vec::new();
+    let mut current_group_idx: Option<usize> = None;
+    let mut current_bucket: Option<&'static str> = None; // "5h" | "weekly"
+
+    for raw_line in section.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
         }
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-            let lower = trimmed.to_ascii_lowercase();
-            if lower.contains("not logged in") || lower.contains("login") {
-                return ProbeOutcome::AuthRequired(trimmed.chars().take(160).collect());
-            }
-            return ProbeOutcome::UsageSnapshot {
-                exhausted: lower.contains("limit reached"),
-                remaining_percent: None,
-                weekly_remaining_percent: None,
-                next_reset_at: None,
-                account_email: None,
-                plan_tier: None,
-                quota_groups: Vec::new(),
-                summary: trimmed.chars().take(160).collect(),
-            };
-        };
+        let lower = line.to_ascii_lowercase();
 
-        if val.get("status").and_then(Value::as_str) == Some("ERROR") {
-            let err_text = val
-                .get("response")
-                .and_then(Value::as_str)
-                .unwrap_or("AGY usage error");
-            let lower = err_text.to_ascii_lowercase();
-            if lower.contains("auth") || lower.contains("login") {
-                return ProbeOutcome::AuthRequired(err_text.to_string());
-            }
-            return ProbeOutcome::Failed(err_text.chars().take(160).collect());
-        }
-
-        let now = Utc::now();
-        let mut quota_groups = Vec::new();
-        let mut min_5h: Option<f64> = None;
-        let mut soonest_future_5h_reset: Option<DateTime<Utc>> = None;
-        let mut min_weekly: Option<f64> = None;
-
-        if let Some(groups) = val
-            .pointer("/command/data/groups")
-            .and_then(Value::as_array)
-        {
-            for group in groups {
-                let group_name = group
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Model Pool")
-                    .to_string();
-                let raw_desc = group
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let models_summary = raw_desc
-                    .strip_prefix("Models within this group:")
-                    .unwrap_or(raw_desc)
-                    .trim()
-                    .to_string();
-
-                let mut five_hour: Option<QuotaBucketInfo> = None;
-                let mut weekly: Option<QuotaBucketInfo> = None;
-
-                if let Some(buckets) = group.get("buckets").and_then(Value::as_array) {
-                    for bucket in buckets {
-                        let Some(pct) = bucket
-                            .get("remaining_fraction")
-                            .and_then(Value::as_f64)
-                            .map(|f| round_one_decimal((f * 100.0).clamp(0.0, 100.0)))
-                        else {
-                            continue;
-                        };
-                        let id = bucket
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
-                        let (norm_reset, expired_or_epoch0) = normalize_agy_reset_time(
-                            bucket.get("reset_time").and_then(Value::as_str),
-                            now,
-                        );
-                        match bucket.get("window").and_then(Value::as_str) {
-                            Some("5h") => {
-                                let unstarted = pct >= 99.9 && expired_or_epoch0;
-                                if min_5h.map(|m| pct < m).unwrap_or(true) {
-                                    min_5h = Some(pct);
-                                }
-                                if let Some(ref iso) = norm_reset {
-                                    if let Ok(dt) = DateTime::parse_from_rfc3339(iso) {
-                                        let u = dt.with_timezone(&Utc);
-                                        if u > now
-                                            && soonest_future_5h_reset
-                                                .map(|cur| u < cur)
-                                                .unwrap_or(true)
-                                        {
-                                            soonest_future_5h_reset = Some(u);
-                                        }
-                                    }
-                                }
-                                five_hour = Some(QuotaBucketInfo {
-                                    id,
-                                    label: "5h".to_string(),
-                                    remaining_percent: pct,
-                                    reset_at: norm_reset,
-                                    unstarted,
-                                });
-                            }
-                            Some("weekly") => {
-                                if min_weekly.map(|m| pct < m).unwrap_or(true) {
-                                    min_weekly = Some(pct);
-                                }
-                                weekly = Some(QuotaBucketInfo {
-                                    id,
-                                    label: "weekly".to_string(),
-                                    remaining_percent: pct,
-                                    reset_at: norm_reset,
-                                    unstarted: false,
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
+        if account_email.is_none() {
+            if let Some(pos) = lower.find("account:") {
+                let candidate = line[pos + "account:".len()..].trim();
+                let email_token = candidate.split_whitespace().next().unwrap_or_default();
+                if email_token.contains('@') {
+                    account_email = Some(email_token.to_string());
                 }
+            }
+        }
 
+        // 识别分组标题行，例如 "GEMINI MODELS" / "CLAUDE AND GPT MODELS"
+        if (lower == "gemini models"
+            || lower == "claude and gpt models"
+            || (line.chars().any(|c| c.is_ascii_alphabetic())
+                && line == line.to_ascii_uppercase()
+                && lower.ends_with("models")))
+            && !lower.contains("models within")
+            && !lower.contains("models & quota")
+        {
+            let name = normalize_group_title(line);
+            if !quota_groups.iter().any(|g| g.group_name == name) {
                 quota_groups.push(ModelQuotaGroup {
-                    warmup_model: infer_warmup_model_for_group(&group_name),
-                    group_name,
-                    models_summary,
-                    five_hour,
-                    weekly,
+                    warmup_model: infer_warmup_model_for_group(&name),
+                    group_name: name,
+                    models_summary: String::new(),
+                    five_hour: None,
+                    weekly: None,
                 });
             }
+            current_group_idx = quota_groups
+                .iter()
+                .position(|g| g.group_name == normalize_group_title(line));
+            current_bucket = None;
+            continue;
         }
 
-        let exhausted = val
-            .get("exhausted")
-            .and_then(Value::as_bool)
-            .unwrap_or_else(|| {
-                !quota_groups.is_empty()
-                    && quota_groups
-                        .iter()
-                        .filter_map(|g| g.five_hour.as_ref())
-                        .all(|b| b.remaining_percent <= 0.1)
-            });
-
-        let summary = if !quota_groups.is_empty() {
-            quota_groups
-                .iter()
-                .map(|g| {
-                    let p5 = g
-                        .five_hour
-                        .as_ref()
-                        .map(|b| {
-                            if b.unstarted {
-                                format!("{:.1}%(未开窗)", b.remaining_percent)
-                            } else {
-                                format!("{:.1}%", b.remaining_percent)
-                            }
-                        })
-                        .unwrap_or_else(|| "--".to_string());
-                    let pw = g
-                        .weekly
-                        .as_ref()
-                        .map(|b| format!("{:.1}%", b.remaining_percent))
-                        .unwrap_or_else(|| "--".to_string());
-                    format!("{}: 5h {} / 周 {}", g.group_name, p5, pw)
-                })
-                .collect::<Vec<_>>()
-                .join(" | ")
-        } else {
-            val.get("response")
-                .and_then(Value::as_str)
-                .unwrap_or(trimmed)
-                .chars()
-                .take(160)
-                .collect()
+        let Some(idx) = current_group_idx else {
+            continue;
         };
 
-        ProbeOutcome::UsageSnapshot {
-            exhausted,
-            remaining_percent: min_5h,
-            weekly_remaining_percent: min_weekly,
-            next_reset_at: soonest_future_5h_reset.map(|d| d.to_rfc3339()),
-            account_email: None,
-            plan_tier: None,
-            quota_groups,
-            summary,
+        if let Some(pos) = lower.find("models within this group:") {
+            let summary_part = line[pos + "models within this group:".len()..].trim();
+            if !summary_part.is_empty() {
+                quota_groups[idx].models_summary = summary_part.to_string();
+            }
+            continue;
         }
+
+        if lower.contains("weekly limit remaining") {
+            current_bucket = Some("weekly");
+            continue;
+        }
+        if lower.contains("five hour limit remaining") || lower.contains("5-hour limit remaining") {
+            current_bucket = Some("5h");
+            continue;
+        }
+
+        if let Some(pct) = extract_percent_from_bar_line(line) {
+            match current_bucket {
+                Some("weekly") => {
+                    let b = quota_groups[idx].weekly.get_or_insert_with(|| QuotaBucketInfo {
+                        id: format!("{}-weekly", idx),
+                        label: "weekly".to_string(),
+                        remaining_percent: pct,
+                        reset_at: None,
+                        unstarted: false,
+                    });
+                    b.remaining_percent = pct;
+                }
+                Some("5h") => {
+                    let b = quota_groups[idx].five_hour.get_or_insert_with(|| QuotaBucketInfo {
+                        id: format!("{}-5h", idx),
+                        label: "5h".to_string(),
+                        remaining_percent: pct,
+                        reset_at: None,
+                        unstarted: pct >= 99.9,
+                    });
+                    b.remaining_percent = pct;
+                    b.unstarted = pct >= 99.9 && b.reset_at.is_none();
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if lower.contains("refreshes") || lower.contains("reset") {
+            if let Some(reset_iso) = parse_refreshes_in_iso(line, now) {
+                match current_bucket {
+                    Some("weekly") => {
+                        if let Some(ref mut b) = quota_groups[idx].weekly {
+                            b.reset_at = Some(reset_iso);
+                        }
+                    }
+                    Some("5h") => {
+                        if let Some(ref mut b) = quota_groups[idx].five_hour {
+                            b.reset_at = Some(reset_iso);
+                            b.unstarted = false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if quota_groups.is_empty() {
+        let tail: String = cleaned
+            .lines()
+            .rev()
+            .filter(|l| !l.trim().is_empty())
+            .take(2)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        return ProbeOutcome::Failed(if tail.is_empty() {
+            "AGY `/usage` 窗口未返回可识别的配额组信息".to_string()
+        } else {
+            tail.chars().take(160).collect()
+        });
+    }
+
+    let min_5h = quota_groups
+        .iter()
+        .filter_map(|g| g.five_hour.as_ref().map(|b| b.remaining_percent))
+        .reduce(f64::min);
+    let min_weekly = quota_groups
+        .iter()
+        .filter_map(|g| g.weekly.as_ref().map(|b| b.remaining_percent))
+        .reduce(f64::min);
+
+    let soonest_future_5h_reset = quota_groups
+        .iter()
+        .filter_map(|g| g.five_hour.as_ref()?.reset_at.as_deref())
+        .filter_map(|iso| DateTime::parse_from_rfc3339(iso).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .filter(|dt| *dt > now)
+        .min()
+        .map(|dt| dt.to_rfc3339());
+
+    let exhausted = !quota_groups.is_empty()
+        && quota_groups
+            .iter()
+            .filter_map(|g| g.five_hour.as_ref())
+            .all(|b| b.remaining_percent <= 0.1);
+
+    let summary = quota_groups
+        .iter()
+        .map(|g| {
+            let p5 = g
+                .five_hour
+                .as_ref()
+                .map(|b| {
+                    if b.unstarted {
+                        format!("{:.1}%(未开窗)", b.remaining_percent)
+                    } else {
+                        format!("{:.1}%", b.remaining_percent)
+                    }
+                })
+                .unwrap_or_else(|| "--".to_string());
+            let pw = g
+                .weekly
+                .as_ref()
+                .map(|b| format!("{:.1}%", b.remaining_percent))
+                .unwrap_or_else(|| "--".to_string());
+            format!("{}: 5h {} / 周 {}", g.group_name, p5, pw)
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    ProbeOutcome::UsageSnapshot {
+        exhausted,
+        remaining_percent: min_5h,
+        weekly_remaining_percent: min_weekly,
+        next_reset_at: soonest_future_5h_reset,
+        account_email,
+        plan_tier: None,
+        quota_groups,
+        summary,
     }
 }

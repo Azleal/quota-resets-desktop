@@ -129,7 +129,12 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         .build_probe_spec(&agy_acc, &sandbox)
         .unwrap()
         .unwrap();
-    assert_eq!(agy_probe.invocation.args, vec!["usage", "--json"]);
+    // AGY must probe strictly via interactive TUI `/usage` without CLI query flags
+    assert!(agy_probe.invocation.args.is_empty());
+    assert!(matches!(
+        agy_probe.transport,
+        ProbeTransport::PtySlashCommand { .. }
+    ));
     assert!(agy_probe
         .invocation
         .env_vars
@@ -255,27 +260,45 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
     let codex_tokens = codex.parse_warmup_usage(codex_exec_ndjson);
     assert_eq!(codex_tokens.total_tokens, Some(31));
 
-    // 3. Real AGY multi-group usage --json schema (with epoch-0 unstarted Claude/GPT bucket!)
+    // 3. Real AGY interactive TUI `/usage` screen (Account email + Gemini & Claude groups + transient startup text safety)
     let agy = get_adapter(ProviderId::Agy);
-    let future_reset = (Utc::now() + Duration::hours(4)).to_rfc3339();
-    let real_agy_json = format!(
-        r#"{{"status":"SUCCESS","usage":{{"input_tokens":0,"output_tokens":0,"total_tokens":0}},"command":{{"name":"usage","data":{{"groups":[{{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen","buckets":[{{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.695,"reset_time":"2026-12-12T22:06:04Z"}},{{"id":"gemini-5h","window":"5h","remaining_fraction":0.996,"reset_time":"{future_reset}"}}]}},{{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{{"id":"3p-weekly","window":"weekly","remaining_fraction":0.149,"reset_time":"2026-12-09T15:45:50Z"}},{{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}}]}}]}}}}}}"#
+    let agy_tui_screen = concat!(
+        "Welcome to the Antigravity CLI. You are currently not signed in.\n",
+        "\x1b[2;1H└ Models & Quota\n",
+        "  Account: user@example.com\n",
+        "GEMINI MODELS\n",
+        "  Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon)\n",
+        "  Weekly Limit Remaining\n",
+        "    [███████████████████████████████████░░░░░░░░░░░░░░░] 69.46%\n",
+        "    Refreshes in 6d 7h 2m\n",
+        "  Five Hour Limit Remaining\n",
+        "    [██████████████████████████████████████████████████] 99.35%\n",
+        "    Refreshes in 4h 7m\n",
+        "CLAUDE AND GPT MODELS\n",
+        "  Models within this group: Claude Opus 5.5, Claude Sonnet 5.5\n",
+        "  Weekly Limit Remaining\n",
+        "    [███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 14.88%\n",
+        "    Refreshes in 3d 0h 41m\n",
+        "  Five Hour Limit Remaining\n",
+        "    [██████████████████████████████████████████████████] 100.00%\n",
     );
-    match agy.parse_probe_stdout(&real_agy_json) {
+    match agy.parse_probe_stdout(agy_tui_screen) {
         ProbeOutcome::UsageSnapshot {
             exhausted,
             remaining_percent,
             weekly_remaining_percent,
             next_reset_at,
+            account_email,
             plan_tier,
             quota_groups,
             ..
         } => {
             assert!(!exhausted);
-            assert_eq!(remaining_percent, Some(99.6));
+            assert_eq!(account_email.as_deref(), Some("user@example.com"));
+            assert_eq!(plan_tier, None);
+            assert_eq!(remaining_percent, Some(99.4));
             assert_eq!(weekly_remaining_percent, Some(14.9));
             assert!(next_reset_at.is_some());
-            assert_eq!(plan_tier, None);
             assert_eq!(quota_groups.len(), 2);
 
             let gemini = &quota_groups[0];
@@ -293,8 +316,12 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
                 Some("claude-sonnet-5-5-low")
             );
         }
-        other => panic!("unexpected agy probe: {other:?}"),
+        other => panic!("unexpected agy TUI probe: {other:?}"),
     }
+    assert!(matches!(
+        agy.parse_probe_stdout("Welcome to the Antigravity CLI. You are currently not signed in.\n"),
+        ProbeOutcome::AuthRequired(_)
+    ));
 
     // 4. Append-only PTY trust prompt -> /usage -> /exit transition state machine
     let buf_with_trust = "Do you trust the files in this folder? 1. Yes, proceed";
@@ -697,7 +724,9 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
         FailureClass::AuthRequired
     );
     assert!(matches!(
-        get_adapter(ProviderId::Agy).parse_probe_stdout(r#"{"exhausted":true}"#),
+        get_adapter(ProviderId::Agy).parse_probe_stdout(
+            "Models & Quota\nGEMINI MODELS\nFive Hour Limit Remaining\n0.0%\n"
+        ),
         ProbeOutcome::UsageSnapshot { exhausted: true, .. }
     ));
 }

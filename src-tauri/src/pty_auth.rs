@@ -348,38 +348,56 @@ pub fn decide_probe_step(
 ) -> ProbeStepAction {
     let lower = snapshot.to_ascii_lowercase();
 
-    if lower.contains("not logged in")
-        || lower.contains("please run /login")
+    if lower.contains("please run /login")
         || lower.contains("please log in")
         || lower.contains("authentication required")
+        || lower.contains("launch the cli without arguments to sign in")
+        || ((lower.contains("not logged in") || lower.contains("not signed in"))
+            && elapsed >= Duration::from_secs(3)
+            && !lower.contains("models & quota")
+            && !lower.contains("? for shortcuts"))
     {
         return ProbeStepAction::AuthAbort;
     }
 
-    if !sent_trust
-        && lower.contains("trust")
-        && lower.contains("files in this folder")
-        && lower.contains("yes, proceed")
-    {
+    let has_trust_prompt = lower.contains("trust")
+        && (lower.contains("files in this folder") || lower.contains("contents of this project"))
+        && (lower.contains("yes, proceed") || lower.contains("yes, i trust this folder"));
+
+    if !sent_trust && has_trust_prompt {
         return ProbeStepAction::AcceptTrust;
     }
 
-    let trust_resolved = sent_trust || !lower.contains("files in this folder");
+    let trust_resolved = sent_trust
+        || (!lower.contains("files in this folder") && !lower.contains("contents of this project"));
     let ready_to_send = !sent_slash
         && trust_resolved
-        && (elapsed >= Duration::from_millis(1000)
-            || lower.contains("claude")
-            || snapshot.contains('>'));
+        && (elapsed >= Duration::from_millis(2200)
+            || (elapsed >= Duration::from_millis(700)
+                && (lower.contains("? for shortcuts") || lower.contains("claude"))));
     if ready_to_send {
         return ProbeStepAction::SendSlash;
     }
 
     if sent_slash {
-        let has_pct = (lower.contains("% used")
+        let is_agy_quota = lower.contains("models & quota") && lower.contains('%');
+        let is_claude_quota = (lower.contains("% used")
             || lower.contains("% left")
             || lower.contains("% remaining"))
             && (lower.contains("session") || lower.contains("5-hour") || lower.contains("week"));
-        if has_pct {
+
+        if is_agy_quota {
+            if usage_seen_elapsed.is_none() {
+                return ProbeStepAction::MarkUsageSeen;
+            }
+            // 等待 1.5s 确保 AGY 模态框内 Gemini 与 Claude 两个分档均渲染完整
+            if usage_seen_elapsed
+                .map(|d| d >= Duration::from_millis(1500))
+                .unwrap_or(false)
+            {
+                return ProbeStepAction::SendExit;
+            }
+        } else if is_claude_quota {
             if usage_seen_elapsed.is_none() {
                 if lower.contains("reset") {
                     return ProbeStepAction::SendExit;
@@ -393,7 +411,7 @@ pub fn decide_probe_step(
                 return ProbeStepAction::SendExit;
             }
         } else if slash_elapsed
-            .map(|d| d >= Duration::from_secs(6))
+            .map(|d| d >= Duration::from_secs(8))
             .unwrap_or(false)
         {
             return ProbeStepAction::SendExit;
@@ -413,8 +431,8 @@ pub fn run_pty_slash_probe(
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
-            rows: 42,
-            cols: 120,
+            rows: 120,
+            cols: 180,
             pixel_width: 0,
             pixel_height: 0,
         })
@@ -511,8 +529,9 @@ pub fn run_pty_slash_probe(
                 }
             }
             ProbeStepAction::SendExit => {
-                let _ = writer.write_all(b"/exit\r").and_then(|_| writer.flush());
-                std::thread::sleep(Duration::from_millis(350));
+                // 先发 ESC 关闭内层模态框（如 AGY Models & Quota），再发 /exit
+                let _ = writer.write_all(b"\x1b/exit\r").and_then(|_| writer.flush());
+                std::thread::sleep(Duration::from_millis(400));
                 break;
             }
             ProbeStepAction::Wait => {}

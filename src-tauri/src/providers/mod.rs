@@ -192,10 +192,17 @@ pub fn strip_ansi(raw: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     chars.next();
+                    let mut final_cmd = None;
                     for c in chars.by_ref() {
                         if ('@'..='~').contains(&c) {
+                            final_cmd = Some(c);
                             break;
                         }
+                    }
+                    match final_cmd {
+                        Some('C') | Some('G') => out.push(' '),
+                        Some('H') | Some('f') if !out.ends_with('\n') => out.push('\n'),
+                        _ => {}
                     }
                 }
                 Some(']') => {
