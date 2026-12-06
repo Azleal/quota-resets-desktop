@@ -2,8 +2,8 @@ use chrono::{Duration, FixedOffset, TimeZone, Utc};
 use quota_resets_desktop_lib::db::{AuditLogRecord, DbHandle};
 use quota_resets_desktop_lib::engine::DesktopEngine;
 use quota_resets_desktop_lib::models::{
-    AccountProfile, ProviderId, PulseProviderState, StrategyTemplate, TokenUsage, TriggerMode,
-    WindowStatus,
+    AccountProfile, ProviderId, PulseProviderState, QuotaBucketInfo, StrategyTemplate, TokenUsage,
+    TriggerMode, WindowStatus,
 };
 use quota_resets_desktop_lib::notify::send_webhook_with_opts;
 use quota_resets_desktop_lib::providers::isolation::{
@@ -20,7 +20,8 @@ use quota_resets_desktop_lib::pulse::{
     sanitize_detail_url, validate_feed_url, PulseSyncOutcome,
 };
 use quota_resets_desktop_lib::scheduler::{
-    evaluate_account_window, evaluate_auto_trigger, should_trigger_after_probe, AutoDecision,
+    evaluate_account_window, evaluate_auto_trigger, should_trigger_after_probe,
+    should_trigger_group_bucket, AutoDecision,
 };
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -664,6 +665,65 @@ fn scheduler_and_probe_100pct_reset_detection_prevent_active_window_loops() {
         evaluate_auto_trigger(&acc, TriggerMode::Scheduled, mon_morning_utc, &tz8, |_| false),
         AutoDecision::Skip("outside_scheduled_slot")
     );
+
+    // AlwaysRolling with configured active hours must trigger when inside window and skip when outside
+    let mut rolling_acc = make_account("r1", ProviderId::Agy);
+    rolling_acc.template = StrategyTemplate::AlwaysRolling;
+    rolling_acc.active_start_hhmm = "08:00".to_string();
+    rolling_acc.active_end_hhmm = "21:00".to_string();
+    rolling_acc.weekdays_only = false;
+    rolling_acc.next_reset_at = Some((mon_morning_utc - Duration::minutes(10)).to_rfc3339());
+    assert!(matches!(
+        evaluate_auto_trigger(&rolling_acc, TriggerMode::Auto, mon_morning_utc, &tz8, |_| false),
+        AutoDecision::Trigger { .. }
+    ));
+    assert_eq!(
+        evaluate_auto_trigger(&rolling_acc, TriggerMode::Auto, mon_night_utc, &tz8, |_| false),
+        AutoDecision::Skip("outside_active_hours")
+    );
+
+    // Group bucket recovery to 100% triggers when reset_at advances to a new cycle, but suppresses mid-cycle jitter
+    let old_reset = (mon_morning_utc + Duration::minutes(10)).to_rfc3339();
+    let new_cycle_reset = (mon_morning_utc + Duration::hours(5)).to_rfc3339();
+    let prev_used = QuotaBucketInfo {
+        id: "0-5h".to_string(),
+        label: "5h".to_string(),
+        remaining_percent: 32.0,
+        reset_at: Some(old_reset.clone()),
+        unstarted: false,
+    };
+    let curr_recovered = QuotaBucketInfo {
+        id: "0-5h".to_string(),
+        label: "5h".to_string(),
+        remaining_percent: 100.0,
+        reset_at: Some(new_cycle_reset.clone()),
+        unstarted: false,
+    };
+    assert!(should_trigger_group_bucket(
+        Some(&prev_used),
+        &curr_recovered,
+        mon_morning_utc
+    ));
+
+    let prev_jitter = QuotaBucketInfo {
+        id: "0-5h".to_string(),
+        label: "5h".to_string(),
+        remaining_percent: 99.0,
+        reset_at: Some(new_cycle_reset.clone()),
+        unstarted: false,
+    };
+    let curr_jitter = QuotaBucketInfo {
+        id: "0-5h".to_string(),
+        label: "5h".to_string(),
+        remaining_percent: 99.9,
+        reset_at: Some(new_cycle_reset),
+        unstarted: false,
+    };
+    assert!(!should_trigger_group_bucket(
+        Some(&prev_jitter),
+        &curr_jitter,
+        mon_morning_utc
+    ));
 }
 
 #[tokio::test]

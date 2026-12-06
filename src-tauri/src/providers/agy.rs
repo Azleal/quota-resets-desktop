@@ -363,6 +363,7 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
     let lower_sec = section.to_ascii_lowercase();
 
     if !lower_sec.contains("models & quota")
+        && !lower_all.contains("auto mode:")
         && (lower_all.contains("not signed in")
             || lower_all.contains("please sign in")
             || lower_all.contains("launch the cli without arguments to sign in")

@@ -573,13 +573,17 @@ impl DbHandle {
         } else {
             Some(serde_json::to_string(quota_groups).map_err(|e| e.to_string())?)
         };
+        let clear_stale_reset = session_healthy
+            && !exhausted
+            && next_reset_at.is_none()
+            && remaining_percent.map(|p| p >= 99.9).unwrap_or(false);
         let rows = conn
             .execute(
                 "UPDATE accounts SET
                    exhausted = ?2,
                    remaining_percent = COALESCE(?3, remaining_percent),
                    weekly_remaining_percent = COALESCE(?4, weekly_remaining_percent),
-                   next_reset_at = COALESCE(?5, next_reset_at),
+                   next_reset_at = CASE WHEN ?11 = 1 THEN NULL ELSE COALESCE(?5, next_reset_at) END,
                    session_healthy = ?6,
                    circuit_broken = CASE
                      WHEN ?6 = 1 AND session_healthy = 0 AND circuit_reason = 'CLI 需要重新授权登录' THEN 0
@@ -605,6 +609,7 @@ impl DbHandle {
                     account_email,
                     plan_tier,
                     groups_json,
+                    if clear_stale_reset { 1_i64 } else { 0_i64 },
                 ],
             )
             .map_err(|e| format!("record probe result: {e}"))?;

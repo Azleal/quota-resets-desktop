@@ -142,7 +142,7 @@ function makeSnapshot(): DashboardSnapshot {
         supportsAuthShell: true,
         isolationEnvVar: "HOME (Isolated AGY Profile)",
         officialDetailUrl: "https://quota-resets.com/providers/agy",
-        autoBlockReason: null,
+        autoBlockReason: "Outside active hours 09:00-21:00",
       },
       {
         id: "grok-1",
@@ -386,7 +386,13 @@ describe("Quota Resets Desktop UI & Security", () => {
       expect(screen.queryByText("Rate limit reached")).not.toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Trigger Now" })[0]!);
+    // Trigger Now only appears when auto-schedule is NOT matched (agy-work), never when auto-schedule hits (claude-main)
+    const triggerBtns = screen.getAllByRole("button", { name: "Trigger Now" });
+    expect(triggerBtns).toHaveLength(1);
+    fireEvent.click(triggerBtns[0]!);
+    await waitFor(() => {
+      expect(api.triggerAccountNow).toHaveBeenCalledWith("agy-work");
+    });
     expect(await screen.findByText("Window activated")).toBeInTheDocument();
 
     // Two distinct non-ASCII aliases must not collide on account ID, omit manual tier/email/dir fields, use clickable <select> time pickers, and default to always_rolling

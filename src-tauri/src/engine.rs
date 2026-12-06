@@ -312,17 +312,18 @@ impl DesktopEngine {
                 let transitioned = prev_5h.map(|b| b.remaining_percent < 99.9).unwrap_or(false);
                 if let Some(lock_at) = recent_group_lock {
                     let age = now - lock_at;
-                    // 刚由其它渠道（如 scheduler_tick）在 2 分钟内触发过则跳过；
-                    // 若并非从 <99.9% 跃迁回 100%，则在完整窗口冷却期内不跨整点重复激活
+                    // 刚在 2 分钟内激活过则跳过防止连发；
+                    // 若既非刚从消耗态恢复到 100%，CLI 也未明确标为未开窗 (unstarted)，才按完整周期冷却防抖
                     if age < Duration::minutes(2)
-                        || (!transitioned && age < Duration::minutes(cooldown_mins))
+                        || (!transitioned && !curr_5h.unstarted && age < Duration::minutes(cooldown_mins))
                     {
                         continue;
                     }
                 }
 
-                // 若当前已持有尚未过期的账号级全局激活锁且本次仅因 unstarted（未提供有效 reset_time），也尊重周期冷却
+                // 若当前已持有尚未过期的账号级全局激活锁且仅因缺少 group 锁（且并非 unstarted/恢复），尊重周期冷却
                 if !transitioned
+                    && !curr_5h.unstarted
                     && recent_group_lock.is_none()
                     && quota_groups.len() == 1
                     && parse_rfc3339_utc(fresh.next_reset_at.as_deref())

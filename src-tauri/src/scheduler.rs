@@ -79,6 +79,11 @@ pub fn is_within_hhmm_range(now_time: NaiveTime, start_raw: &str, end_raw: &str)
     if start == end {
         return true;
     }
+    if start == NaiveTime::from_hms_opt(0, 0, 0).unwrap()
+        && end == NaiveTime::from_hms_opt(23, 59, 0).unwrap()
+    {
+        return true;
+    }
     if start < end {
         now_time >= start && now_time <= end
     } else {
@@ -160,13 +165,14 @@ pub fn is_auto_policy_permitted<Tz: TimeZone>(
         return Ok((Some(key), "scheduled_slot_ready".to_string()));
     }
 
-    if matches!(account.template, StrategyTemplate::WorkdayPrewarm)
-        && !is_within_hhmm_range(
-            local_naive.time(),
-            &account.active_start_hhmm,
-            &account.active_end_hhmm,
-        )
-    {
+    if matches!(
+        account.template,
+        StrategyTemplate::WorkdayPrewarm | StrategyTemplate::AlwaysRolling
+    ) && !is_within_hhmm_range(
+        local_naive.time(),
+        &account.active_start_hhmm,
+        &account.active_end_hhmm,
+    ) {
         return Err("outside_active_hours");
     }
 
@@ -230,8 +236,10 @@ pub fn evaluate_auto_trigger<Tz: TimeZone>(
     }
 }
 
-/// 若 CLI 报告该模型组已持有未来的 `reset_at`（说明窗口正在计时），即使余量近似 100% 也绝不重复触发；
-/// 仅当余量 >=99.9% 且明确未开窗（`unstarted`）或倒计时已到期/刚从消耗态重置回满额时返回 true。
+/// 若 CLI 报告该模型组已恢复满额（>=99.9%）：
+/// - 未开窗 (`unstarted`) 或倒计时已到期/缺失 (`!has_future_reset`) -> 返回 true 立即自动激活；
+/// - 若从真实消耗态 (<99.0%) 跃迁回 >=99.9% 且 reset_at 相比上次重置已顺延新周期（或原周期已到期），也返回 true；
+/// - 同一活跃周期内的微量浮点抖动（如 99.0%~99.9% 且 reset_at 未变）返回 false，避免重复开窗。
 pub fn should_trigger_group_bucket(
     prev: Option<&QuotaBucketInfo>,
     curr: &QuotaBucketInfo,
@@ -240,19 +248,29 @@ pub fn should_trigger_group_bucket(
     if curr.remaining_percent < 99.9 {
         return false;
     }
-    let has_future_reset = parse_rfc3339_utc(curr.reset_at.as_deref())
-        .map(|dt| dt > now)
-        .unwrap_or(false);
-    if has_future_reset {
-        return false;
-    }
     if curr.unstarted {
         return true;
     }
-    if prev.map(|p| p.remaining_percent < 99.9).unwrap_or(false) {
+    let curr_reset = parse_rfc3339_utc(curr.reset_at.as_deref());
+    let has_future_reset = curr_reset.map(|dt| dt > now).unwrap_or(false);
+    if !has_future_reset {
         return true;
     }
-    true
+
+    let recovered_from_used = prev.map(|p| p.remaining_percent < 99.0).unwrap_or(false);
+    if recovered_from_used {
+        let prev_reset = prev.and_then(|p| parse_rfc3339_utc(p.reset_at.as_deref()));
+        let new_cycle_started = match (prev_reset, curr_reset) {
+            (Some(pr), Some(cr)) => pr <= now || (cr - pr) >= Duration::minutes(20),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if new_cycle_started {
+            return true;
+        }
+    }
+
+    false
 }
 
 pub fn slugify_group(name: &str) -> String {

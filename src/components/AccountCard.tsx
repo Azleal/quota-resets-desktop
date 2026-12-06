@@ -170,7 +170,10 @@ export function AccountCard({
           </span>
 
           <div className="card-actions-inline">
-            {account.supportsAutoWarmup ? (
+            {account.supportsAutoWarmup &&
+            account.sessionHealthy &&
+            !account.circuitBroken &&
+            account.autoBlockReason !== null ? (
               <button
                 type="button"
                 className="primary-btn compact"
