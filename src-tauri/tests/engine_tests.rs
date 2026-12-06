@@ -323,11 +323,14 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         ProbeOutcome::AuthRequired(_)
     ));
 
-    // Also verify welcome/clear banner email + plan tier fallback when Account: line is absent
+    // Also verify welcome/clear banner email + plan tier fallback (both inline & Ink CSI incremental redraw)
     let banner_fallback = concat!(
         "    ▄▀▀▄        Antigravity CLI 1.5.25\n",
-        "   ▀▀▀▀▀▀       user@example.com (Google AI Ultra)\n",
+        "   ▀▀▀▀▀▀       user@example.com\n",
         "  ▀▀▀▀▀▀▀▀      Gemini 4 Hydrogen (High)\n",
+        "? for shortcuts\n",
+        "   (Google AI Ultra)\n",
+        "Auto mode: edits & safe commands auto-approved\n",
         "Models & Quota\n",
         "GEMINI MODELS\n",
         "Five Hour Limit Remaining\n",
@@ -360,12 +363,12 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         ),
         ProbeStepAction::AcceptTrust
     );
-    let buf_after_trust = format!("{buf_with_trust}\nAntigravity CLI >");
+    let buf_after_trust = format!("{buf_with_trust}\nAntigravity CLI >\n? for shortcuts");
     assert_eq!(
         decide_probe_step(
             &buf_after_trust,
             ProbeStepState {
-                elapsed: std::time::Duration::from_millis(700),
+                elapsed: std::time::Duration::from_millis(750),
                 sent_trust: true,
                 need_pre_cmd: true,
                 ..Default::default()
@@ -373,16 +376,17 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         ),
         ProbeStepAction::SendPreCommand
     );
-    // After /clear has had time to settle, advance to /usage
+    // After /clear triggers Auto mode banner (or 1.6s settle), advance to /usage
+    let buf_after_clear = format!("{buf_after_trust}\n   (Google AI Ultra)\nAuto mode:");
     assert_eq!(
         decide_probe_step(
-            &buf_after_trust,
+            &buf_after_clear,
             ProbeStepState {
-                elapsed: std::time::Duration::from_millis(1500),
+                elapsed: std::time::Duration::from_millis(1300),
                 sent_trust: true,
                 need_pre_cmd: true,
                 sent_pre_cmd: true,
-                pre_cmd_elapsed: Some(std::time::Duration::from_millis(700)),
+                pre_cmd_elapsed: Some(std::time::Duration::from_millis(500)),
                 ..Default::default()
             }
         ),

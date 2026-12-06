@@ -516,12 +516,38 @@ fn parse_email_and_tier_segment(text: &str) -> (Option<String>, Option<String>) 
     (email, tier)
 }
 
+fn parse_standalone_tier_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if !(trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() >= 4) {
+        return None;
+    }
+    let inner = trimmed[1..trimmed.len() - 1].trim();
+    if inner.is_empty() || inner.len() > 40 || !inner.chars().any(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let lower = inner.to_ascii_lowercase();
+    const IGNORED: &[&str] = &[
+        "high", "low", "medium", "auto", "xhigh", "shift+tab", "esc", "lines", "scroll", "ctrl",
+        "pgup", "pgdown", "optional",
+    ];
+    if IGNORED.iter().any(|k| lower == *k || lower.contains(k)) {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
 fn extract_agy_banner_identity(cleaned: &str) -> (Option<String>, Option<String>) {
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut best_email = None;
     let mut best_tier = None;
+    let mut saw_banner = false;
     for (i, line) in lines.iter().enumerate() {
-        if line.to_ascii_lowercase().contains("antigravity cli") {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("models & quota") {
+            break;
+        }
+        if lower.contains("antigravity cli") {
+            saw_banner = true;
             for candidate_line in lines.iter().skip(i).take(5) {
                 let (e, t) = parse_email_and_tier_segment(candidate_line);
                 if e.is_some() {
@@ -530,6 +556,12 @@ fn extract_agy_banner_identity(cleaned: &str) -> (Option<String>, Option<String>
                 if t.is_some() {
                     best_tier = t;
                 }
+            }
+        }
+        // Ink TUI 在 `/clear` 后会用相对光标跳转 `\x1b[6A\x1b[34C (Google AI Ultra)` 异步补绘档位
+        if saw_banner {
+            if let Some(t) = parse_standalone_tier_line(line) {
+                best_tier = Some(t);
             }
         }
     }

@@ -377,21 +377,23 @@ pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepActi
     let trust_resolved = state.sent_trust
         || (!lower.contains("files in this folder") && !lower.contains("contents of this project"));
     let prompt_ready = trust_resolved
-        && (state.elapsed >= Duration::from_millis(2200)
+        && (state.elapsed >= Duration::from_millis(5500)
             || (state.elapsed >= Duration::from_millis(700)
-                && (lower.contains("? for shortcuts")
-                    || lower.contains("claude")
-                    || lower.contains("antigravity cli"))));
+                && (lower.contains("? for shortcuts") || lower.contains("claude"))));
 
     if state.need_pre_cmd && !state.sent_pre_cmd && prompt_ready {
         return ProbeStepAction::SendPreCommand;
     }
 
+    // AGY `/clear` 后会异步补绘 `(Google AI Ultra)` 与 `Auto mode:` 横幅，检测到 `auto mode:` 或等满 1.6s 后再发 `/usage`
     let pre_settled = !state.need_pre_cmd
         || (state.sent_pre_cmd
             && state
                 .pre_cmd_elapsed
-                .map(|d| d >= Duration::from_millis(650))
+                .map(|d| {
+                    d >= Duration::from_millis(1600)
+                        || (d >= Duration::from_millis(450) && lower.contains("auto mode:"))
+                })
                 .unwrap_or(false));
 
     if !state.sent_slash && prompt_ready && pre_settled {
