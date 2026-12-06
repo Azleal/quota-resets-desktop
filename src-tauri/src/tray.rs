@@ -10,20 +10,31 @@ pub const TRAY_ID: &str = "quota-resets-tray";
 
 pub fn setup_tray(app: &AppHandle, engine: &std::sync::Arc<DesktopEngine>) -> Result<(), String> {
     let menu = build_tray_menu(app, engine)?;
-    let icon = app
-        .default_window_icon()
-        .cloned()
-        .ok_or_else(|| "missing default window icon".to_string())?;
-
     let engine_ref = std::sync::Arc::clone(engine);
-    TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
+    let builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("Quota Resets Desktop")
         .show_menu_on_left_click(true)
         .on_menu_event(move |app_handle, event| {
             handle_tray_menu_action(app_handle, &engine_ref, event.id().as_ref());
-        })
+        });
+
+    #[cfg(target_os = "macos")]
+    let builder = {
+        let icon = tauri::include_image!("icons/tray-template@2x.png");
+        builder.icon_templated(icon)
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let builder = {
+        let icon = app
+            .default_window_icon()
+            .cloned()
+            .ok_or_else(|| "missing default window icon".to_string())?;
+        builder.icon(icon)
+    };
+
+    builder
         .build(app)
         .map_err(|e| format!("build tray icon: {e}"))?;
 
