@@ -218,6 +218,7 @@ export function App({ api = desktopApi }: AppProps) {
           <AccountsPage
             accounts={snapshot.accounts}
             locale={locale}
+            theme={snapshot.settings.theme}
             onAddAccount={() => {
               setEditingAccount(null);
               setShowAddModal(true);

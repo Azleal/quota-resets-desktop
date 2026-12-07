@@ -1,3 +1,4 @@
+import { ProviderIcon } from "../components/ProviderIcon";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
 import type { AccountView } from "../types";
@@ -5,6 +6,7 @@ import type { AccountView } from "../types";
 export interface AccountsPageProps {
   accounts: AccountView[];
   locale: Locale;
+  theme?: "dark" | "light";
   onAddAccount: () => void;
   onEditAccount: (acc: AccountView) => void;
   onDeleteAccount: (accountId: string) => void;
@@ -13,6 +15,7 @@ export interface AccountsPageProps {
 export function AccountsPage({
   accounts,
   locale,
+  theme = "dark",
   onAddAccount,
   onEditAccount,
   onDeleteAccount,
@@ -35,17 +38,17 @@ export function AccountsPage({
         <div className="table-scroll-wrap">
           <table className="data-table fixed-table accounts-table">
             <colgroup>
-              <col style={{ width: "14%" }} />
-              <col style={{ width: "11%" }} />
-              <col style={{ width: "26%" }} />
               <col style={{ width: "16%" }} />
+              <col style={{ width: "54px" }} />
+              <col style={{ width: "26%" }} />
               <col style={{ width: "18%" }} />
-              <col style={{ width: "15%" }} />
+              <col />
+              <col style={{ width: "152px" }} />
             </colgroup>
             <thead>
               <tr>
                 <th>{locale === "zh" ? "备注" : "Alias"}</th>
-                <th>{locale === "zh" ? "厂商" : "Provider"}</th>
+                <th className="vendor-logo-th">{locale === "zh" ? "厂商" : "Vendor"}</th>
                 <th>{locale === "zh" ? "识别账号" : "Account"}</th>
                 <th>{locale === "zh" ? "隔离空间" : "Workspace"}</th>
                 <th>{locale === "zh" ? "触发模板" : "Template"}</th>
@@ -55,6 +58,7 @@ export function AccountsPage({
             <tbody>
               {accounts.map((acc) => {
                 const meta = PROVIDER_META_MAP[acc.providerId];
+                const accent = theme === "light" ? meta.accentLight : meta.accentDark;
                 const wsLeaf =
                   acc.workspaceDir?.split(/[/\\]/).filter(Boolean).pop() ??
                   acc.isolationDir.split(/[/\\]/).filter(Boolean).pop();
@@ -68,8 +72,12 @@ export function AccountsPage({
                         <strong>{acc.alias}</strong>
                       </div>
                     </td>
-                    <td data-tooltip={meta.displayName} data-tooltip-pos="bottom">
-                      <div className="ellipsis-line">{meta.displayName}</div>
+                    <td
+                      className="vendor-logo-cell"
+                      data-tooltip={meta.displayName}
+                      data-tooltip-pos="bottom"
+                    >
+                      <ProviderIcon providerId={acc.providerId} color={accent} size={16} />
                     </td>
                     <td
                       className="tabular"
