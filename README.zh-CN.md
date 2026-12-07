@@ -27,7 +27,7 @@
 - **系统原生通知 + 本地 Webhook 推送**：
   - 支持 macOS / Windows / Linux 系统原生桌面通知，以及可选的用户自有 Webhook（如 Bark、Telegram、Discord、Slack、飞书）。
 - **签名发布与自动更新**：
-  - 通过 [GitHub Releases](https://github.com/Azleal/quota-resets-desktop/releases) 提供 **macOS**（Apple Silicon、Intel、Universal）、**Windows**（64 位、32 位）与 **Linux**（`x86_64` AppImage / deb / rpm）签名安装包及内置自动更新支持。
+  - 通过 [GitHub Releases](https://github.com/Azleal/quota-resets-desktop/releases) 提供 **macOS**（Apple Silicon、Intel）、**Windows**（64 位 NSIS）与 **Linux**（`x86_64` AppImage / deb / rpm）签名安装包及内置自动更新支持。
 
 ## 使用说明
 

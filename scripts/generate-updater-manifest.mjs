@@ -21,11 +21,6 @@ export const PLATFORM_SPECS = [
     rules: [{ matcher: (f) => f.endsWith(".app.tar.gz"), updaterKeys: ["darwin-x86_64"] }],
   },
   {
-    folder: "bundle-darwin-universal",
-    suffix: "universal",
-    rules: [{ matcher: (f) => f.endsWith(".app.tar.gz"), updaterKeys: ["darwin-universal"] }],
-  },
-  {
     folder: "bundle-windows-x86_64",
     suffix: "",
     rules: [
@@ -33,18 +28,6 @@ export const PLATFORM_SPECS = [
         matcher: (f) => f.endsWith("-setup.exe"),
         updaterKeys: ["windows-x86_64", "windows-x86_64-nsis"],
       },
-      { matcher: (f) => f.endsWith(".msi"), updaterKeys: ["windows-x86_64-msi"] },
-    ],
-  },
-  {
-    folder: "bundle-windows-i686",
-    suffix: "",
-    rules: [
-      {
-        matcher: (f) => f.endsWith("-setup.exe"),
-        updaterKeys: ["windows-i686", "windows-i686-nsis"],
-      },
-      { matcher: (f) => f.endsWith(".msi"), updaterKeys: ["windows-i686-msi"] },
     ],
   },
   {
@@ -138,7 +121,6 @@ export function buildUpdaterManifest({
         base.endsWith(".dmg") ||
         base.endsWith(".app.tar.gz") ||
         base.endsWith(".exe") ||
-        base.endsWith(".msi") ||
         base.endsWith(".AppImage") ||
         base.endsWith(".deb") ||
         base.endsWith(".rpm");

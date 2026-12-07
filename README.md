@@ -28,7 +28,7 @@ Website & official global reset tracker: [https://quota-resets.com](https://quot
   - Native OS desktop alerts (macOS / Windows / Linux), plus optional local direct webhooks (Bark, Telegram, Discord, Slack, Feishu).
 
 - **Signed Releases & Auto-Updater**:
-  - Prebuilt installers and signed updater bundles for **macOS** (Apple Silicon, Intel, Universal), **Windows** (`x64`, `x86`), and **Linux** (`x86_64` AppImage/deb/rpm) via [GitHub Releases](https://github.com/Azleal/quota-resets-desktop/releases).
+  - Prebuilt installers and signed updater bundles for **macOS** (Apple Silicon, Intel), **Windows** (`x64` NSIS), and **Linux** (`x86_64` AppImage/deb/rpm) via [GitHub Releases](https://github.com/Azleal/quota-resets-desktop/releases).
 
 ## Usage
 
