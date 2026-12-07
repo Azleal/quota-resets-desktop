@@ -95,14 +95,26 @@ pub fn validate_profile_dir(raw: &str) -> Result<Option<PathBuf>, String> {
     Ok(Some(expanded))
 }
 
-pub fn generate_random_dir_token() -> String {
+#[cfg(unix)]
+fn entropy_seed_bytes() -> [u8; 8] {
     let mut bytes = [0_u8; 8];
-    #[cfg(unix)]
-    {
-        if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-            let _ = std::io::Read::read_exact(&mut file, &mut bytes);
-        }
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        let _ = std::io::Read::read_exact(&mut file, &mut bytes);
     }
+    bytes
+}
+
+#[cfg(not(unix))]
+fn entropy_seed_bytes() -> [u8; 8] {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos.to_le_bytes()
+}
+
+pub fn generate_random_dir_token() -> String {
+    let bytes = entropy_seed_bytes();
     let mut h1 = RandomState::new().build_hasher();
     h1.write(&bytes);
     let a = h1.finish();
