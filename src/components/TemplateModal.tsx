@@ -1,0 +1,247 @@
+import { useState } from "react";
+import { MESSAGES, type Locale } from "../lib/i18n";
+import type { StrategyTemplate, StrategyTemplateRecord, TriggerMode } from "../types";
+import { TimeSelectPair } from "./TimeSelectPair";
+
+export interface TemplateModalProps {
+  initial?: StrategyTemplateRecord | null;
+  boundCount?: number;
+  locale: Locale;
+  onSave: (tpl: StrategyTemplateRecord, syncAccounts: boolean) => Promise<void>;
+  onClose: () => void;
+}
+
+export function TemplateModal({
+  initial,
+  boundCount = 0,
+  locale,
+  onSave,
+  onClose,
+}: TemplateModalProps) {
+  const t = MESSAGES[locale];
+  const isEditing = Boolean(initial && !initial.builtin);
+  const [name, setName] = useState(
+    initial?.builtin
+      ? `${initial.name} (${locale === "zh" ? "自定义" : "Custom"})`
+      : initial?.name ?? "",
+  );
+  const [baseTemplate, setBaseTemplate] = useState<StrategyTemplate>(
+    initial?.baseTemplate === "notify_only"
+      ? "notify_only"
+      : initial?.baseTemplate === "scheduled_times"
+        ? "scheduled_times"
+        : "always_rolling",
+  );
+  const [activeStart, setActiveStart] = useState(initial?.activeStartHhmm ?? "00:00");
+  const [activeEnd, setActiveEnd] = useState(initial?.activeEndHhmm ?? "23:59");
+  const [weekdaysOnly, setWeekdaysOnly] = useState(initial?.weekdaysOnly ?? false);
+  const [scheduledRaw, setScheduledRaw] = useState(
+    (initial?.scheduledTimes.length ? initial.scheduledTimes : ["08:00", "13:30"]).join(", "),
+  );
+  const [promptText, setPromptText] = useState(initial?.promptText ?? ".");
+  const [syncAccounts, setSyncAccounts] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  function deriveTriggerMode(tpl: StrategyTemplate): TriggerMode {
+    if (tpl === "notify_only") return "manual";
+    if (tpl === "scheduled_times") return "scheduled";
+    return "auto";
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setError(locale === "zh" ? "请输入模板名称" : "Template name is required");
+      return;
+    }
+    const scheduledTimes = scheduledRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => /^\d{2}:\d{2}$/.test(s));
+
+    if (baseTemplate === "scheduled_times" && scheduledTimes.length === 0) {
+      setError(
+        locale === "zh"
+          ? "固定时刻模板至少需要一个有效的 HH:MM 时刻（如 08:00）"
+          : "Scheduled template requires at least one valid HH:MM time",
+      );
+      return;
+    }
+
+    const id = isEditing && initial ? initial.id : `custom:${Date.now().toString(36)}`;
+    const resolvedBase: StrategyTemplate =
+      baseTemplate === "always_rolling" && (activeStart !== "00:00" || activeEnd !== "23:59" || weekdaysOnly)
+        ? "workday_prewarm"
+        : baseTemplate;
+
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(
+        {
+          id,
+          name: trimmedName,
+          builtin: false,
+          baseTemplate: resolvedBase,
+          triggerMode: deriveTriggerMode(resolvedBase),
+          activeStartHhmm: activeStart,
+          activeEndHhmm: activeEnd,
+          weekdaysOnly,
+          scheduledTimes,
+          promptText: promptText.trim() || ".",
+        },
+        syncAccounts,
+      );
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true">
+      <form className="modal-card modal-spacious" onSubmit={(e) => void handleSubmit(e)}>
+        <div className="modal-header-clean">
+          <h3>
+            {isEditing
+              ? locale === "zh"
+                ? "编辑策略模板"
+                : "Edit Strategy Template"
+              : locale === "zh"
+                ? "新建策略模板"
+                : "New Strategy Template"}
+          </h3>
+        </div>
+
+        {error ? (
+          <div className="error-box" role="alert">
+            {error}
+          </div>
+        ) : null}
+
+        <div className="modal-section-stack">
+          <div className="form-grid">
+            <label className="field-label">
+              <span>{locale === "zh" ? "模板名称" : "Template Name"}</span>
+              <input
+                className="field-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={locale === "zh" ? "如：工作日早班 08:30–22:00" : "e.g. Workday 08:30–22:00"}
+                maxLength={48}
+              />
+            </label>
+
+            <label className="field-label">
+              <span>{locale === "zh" ? "触发方式" : "Trigger Mode"}</span>
+              <select
+                className="field-input"
+                value={baseTemplate}
+                onChange={(e) => setBaseTemplate(e.target.value as StrategyTemplate)}
+              >
+                <option value="always_rolling">
+                  {locale === "zh" ? "按时段 / 全天候自动滚动" : "Auto Rolling (Range / 24x7)"}
+                </option>
+                <option value="scheduled_times">
+                  {locale === "zh" ? "每日固定时刻触发" : "Fixed Daily Times"}
+                </option>
+                <option value="notify_only">
+                  {locale === "zh" ? "仅通知不发消息" : "Notify Only"}
+                </option>
+              </select>
+            </label>
+          </div>
+
+          {baseTemplate !== "notify_only" ? (
+            <>
+              {baseTemplate === "scheduled_times" ? (
+                <div className="form-grid">
+                  <label className="field-label">
+                    <span>{locale === "zh" ? "定时触发点 (HH:MM，逗号分隔)" : "Scheduled Times (HH:MM)"}</span>
+                    <input
+                      className="field-input"
+                      value={scheduledRaw}
+                      onChange={(e) => setScheduledRaw(e.target.value)}
+                      placeholder="08:00, 13:30"
+                    />
+                  </label>
+                  <label className="field-label">
+                    <span>{locale === "zh" ? "极简唤醒消息" : "Warmup Prompt"}</span>
+                    <input
+                      className="field-input"
+                      value={promptText}
+                      maxLength={120}
+                      onChange={(e) => setPromptText(e.target.value)}
+                    />
+                  </label>
+                </div>
+              ) : (
+                <>
+                  <TimeSelectPair
+                    activeStart={activeStart}
+                    activeEnd={activeEnd}
+                    locale={locale}
+                    onChangeStart={setActiveStart}
+                    onChangeEnd={setActiveEnd}
+                  />
+                  <label className="field-label">
+                    <span>{locale === "zh" ? "极简唤醒消息" : "Warmup Prompt"}</span>
+                    <input
+                      className="field-input"
+                      value={promptText}
+                      maxLength={120}
+                      onChange={(e) => setPromptText(e.target.value)}
+                    />
+                  </label>
+                </>
+              )}
+
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={weekdaysOnly}
+                  onChange={(e) => setWeekdaysOnly(e.target.checked)}
+                />
+                <span>{locale === "zh" ? "仅工作日自动触发（周末休眠省额度）" : "Weekdays only"}</span>
+              </label>
+            </>
+          ) : (
+            <p className="hint-text">
+              {locale === "zh"
+                ? "此模式只保留余量轮询与重置提醒，不会向官方 CLI 发送激活消息。"
+                : "Quota probing and reset notifications only; no warmup messages will be sent."}
+            </p>
+          )}
+
+          {isEditing && boundCount > 0 ? (
+            <label className="check-row sync-check-row">
+              <input
+                type="checkbox"
+                checked={syncAccounts}
+                onChange={(e) => setSyncAccounts(e.target.checked)}
+              />
+              <span>
+                {locale === "zh"
+                  ? `保存后同步更新当前关联的 ${boundCount} 个账号配置`
+                  : `Sync changes to all ${boundCount} linked accounts`}
+              </span>
+            </label>
+          ) : null}
+        </div>
+
+        <div className="modal-actions">
+          <button type="button" className="pill-btn" disabled={saving} onClick={onClose}>
+            {t.cancelBtn}
+          </button>
+          <button type="submit" className="primary-btn" disabled={saving}>
+            {t.saveBtn}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

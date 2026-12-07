@@ -1148,6 +1148,84 @@ body {
   background: var(--accent-soft);
 }
 
+.modal-spacious {
+  width: min(620px, 94vw);
+  padding: 24px 26px;
+}
+
+.modal-header-clean h3 {
+  margin: 0 0 18px;
+  font-size: 1.08rem;
+}
+
+.modal-section-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.template-select-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.template-preview-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 0.81rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.sync-check-row {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.templates-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px;
+}
+
+.template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.template-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.template-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.template-summary {
+  line-height: 1.5;
+  flex: 1;
+}
+
+.template-card-actions {
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
 .table-sub-muted {
   color: var(--muted);
   font-size: 0.74rem;

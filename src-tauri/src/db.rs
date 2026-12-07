@@ -6,8 +6,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
     AccountProfile, AppSettings, AuditLogEntry, ModelQuotaGroup, ProviderId, PulseProviderState,
-    StrategyTemplate, TokenUsage, TriggerMode,
+    StrategyTemplate, StrategyTemplateRecord, TokenUsage, TriggerMode,
 };
+use crate::templates;
 
 pub struct DbHandle {
     conn: Mutex<Connection>,
@@ -193,6 +194,7 @@ impl DbHandle {
             "ALTER TABLE accounts ADD COLUMN account_email TEXT",
             "ALTER TABLE accounts ADD COLUMN plan_tier TEXT",
             "ALTER TABLE accounts ADD COLUMN quota_groups_json TEXT",
+            "ALTER TABLE accounts ADD COLUMN template_id TEXT",
             "ALTER TABLE accounts ADD COLUMN remaining_percent REAL",
             "ALTER TABLE accounts ADD COLUMN weekly_remaining_percent REAL",
             "ALTER TABLE accounts ADD COLUMN session_healthy INTEGER NOT NULL DEFAULT 1",
@@ -206,6 +208,8 @@ impl DbHandle {
         for sql in alters {
             let _ = conn.execute(sql, []);
         }
+
+        templates::migrate_and_seed_templates(&conn)?;
 
         // 一次性清理早期脚手架预置进既有数据库的 4 个假占位账号及过时占位档位文本（仅执行一次）
         let purged: Option<String> = conn
@@ -301,7 +305,7 @@ impl DbHandle {
                         trigger_mode, template, active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
                         window_duration_minutes, prompt_text, window_started_at, next_reset_at,
                         exhausted, remaining_percent, weekly_remaining_percent, session_healthy,
-                        circuit_broken, circuit_reason, last_warmup_at, last_probe_at
+                        circuit_broken, circuit_reason, last_warmup_at, last_probe_at, template_id
                  FROM accounts ORDER BY provider_id ASC, id ASC",
             )
             .map_err(|e| format!("prepare accounts: {e}"))?;
@@ -324,6 +328,7 @@ impl DbHandle {
                         .as_deref()
                         .and_then(|s| serde_json::from_str(s).ok())
                         .unwrap_or_default(),
+                    template_id: row.get(26)?,
                     trigger_mode: serde_json::from_str(&format!("\"{mode_raw}\"")).unwrap_or(TriggerMode::Auto),
                     template: serde_json::from_str(&format!("\"{tpl_raw}\"")).unwrap_or(StrategyTemplate::AlwaysRolling),
                     active_start_hhmm: row.get(10)?,
@@ -372,13 +377,14 @@ impl DbHandle {
                trigger_mode, template, active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
                window_duration_minutes, prompt_text, window_started_at, next_reset_at,
                exhausted, remaining_percent, weekly_remaining_percent, session_healthy,
-               circuit_broken, circuit_reason, last_warmup_at, last_probe_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+               circuit_broken, circuit_reason, last_warmup_at, last_probe_at, template_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
              ON CONFLICT(id) DO UPDATE SET
                provider_id = excluded.provider_id,
                alias = excluded.alias,
                isolation_dir = excluded.isolation_dir,
                workspace_dir = COALESCE(excluded.workspace_dir, accounts.workspace_dir),
+               template_id = excluded.template_id,
                trigger_mode = excluded.trigger_mode,
                template = excluded.template,
                active_start_hhmm = excluded.active_start_hhmm,
@@ -427,6 +433,7 @@ impl DbHandle {
                 acc.circuit_reason,
                 acc.last_warmup_at,
                 acc.last_probe_at,
+                acc.template_id,
             ],
         )
         .map_err(|e| format!("upsert account: {e}"))?;
@@ -761,5 +768,29 @@ impl DbHandle {
         }
         .map_err(|e| format!("clear logs: {e}"))?;
         Ok(deleted)
+    }
+
+    pub fn list_templates(&self) -> Result<Vec<StrategyTemplateRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        templates::list_templates(&conn)
+    }
+
+    pub fn get_template_by_id(&self, id: &str) -> Result<Option<StrategyTemplateRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        templates::get_template_by_id(&conn, id)
+    }
+
+    pub fn upsert_template(
+        &self,
+        tpl: &StrategyTemplateRecord,
+        sync_accounts: bool,
+    ) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        templates::upsert_custom_template(&mut conn, tpl, sync_accounts)
+    }
+
+    pub fn delete_template(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        templates::delete_custom_template(&conn, id)
     }
 }

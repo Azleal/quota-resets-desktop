@@ -5,6 +5,7 @@ import type {
   AuthSessionInfo,
   DashboardSnapshot,
   ProbeActionResponse,
+  StrategyTemplateRecord,
   TriggerMode,
 } from "../types";
 
@@ -49,6 +50,11 @@ export interface DesktopApi {
   testWebhook(webhookUrl: string): Promise<string>;
   openExternalUrl(url: string): Promise<void>;
   clearAuditLogs(scope?: "all" | "probe" | "operations"): Promise<DashboardSnapshot>;
+  upsertStrategyTemplate(
+    template: StrategyTemplateRecord,
+    syncAccounts?: boolean,
+  ): Promise<DashboardSnapshot>;
+  deleteStrategyTemplate(templateId: string): Promise<DashboardSnapshot>;
 }
 
 export const desktopApi: DesktopApi = {
@@ -82,4 +88,8 @@ export const desktopApi: DesktopApi = {
   },
   clearAuditLogs: (scope = "all") =>
     invoke<DashboardSnapshot>("clear_audit_logs", { scope }),
+  upsertStrategyTemplate: (template, syncAccounts = true) =>
+    invoke<DashboardSnapshot>("upsert_strategy_template", { template, syncAccounts }),
+  deleteStrategyTemplate: (templateId) =>
+    invoke<DashboardSnapshot>("delete_strategy_template", { templateId }),
 };

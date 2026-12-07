@@ -6,7 +6,10 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::db::AuditLogRecord;
 use crate::engine::DesktopEngine;
-use crate::models::{AccountProfile, AppSettings, DashboardSnapshot, TriggerMode};
+use crate::models::{
+    AccountProfile, AppSettings, DashboardSnapshot, ProviderId, StrategyTemplate,
+    StrategyTemplateRecord, TriggerMode,
+};
 use crate::notify::send_webhook;
 use crate::providers::isolation::{
     cleanup_internal_account_dirs, ensure_account_isolation_paths, resolve_account_sandbox_dir,
@@ -68,6 +71,21 @@ pub fn upsert_account(
     account.isolation_dir = resolved_iso;
     account.workspace_dir = resolved_ws;
     account.prompt_text = crate::providers::sanitized_prompt(&account.prompt_text);
+    if account.provider_id == ProviderId::Grok {
+        account.template_id = Some("preset:notify_only".to_string());
+        account.trigger_mode = TriggerMode::Manual;
+        account.template = StrategyTemplate::NotifyOnly;
+    } else if let Some(tid) = account.template_id.clone() {
+        if let Some(tpl) = engine.db.get_template_by_id(&tid)? {
+            account.trigger_mode = tpl.trigger_mode;
+            account.template = tpl.base_template;
+            account.active_start_hhmm = tpl.active_start_hhmm;
+            account.active_end_hhmm = tpl.active_end_hhmm;
+            account.weekdays_only = tpl.weekdays_only;
+            account.scheduled_times = tpl.scheduled_times;
+            account.prompt_text = tpl.prompt_text;
+        }
+    }
     account.account_email = account
         .account_email
         .take()
@@ -339,6 +357,33 @@ pub fn clear_audit_logs(
 ) -> Result<DashboardSnapshot, String> {
     let target_scope = scope.as_deref().unwrap_or("all");
     engine.db.clear_audit_logs(target_scope)?;
+    let _ = app.emit("dashboard-updated", ());
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn upsert_strategy_template(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    template: StrategyTemplateRecord,
+    sync_accounts: Option<bool>,
+) -> Result<DashboardSnapshot, String> {
+    engine
+        .db
+        .upsert_template(&template, sync_accounts.unwrap_or(true))?;
+    refresh_tray_menu(&app, &engine);
+    let _ = app.emit("dashboard-updated", ());
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn delete_strategy_template(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    template_id: String,
+) -> Result<DashboardSnapshot, String> {
+    engine.db.delete_template(&template_id)?;
+    refresh_tray_menu(&app, &engine);
     let _ = app.emit("dashboard-updated", ());
     engine.build_dashboard_snapshot()
 }

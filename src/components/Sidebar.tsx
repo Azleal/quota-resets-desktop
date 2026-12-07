@@ -1,7 +1,14 @@
 import { MESSAGES, type Locale } from "../lib/i18n";
-import { IconChevron, IconDashboard, IconGear, IconList, IconUsers } from "./CardActionIcons";
+import {
+  IconChevron,
+  IconDashboard,
+  IconGear,
+  IconList,
+  IconSliders,
+  IconUsers,
+} from "./CardActionIcons";
 
-export type NavTab = "overview" | "accounts" | "logs" | "settings";
+export type NavTab = "overview" | "accounts" | "templates" | "logs" | "settings";
 
 export interface SidebarProps {
   activeTab: NavTab;
@@ -18,6 +25,7 @@ export interface SidebarProps {
 const NAV_ITEMS = [
   { id: "overview", labelKey: "navOverview", icon: IconDashboard, bottom: false },
   { id: "accounts", labelKey: "navAccounts", icon: IconUsers, bottom: false },
+  { id: "templates", labelKey: "navTemplates", icon: IconSliders, bottom: false },
   { id: "logs", labelKey: "navLogs", icon: IconList, bottom: false },
   { id: "settings", labelKey: "navSettings", icon: IconGear, bottom: true },
 ] as const;

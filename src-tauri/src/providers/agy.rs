@@ -722,6 +722,7 @@ mod tests {
             account_email: None,
             plan_tier: None,
             quota_groups: vec![],
+            template_id: None,
             trigger_mode: crate::models::TriggerMode::Auto,
             template: crate::models::StrategyTemplate::AlwaysRolling,
             active_start_hhmm: "00:00".to_string(),

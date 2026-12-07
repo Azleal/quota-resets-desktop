@@ -8,12 +8,14 @@ import { AccountsPage } from "./pages/AccountsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { OverviewPage } from "./pages/OverviewPage";
+import { TemplatesPage } from "./pages/TemplatesPage";
 import type {
   AccountProfile,
   AccountView,
   AppSettings,
   DashboardSnapshot,
   ProviderId,
+  StrategyTemplateRecord,
   TriggerMode,
 } from "./types";
 
@@ -27,6 +29,7 @@ const EMPTY_BROWSER_SNAPSHOT: DashboardSnapshot = {
     theme: "dark",
   },
   accounts: [],
+  templates: [],
   pulses: [],
   logs: [],
   lastPulseSyncAt: null,
@@ -129,6 +132,16 @@ export function App({ api = desktopApi }: AppProps) {
     setSnapshot(updated);
   }
 
+  async function handleSaveTemplate(tpl: StrategyTemplateRecord, syncAccounts: boolean) {
+    const updated = await api.upsertStrategyTemplate(tpl, syncAccounts);
+    setSnapshot(updated);
+  }
+
+  async function handleDeleteTemplate(id: string) {
+    const updated = await api.deleteStrategyTemplate(id);
+    setSnapshot(updated);
+  }
+
   async function handleTriggerNow(id: string) {
     setBusyAccounts((prev) => ({ ...prev, [id]: "triggering" }));
     try {
@@ -226,6 +239,7 @@ export function App({ api = desktopApi }: AppProps) {
         {tab === "accounts" ? (
           <AccountsPage
             accounts={snapshot.accounts}
+            templates={snapshot.templates}
             locale={locale}
             theme={snapshot.settings.theme}
             onAddAccount={() => {
@@ -237,6 +251,16 @@ export function App({ api = desktopApi }: AppProps) {
               setShowAddModal(true);
             }}
             onDeleteAccount={(id) => void handleDeleteAccount(id)}
+          />
+        ) : null}
+
+        {tab === "templates" ? (
+          <TemplatesPage
+            templates={snapshot.templates}
+            accounts={snapshot.accounts}
+            locale={locale}
+            onSaveTemplate={handleSaveTemplate}
+            onDeleteTemplate={handleDeleteTemplate}
           />
         ) : null}
 
@@ -265,8 +289,10 @@ export function App({ api = desktopApi }: AppProps) {
         <AccountModal
           initial={editingAccount}
           defaultProviderId={modalDefaultVendor}
+          templates={snapshot.templates}
           locale={locale}
           onSave={handleSaveAccount}
+          onManageTemplates={() => setTab("templates")}
           onClose={() => setShowAddModal(false)}
         />
       ) : null}

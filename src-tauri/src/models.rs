@@ -94,6 +94,21 @@ pub struct ModelQuotaGroup {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StrategyTemplateRecord {
+    pub id: String,
+    pub name: String,
+    pub builtin: bool,
+    pub base_template: StrategyTemplate,
+    pub trigger_mode: TriggerMode,
+    pub active_start_hhmm: String,
+    pub active_end_hhmm: String,
+    pub weekdays_only: bool,
+    pub scheduled_times: Vec<String>,
+    pub prompt_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AccountProfile {
     pub id: String,
     pub provider_id: ProviderId,
@@ -103,6 +118,8 @@ pub struct AccountProfile {
     pub account_email: Option<String>,
     pub plan_tier: Option<String>,
     pub quota_groups: Vec<ModelQuotaGroup>,
+    #[serde(default)]
+    pub template_id: Option<String>,
     pub trigger_mode: TriggerMode,
     pub template: StrategyTemplate,
     pub active_start_hhmm: String,
@@ -206,6 +223,7 @@ pub struct AuditLogEntry {
 pub struct DashboardSnapshot {
     pub settings: AppSettings,
     pub accounts: Vec<AccountView>,
+    pub templates: Vec<StrategyTemplateRecord>,
     pub pulses: Vec<PulseProviderState>,
     pub logs: Vec<AuditLogEntry>,
     pub last_pulse_sync_at: Option<String>,

@@ -8,6 +8,7 @@ pub mod providers;
 pub mod pty_auth;
 pub mod pulse;
 pub mod scheduler;
+pub mod templates;
 pub mod tray;
 
 use std::sync::Arc;
@@ -109,6 +110,8 @@ pub fn run() {
             commands::test_webhook,
             commands::open_external_url,
             commands::clear_audit_logs,
+            commands::upsert_strategy_template,
+            commands::delete_strategy_template,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Quota Resets Desktop");

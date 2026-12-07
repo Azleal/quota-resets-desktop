@@ -1,10 +1,12 @@
 import { ProviderIcon } from "../components/ProviderIcon";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
-import type { AccountView } from "../types";
+import { resolveTemplateDisplayName } from "../lib/templateUtils";
+import type { AccountView, StrategyTemplateRecord } from "../types";
 
 export interface AccountsPageProps {
   accounts: AccountView[];
+  templates?: StrategyTemplateRecord[];
   locale: Locale;
   theme?: "dark" | "light";
   onAddAccount: () => void;
@@ -14,6 +16,7 @@ export interface AccountsPageProps {
 
 export function AccountsPage({
   accounts,
+  templates = [],
   locale,
   theme = "dark",
   onAddAccount,
@@ -63,7 +66,8 @@ export function AccountsPage({
                   acc.workspaceDir?.split(/[/\\]/).filter(Boolean).pop() ??
                   acc.isolationDir.split(/[/\\]/).filter(Boolean).pop();
                 const fullWorkspace = acc.workspaceDir ?? acc.isolationDir;
-                const tplText = `${acc.template} (${acc.activeStartHhmm}–${acc.activeEndHhmm})`;
+                const tplName = resolveTemplateDisplayName(acc.templateId, templates, locale);
+                const tplText = `${tplName} (${acc.activeStartHhmm}–${acc.activeEndHhmm})`;
 
                 return (
                   <tr key={acc.id}>

@@ -2,8 +2,8 @@ use chrono::{Duration, FixedOffset, TimeZone, Utc};
 use quota_resets_desktop_lib::db::{AuditLogRecord, DbHandle};
 use quota_resets_desktop_lib::engine::DesktopEngine;
 use quota_resets_desktop_lib::models::{
-    AccountProfile, ProviderId, PulseProviderState, QuotaBucketInfo, StrategyTemplate, TokenUsage,
-    TriggerMode, WindowStatus,
+    AccountProfile, ProviderId, PulseProviderState, QuotaBucketInfo, StrategyTemplate,
+    StrategyTemplateRecord, TokenUsage, TriggerMode, WindowStatus,
 };
 use quota_resets_desktop_lib::notify::send_webhook_with_opts;
 use quota_resets_desktop_lib::providers::isolation::{
@@ -37,6 +37,7 @@ fn make_account(id: &str, provider_id: ProviderId) -> AccountProfile {
         account_email: None,
         plan_tier: None,
         quota_groups: vec![],
+        template_id: None,
         trigger_mode: TriggerMode::Auto,
         template: StrategyTemplate::WorkdayPrewarm,
         active_start_hhmm: "07:30".to_string(),
@@ -1052,4 +1053,42 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
     assert_eq!(remaining[0].action, "warmup_sent");
     assert_eq!(clear_db.clear_audit_logs("all").unwrap(), 1);
     assert!(clear_db.list_logs(10).unwrap().is_empty());
+
+    // Strategy templates CRUD: built-ins seeded, custom creation + sync updates bound accounts, bound template delete fails closed
+    let initial_tpls = clear_db.list_templates().unwrap();
+    assert_eq!(initial_tpls.iter().filter(|t| t.builtin).count(), 4);
+    let custom_tpl = StrategyTemplateRecord {
+        id: "custom:night".to_string(),
+        name: "Night Shift".to_string(),
+        builtin: false,
+        base_template: StrategyTemplate::WorkdayPrewarm,
+        trigger_mode: TriggerMode::Auto,
+        active_start_hhmm: "11:00".to_string(),
+        active_end_hhmm: "23:00".to_string(),
+        weekdays_only: false,
+        scheduled_times: vec![],
+        prompt_text: "hi".to_string(),
+    };
+    clear_db.upsert_template(&custom_tpl, true).unwrap();
+
+    let mut bound_acc = make_account("c-bound", ProviderId::Claude);
+    bound_acc.template_id = Some("custom:night".to_string());
+    clear_db.upsert_account(&bound_acc).unwrap();
+
+    let updated_tpl = StrategyTemplateRecord {
+        active_start_hhmm: "12:00".to_string(),
+        ..custom_tpl.clone()
+    };
+    clear_db.upsert_template(&updated_tpl, true).unwrap();
+    let synced_acc = clear_db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "c-bound")
+        .unwrap();
+    assert_eq!(synced_acc.active_start_hhmm, "12:00");
+    assert!(clear_db.delete_template("custom:night").is_err());
+    assert!(clear_db.delete_template("preset:always_rolling").is_err());
+    clear_db.delete_account("c-bound").unwrap();
+    clear_db.delete_template("custom:night").unwrap();
 }

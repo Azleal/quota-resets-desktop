@@ -57,6 +57,7 @@ impl DesktopEngine {
     pub fn build_dashboard_snapshot(&self) -> Result<DashboardSnapshot, String> {
         let settings = self.db.get_settings()?;
         let accounts = self.db.list_accounts()?;
+        let templates = self.db.list_templates()?;
         let pulses = self.db.list_pulses()?;
         let logs = self.db.list_logs(100)?;
         let last_pulse_sync_at = self.db.get_kv("last_pulse_sync_at")?;
@@ -94,6 +95,7 @@ impl DesktopEngine {
         Ok(DashboardSnapshot {
             settings,
             accounts: account_views,
+            templates,
             pulses,
             logs,
             last_pulse_sync_at,

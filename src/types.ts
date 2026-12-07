@@ -28,6 +28,19 @@ export interface ModelQuotaGroup {
   weekly: QuotaBucketInfo | null;
 }
 
+export interface StrategyTemplateRecord {
+  id: string;
+  name: string;
+  builtin: boolean;
+  baseTemplate: StrategyTemplate;
+  triggerMode: TriggerMode;
+  activeStartHhmm: string;
+  activeEndHhmm: string;
+  weekdaysOnly: boolean;
+  scheduledTimes: string[];
+  promptText: string;
+}
+
 export interface AccountProfile {
   id: string;
   providerId: ProviderId;
@@ -37,6 +50,7 @@ export interface AccountProfile {
   accountEmail: string | null;
   planTier: string | null;
   quotaGroups: ModelQuotaGroup[];
+  templateId: string | null;
   triggerMode: TriggerMode;
   template: StrategyTemplate;
   activeStartHhmm: string;
@@ -120,6 +134,7 @@ export interface ProbeActionResponse {
 export interface DashboardSnapshot {
   settings: AppSettings;
   accounts: AccountView[];
+  templates: StrategyTemplateRecord[];
   pulses: PulseProviderState[];
   logs: AuditLogEntry[];
   lastPulseSyncAt: string | null;

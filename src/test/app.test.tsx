@@ -2,7 +2,12 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { desktopApi, normalizeSafeOfficialUrl, type DesktopApi } from "../lib/tauri";
-import type { AccountProfile, AppSettings, DashboardSnapshot } from "../types";
+import type {
+  AccountProfile,
+  AppSettings,
+  DashboardSnapshot,
+  StrategyTemplateRecord,
+} from "../types";
 
 function makeSnapshot(): DashboardSnapshot {
   return {
@@ -45,6 +50,7 @@ function makeSnapshot(): DashboardSnapshot {
           },
         ],
         triggerMode: "auto",
+        templateId: "preset:always_rolling",
         template: "always_rolling",
         activeStartHhmm: "00:00",
         activeEndHhmm: "23:59",
@@ -119,6 +125,7 @@ function makeSnapshot(): DashboardSnapshot {
           },
         ],
         triggerMode: "auto",
+        templateId: "preset:always_rolling",
         template: "always_rolling",
         activeStartHhmm: "00:00",
         activeEndHhmm: "23:59",
@@ -154,6 +161,7 @@ function makeSnapshot(): DashboardSnapshot {
         planTier: null,
         quotaGroups: [],
         triggerMode: "manual",
+        templateId: "preset:notify_only",
         template: "notify_only",
         activeStartHhmm: "00:00",
         activeEndHhmm: "23:59",
@@ -178,6 +186,44 @@ function makeSnapshot(): DashboardSnapshot {
         isolationEnvVar: null,
         officialDetailUrl: "https://quota-resets.com/providers/grok",
         autoBlockReason: null,
+      },
+    ],
+    templates: [
+      {
+        id: "preset:always_rolling",
+        name: "Always Rolling (24/7)",
+        builtin: true,
+        baseTemplate: "always_rolling",
+        triggerMode: "auto",
+        activeStartHhmm: "00:00",
+        activeEndHhmm: "23:59",
+        weekdaysOnly: false,
+        scheduledTimes: [],
+        promptText: ".",
+      },
+      {
+        id: "preset:workday_prewarm",
+        name: "Workday Pre-warm",
+        builtin: true,
+        baseTemplate: "workday_prewarm",
+        triggerMode: "auto",
+        activeStartHhmm: "07:30",
+        activeEndHhmm: "21:30",
+        weekdaysOnly: true,
+        scheduledTimes: [],
+        promptText: ".",
+      },
+      {
+        id: "preset:notify_only",
+        name: "Notify Only",
+        builtin: true,
+        baseTemplate: "notify_only",
+        triggerMode: "manual",
+        activeStartHhmm: "00:00",
+        activeEndHhmm: "23:59",
+        weekdaysOnly: false,
+        scheduledTimes: [],
+        promptText: ".",
       },
     ],
     pulses: [
@@ -308,6 +354,36 @@ function makeMockApi(): DesktopApi {
       };
       return Promise.resolve(state);
     }),
+    upsertStrategyTemplate: vi.fn((tpl: StrategyTemplateRecord, syncAccounts = true) => {
+      state = {
+        ...state,
+        templates: [...state.templates.filter((item) => item.id !== tpl.id), tpl],
+        accounts: syncAccounts
+          ? state.accounts.map((acc) =>
+              acc.templateId === tpl.id
+                ? {
+                    ...acc,
+                    triggerMode: tpl.triggerMode,
+                    template: tpl.baseTemplate,
+                    activeStartHhmm: tpl.activeStartHhmm,
+                    activeEndHhmm: tpl.activeEndHhmm,
+                    weekdaysOnly: tpl.weekdaysOnly,
+                    scheduledTimes: tpl.scheduledTimes,
+                    promptText: tpl.promptText,
+                  }
+                : acc,
+            )
+          : state.accounts,
+      };
+      return Promise.resolve(state);
+    }),
+    deleteStrategyTemplate: vi.fn((templateId: string) => {
+      state = {
+        ...state,
+        templates: state.templates.filter((item) => item.id !== templateId),
+      };
+      return Promise.resolve(state);
+    }),
   };
 }
 
@@ -435,14 +511,23 @@ describe("Quota Resets Desktop UI & Security", () => {
     fireEvent.click(screen.getByRole("tab", { name: /xAI Grok/ }));
     expect(screen.getByText("Grok Weekly")).toBeInTheDocument();
 
-    // Two distinct non-ASCII aliases added while on Google Antigravity tab default to agy, omit manual tier/dir, use clickable time selects
+    // Two distinct non-ASCII aliases added while on Google Antigravity tab default to agy, omit bloated hints & manual tier/dir, select preset template cleanly
     fireEvent.click(screen.getByRole("tab", { name: /Google Antigravity/ }));
     const callsBeforeAdd = (api.upsertAccount as ReturnType<typeof vi.fn>).mock.calls.length;
     for (const [idx, alias] of ["工作号 2", "个人号 2"].entries()) {
       fireEvent.click(screen.getByRole("button", { name: "+ Add Account" }));
       expect(screen.queryByLabelText(/Isolation Profile/i)).not.toBeInTheDocument();
       expect(screen.queryByLabelText(/Subscription Tier/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Zero Credential Custody/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/deterministic random sandbox workspace/i)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Strategy Template")).toHaveValue("preset:always_rolling");
       if (idx === 0) {
+        fireEvent.change(screen.getByLabelText("Strategy Template"), {
+          target: { value: "preset:workday_prewarm" },
+        });
+        expect(screen.getByText(/07:30–21:30/)).toBeInTheDocument();
+        // Expand optional override and tweak start time via clickable selects
+        fireEvent.click(screen.getByText(/Per-Account Override/i));
         fireEvent.change(screen.getByLabelText("Active Start Hour"), { target: { value: "08" } });
         fireEvent.change(screen.getByLabelText("Active Start Minute"), { target: { value: "30" } });
       }
@@ -455,8 +540,33 @@ describe("Quota Resets Desktop UI & Security", () => {
       upsertMock.mock.calls[callsBeforeAdd + 1]![0].id,
     );
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].providerId).toBe("agy");
-    expect(upsertMock.mock.calls[callsBeforeAdd]![0].template).toBe("always_rolling");
+    expect(upsertMock.mock.calls[callsBeforeAdd]![0].templateId).toBeNull();
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].activeStartHhmm).toBe("08:30");
+    expect(upsertMock.mock.calls[callsBeforeAdd + 1]![0].templateId).toBe("preset:always_rolling");
+
+    // Strategy Templates page allows creating custom templates cleanly without showing irrelevant fields on notify_only
+    fireEvent.click(screen.getByRole("button", { name: "Strategy Templates" }));
+    expect(screen.getByText("Always Rolling (24/7)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "+ New Template" }));
+    fireEvent.change(screen.getByLabelText("Template Name"), {
+      target: { value: "Night Owl Shift" },
+    });
+    fireEvent.change(screen.getByLabelText("Active Start Hour"), { target: { value: "10" } });
+    fireEvent.change(screen.getByLabelText("Active End Hour"), { target: { value: "22" } });
+    fireEvent.change(screen.getByLabelText("Active End Minute"), { target: { value: "00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(api.upsertStrategyTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Night Owl Shift",
+          activeStartHhmm: "10:00",
+          activeEndHhmm: "22:00",
+          builtin: false,
+        }),
+        true,
+      );
+    });
+    expect(await screen.findByText("Night Owl Shift")).toBeInTheDocument();
 
     // Settings is placed last in sidebar nav and exposes horizontal tabs on the right pane
     const navButtons = Array.from(document.querySelectorAll(".sidebar-nav > .nav-item"));
