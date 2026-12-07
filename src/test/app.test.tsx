@@ -4,6 +4,7 @@ import { App } from "../App";
 import { desktopApi, normalizeSafeOfficialUrl, type DesktopApi } from "../lib/tauri";
 import type {
   AccountProfile,
+  AccountView,
   AppSettings,
   DashboardSnapshot,
   StrategyTemplateRecord,
@@ -356,21 +357,26 @@ function makeMockApi(): DesktopApi {
       return Promise.resolve(state);
     }),
     upsertStrategyTemplate: vi.fn((tpl: StrategyTemplateRecord, syncAccounts = true) => {
+      const saved: StrategyTemplateRecord = {
+        ...tpl,
+        modified: tpl.builtin,
+      };
       state = {
         ...state,
-        templates: [...state.templates.filter((item) => item.id !== tpl.id), tpl],
+        templates: [...state.templates.filter((item) => item.id !== saved.id), saved],
         accounts: syncAccounts
           ? state.accounts.map((acc) =>
-              acc.templateId === tpl.id
+              acc.templateId === saved.id
                 ? {
                     ...acc,
-                    triggerMode: tpl.triggerMode,
-                    template: tpl.baseTemplate,
-                    activeStartHhmm: tpl.activeStartHhmm,
-                    activeEndHhmm: tpl.activeEndHhmm,
-                    weekdaysOnly: tpl.weekdaysOnly,
-                    scheduledTimes: tpl.scheduledTimes,
-                    promptText: tpl.promptText,
+                    triggerMode:
+                      acc.triggerMode === "paused" ? "paused" : saved.triggerMode,
+                    template: saved.baseTemplate,
+                    activeStartHhmm: saved.activeStartHhmm,
+                    activeEndHhmm: saved.activeEndHhmm,
+                    weekdaysOnly: saved.weekdaysOnly,
+                    scheduledTimes: saved.scheduledTimes,
+                    promptText: saved.promptText,
                   }
                 : acc,
             )
@@ -382,6 +388,57 @@ function makeMockApi(): DesktopApi {
       state = {
         ...state,
         templates: state.templates.filter((item) => item.id !== templateId),
+      };
+      return Promise.resolve(state);
+    }),
+    resetBuiltinStrategyTemplate: vi.fn((templateId: string, syncAccounts = true) => {
+      const defaults: Record<string, Partial<StrategyTemplateRecord>> = {
+        "preset:workday_prewarm": {
+          activeStartHhmm: "07:30",
+          activeEndHhmm: "21:30",
+          weekdaysOnly: true,
+          scheduledTimes: [],
+          promptText: ".",
+        },
+        "preset:always_rolling": {
+          activeStartHhmm: "00:00",
+          activeEndHhmm: "23:59",
+          weekdaysOnly: false,
+          scheduledTimes: [],
+          promptText: ".",
+        },
+      };
+      const def = defaults[templateId] ?? {};
+      state = {
+        ...state,
+        templates: state.templates.map((item) =>
+          item.id === templateId ? { ...item, ...def, modified: false } : item,
+        ),
+        accounts: syncAccounts
+          ? state.accounts.map((acc) =>
+              acc.templateId === templateId ? { ...acc, ...def } : acc,
+            )
+          : state.accounts,
+      };
+      return Promise.resolve(state);
+    }),
+    reorderAccounts: vi.fn((orderedIds: string[]) => {
+      const byId = new Map(state.accounts.map((a) => [a.id, a]));
+      const reordered = orderedIds
+        .map((id) => byId.get(id))
+        .filter((a): a is AccountView => Boolean(a));
+      const rest = state.accounts.filter((a) => !orderedIds.includes(a.id));
+      state = { ...state, accounts: [...reordered, ...rest] };
+      return Promise.resolve(state);
+    }),
+    setAccountsPaused: vi.fn((ids: string[], paused: boolean) => {
+      state = {
+        ...state,
+        accounts: state.accounts.map((acc) =>
+          ids.includes(acc.id)
+            ? { ...acc, triggerMode: paused ? "paused" : "auto" }
+            : acc,
+        ),
       };
       return Promise.resolve(state);
     }),
@@ -522,11 +579,19 @@ describe("Quota Resets Desktop UI & Security", () => {
       expect(screen.queryByLabelText(/Subscription Tier/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/Zero Credential Custody/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/deterministic random sandbox workspace/i)).not.toBeInTheDocument();
-      expect(screen.getByLabelText("Strategy Template")).toHaveValue("preset:always_rolling");
+      expect(screen.getByRole("combobox", { name: "Strategy Template" })).toHaveAttribute(
+        "data-value",
+        "preset:always_rolling",
+      );
       if (idx === 0) {
-        fireEvent.change(screen.getByLabelText("Strategy Template"), {
-          target: { value: "preset:workday_prewarm" },
-        });
+        // Provider dropdown opens downward custom listbox cleanly
+        fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+        const providerMenu = screen.getByRole("listbox", { name: "Provider" });
+        fireEvent.click(within(providerMenu).getByRole("button", { name: /Google Antigravity/ }));
+
+        fireEvent.click(screen.getByRole("combobox", { name: "Strategy Template" }));
+        const tplMenu = screen.getByRole("listbox", { name: "Strategy Template" });
+        fireEvent.click(within(tplMenu).getByRole("button", { name: /Workday Pre-warm/ }));
         expect(screen.getByText(/07:30–21:30/)).toBeInTheDocument();
         // Expand optional override and tweak start time via clickable selects
         fireEvent.click(screen.getByText(/Per-Account Override/i));
@@ -545,6 +610,36 @@ describe("Quota Resets Desktop UI & Security", () => {
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].templateId).toBeNull();
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].activeStartHhmm).toBe("08:30");
     expect(upsertMock.mock.calls[callsBeforeAdd + 1]![0].templateId).toBe("preset:always_rolling");
+
+    // Overview category multi/single-select pause & resume + simplified reorder mode
+    expect(screen.getByRole("button", { name: "Pause" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("Select AGY Work"));
+    expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await waitFor(() => {
+      expect(api.setAccountsPaused).toHaveBeenCalledWith(["agy-work"], true);
+    });
+    expect(await screen.findByText("Paused")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Select all"));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await waitFor(() => {
+      expect(api.setAccountsPaused).toHaveBeenCalledWith(
+        expect.arrayContaining(["agy-work"]),
+        false,
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Reorder" }));
+    expect(screen.queryByText("Gemini Models")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "AGY Work Move Down" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Order" }));
+    await waitFor(() => {
+      expect(api.reorderAccounts).toHaveBeenCalled();
+    });
+    const reorderedArg = (api.reorderAccounts as ReturnType<typeof vi.fn>).mock.calls[0]![0] as string[];
+    expect(reorderedArg.indexOf("agy-work")).toBeGreaterThan(0);
 
     // Strategy Templates page allows creating custom templates cleanly without showing irrelevant fields on notify_only
     fireEvent.click(screen.getByRole("button", { name: "Strategy Templates" }));
@@ -591,6 +686,16 @@ describe("Quota Resets Desktop UI & Security", () => {
         true,
       );
     });
+
+    // Modified built-in preset can be restored back to factory default
+    const resetButtons = screen.getAllByRole("button", { name: "Reset Default" });
+    const modifiedResetBtn = resetButtons.find((btn) => !(btn as HTMLButtonElement).disabled);
+    expect(modifiedResetBtn).toBeDefined();
+    fireEvent.click(modifiedResetBtn!);
+    await waitFor(() => {
+      expect(api.resetBuiltinStrategyTemplate).toHaveBeenCalledWith("preset:workday_prewarm", true);
+    });
+    expect(screen.getByText(/07:30–21:30/)).toBeInTheDocument();
 
     // Settings is placed last in sidebar nav and exposes horizontal tabs on the right pane
     const navButtons = Array.from(document.querySelectorAll(".sidebar-nav > .nav-item"));

@@ -238,7 +238,12 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
 
     let Some(msg) = target else {
         let lower = stdout.to_ascii_lowercase();
-        if lower.contains("unauthorized") || lower.contains("login") || lower.contains("auth") {
+        if lower.contains("unauthorized")
+            || lower.contains("not logged in")
+            || lower.contains("login required")
+            || lower.contains("please log in")
+            || lower.contains("authentication required")
+        {
             return ProbeOutcome::AuthRequired("Codex CLI 需要先完成登录授权".to_string());
         }
         return ProbeOutcome::Failed("Codex app-server 未返回 account/rateLimits/read 响应".to_string());
@@ -251,7 +256,12 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
             .unwrap_or("Codex RPC error")
             .to_string();
         let lower = err_msg.to_ascii_lowercase();
-        if lower.contains("auth") || lower.contains("login") || lower.contains("unauthorized") {
+        if lower.contains("unauthorized")
+            || lower.contains("not logged in")
+            || lower.contains("login required")
+            || lower.contains("authentication required")
+            || lower.contains("authentication failed")
+        {
             return ProbeOutcome::AuthRequired(err_msg);
         }
         return ProbeOutcome::Failed(err_msg);

@@ -9,6 +9,8 @@ import type {
   StrategyTemplateRecord,
   TriggerMode,
 } from "../types";
+import { CustomSelect } from "./CustomSelect";
+import { ProviderIcon } from "./ProviderIcon";
 import { TimeSelectPair } from "./TimeSelectPair";
 
 export interface AccountModalProps {
@@ -160,21 +162,20 @@ export function AccountModal({
 
         <div className="modal-section-stack">
           <div className="form-grid">
-            <label className="field-label">
+            <div className="field-label">
               <span>{locale === "zh" ? "厂商" : "Provider"}</span>
-              <select
-                className="field-input"
+              <CustomSelect
+                ariaLabel={locale === "zh" ? "厂商" : "Provider"}
                 value={providerId}
                 disabled={Boolean(initial)}
-                onChange={(e) => setProviderId(e.target.value as ProviderId)}
-              >
-                {PROVIDER_META_LIST.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.displayName}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={PROVIDER_META_LIST.map((p) => ({
+                  value: p.id,
+                  label: p.displayName,
+                  leading: <ProviderIcon providerId={p.id} size={14} />,
+                }))}
+                onChange={(val) => setProviderId(val as ProviderId)}
+              />
+            </div>
 
             <label className="field-label">
               <span>{locale === "zh" ? "备注名称" : "Account Alias"}</span>
@@ -205,23 +206,22 @@ export function AccountModal({
                     </button>
                   ) : null}
                 </div>
-                <select
-                  className="field-input"
-                  aria-label={locale === "zh" ? "应用策略模板" : "Strategy Template"}
+                <CustomSelect
+                  ariaLabel={locale === "zh" ? "应用策略模板" : "Strategy Template"}
                   value={selectedTemplateId}
-                  onChange={(e) => selectTemplate(e.target.value)}
-                >
-                  {templates.map((tpl) => (
-                    <option key={tpl.id} value={tpl.id}>
-                      {tpl.name}
-                    </option>
-                  ))}
-                  {!selectedTemplateId ? (
-                    <option value="">
-                      {locale === "zh" ? "单账号自定义规则" : "Custom Per-Account Override"}
-                    </option>
-                  ) : null}
-                </select>
+                  options={[
+                    ...templates.map((tpl) => ({ value: tpl.id, label: tpl.name })),
+                    ...(!selectedTemplateId
+                      ? [
+                          {
+                            value: "",
+                            label: locale === "zh" ? "单账号自定义规则" : "Custom Per-Account Override",
+                          },
+                        ]
+                      : []),
+                  ]}
+                  onChange={selectTemplate}
+                />
               </div>
 
               <div className="template-preview-box">{rulePreview}</div>

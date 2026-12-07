@@ -67,6 +67,44 @@ fn serialize_enum_str<T: serde::Serialize>(val: &T) -> Result<String, String> {
     Ok(raw.trim_matches('"').to_string())
 }
 
+fn find_builtin_preset(id: &str) -> Option<&'static BuiltinPreset> {
+    BUILTIN_PRESETS.iter().find(|p| p.id == id)
+}
+
+fn preset_to_record(p: &BuiltinPreset) -> StrategyTemplateRecord {
+    StrategyTemplateRecord {
+        id: p.id.to_string(),
+        name: p.name.to_string(),
+        builtin: true,
+        modified: false,
+        base_template: p.base,
+        trigger_mode: p.mode,
+        active_start_hhmm: p.start.to_string(),
+        active_end_hhmm: p.end.to_string(),
+        weekdays_only: p.weekdays,
+        scheduled_times: serde_json::from_str(p.scheduled_json).unwrap_or_default(),
+        prompt_text: ".".to_string(),
+    }
+}
+
+fn is_preset_modified(rec: &StrategyTemplateRecord) -> bool {
+    if !rec.builtin {
+        return false;
+    }
+    let Some(preset) = find_builtin_preset(&rec.id) else {
+        return false;
+    };
+    let def = preset_to_record(preset);
+    rec.name != def.name
+        || rec.base_template != def.base_template
+        || rec.trigger_mode != def.trigger_mode
+        || rec.active_start_hhmm != def.active_start_hhmm
+        || rec.active_end_hhmm != def.active_end_hhmm
+        || rec.weekdays_only != def.weekdays_only
+        || rec.scheduled_times != def.scheduled_times
+        || rec.prompt_text != def.prompt_text
+}
+
 pub fn migrate_and_seed_templates(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "
@@ -136,10 +174,11 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StrategyTemplateRecord> 
     let base_raw: String = row.get(3)?;
     let mode_raw: String = row.get(4)?;
     let sched_raw: String = row.get(8)?;
-    Ok(StrategyTemplateRecord {
+    let mut rec = StrategyTemplateRecord {
         id: row.get(0)?,
         name: row.get(1)?,
         builtin: row.get::<_, i64>(2)? != 0,
+        modified: false,
         base_template: serde_json::from_str(&format!("\"{base_raw}\""))
             .unwrap_or(StrategyTemplate::AlwaysRolling),
         trigger_mode: serde_json::from_str(&format!("\"{mode_raw}\"")).unwrap_or(TriggerMode::Auto),
@@ -148,7 +187,9 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StrategyTemplateRecord> 
         weekdays_only: row.get::<_, i64>(7)? != 0,
         scheduled_times: serde_json::from_str(&sched_raw).unwrap_or_default(),
         prompt_text: row.get(9)?,
-    })
+    };
+    rec.modified = is_preset_modified(&rec);
+    Ok(rec)
 }
 
 pub fn list_templates(conn: &Connection) -> Result<Vec<StrategyTemplateRecord>, String> {
@@ -239,14 +280,14 @@ pub fn upsert_template(
     if sync_accounts {
         tx.execute(
             "UPDATE accounts SET
-               trigger_mode = ?2,
+               trigger_mode = CASE WHEN trigger_mode = 'paused' THEN 'paused' ELSE ?2 END,
                template = ?3,
                active_start_hhmm = ?4,
                active_end_hhmm = ?5,
                weekdays_only = ?6,
                scheduled_times_json = ?7,
                prompt_text = ?8
-             WHERE template_id = ?1",
+             WHERE template_id = ?1 AND provider_id != 'grok'",
             params![
                 id,
                 mode_str,
@@ -263,6 +304,18 @@ pub fn upsert_template(
 
     tx.commit().map_err(|e| format!("commit template: {e}"))?;
     Ok(())
+}
+
+pub fn reset_builtin_template(
+    conn: &mut Connection,
+    id: &str,
+    sync_accounts: bool,
+) -> Result<(), String> {
+    let Some(preset) = find_builtin_preset(id.trim()) else {
+        return Err("未找到对应的内置策略模板".to_string());
+    };
+    let def = preset_to_record(preset);
+    upsert_template(conn, &def, sync_accounts)
 }
 
 pub fn delete_custom_template(conn: &Connection, id: &str) -> Result<(), String> {

@@ -143,6 +143,35 @@ export function App({ api = desktopApi }: AppProps) {
     setSnapshot(updated);
   }
 
+  async function handleResetTemplate(id: string, syncAccounts: boolean) {
+    const updated = await api.resetBuiltinStrategyTemplate(id, syncAccounts);
+    setSnapshot(updated);
+    showToast(
+      locale === "zh"
+        ? "已恢复内置模板默认配置"
+        : "Built-in template restored to defaults",
+    );
+  }
+
+  async function handleSetAccountsPaused(ids: string[], paused: boolean) {
+    const updated = await api.setAccountsPaused(ids, paused);
+    setSnapshot(updated);
+    showToast(
+      locale === "zh"
+        ? paused
+          ? `已暂停 ${ids.length} 个账号运行`
+          : `已恢复 ${ids.length} 个账号运行`
+        : paused
+          ? `Paused ${ids.length} account(s)`
+          : `Resumed ${ids.length} account(s)`,
+    );
+  }
+
+  async function handleReorderAccounts(orderedIds: string[]) {
+    const updated = await api.reorderAccounts(orderedIds);
+    setSnapshot(updated);
+  }
+
   async function handleTriggerNow(id: string) {
     setBusyAccounts((prev) => ({ ...prev, [id]: "triggering" }));
     try {
@@ -234,6 +263,8 @@ export function App({ api = desktopApi }: AppProps) {
               setModalDefaultVendor(vendor);
               setShowAddModal(true);
             }}
+            onSetAccountsPaused={handleSetAccountsPaused}
+            onReorderAccounts={handleReorderAccounts}
           />
         ) : null}
 
@@ -262,6 +293,7 @@ export function App({ api = desktopApi }: AppProps) {
             locale={locale}
             onSaveTemplate={handleSaveTemplate}
             onDeleteTemplate={handleDeleteTemplate}
+            onResetTemplate={handleResetTemplate}
           />
         ) : null}
 

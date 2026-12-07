@@ -389,6 +389,49 @@ pub fn delete_strategy_template(
 }
 
 #[tauri::command]
+pub fn reset_builtin_strategy_template(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    template_id: String,
+    sync_accounts: Option<bool>,
+) -> Result<DashboardSnapshot, String> {
+    engine
+        .db
+        .reset_builtin_template(&template_id, sync_accounts.unwrap_or(true))?;
+    refresh_tray_menu(&app, &engine);
+    let _ = app.emit("dashboard-updated", ());
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn reorder_accounts(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    account_ids: Vec<String>,
+) -> Result<DashboardSnapshot, String> {
+    engine.db.reorder_accounts(&account_ids)?;
+    refresh_tray_menu(&app, &engine);
+    let _ = app.emit("dashboard-updated", ());
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
+pub fn set_accounts_paused(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    account_ids: Vec<String>,
+    paused: bool,
+) -> Result<DashboardSnapshot, String> {
+    if account_ids.is_empty() {
+        return Err("请至少选择一个账号".to_string());
+    }
+    engine.db.set_accounts_paused(&account_ids, paused)?;
+    refresh_tray_menu(&app, &engine);
+    let _ = app.emit("dashboard-updated", ());
+    engine.build_dashboard_snapshot()
+}
+
+#[tauri::command]
 pub fn open_audit_log_dir(
     app: AppHandle,
     engine: State<'_, Arc<DesktopEngine>>,

@@ -37,7 +37,7 @@ export function AccountsPage({
         </button>
       </header>
 
-      <div className="panel-card table-panel-card">
+      <div className="panel-card table-panel-card accounts-panel-card">
         <div className="table-scroll-wrap">
           <table className="data-table fixed-table accounts-table">
             <colgroup>

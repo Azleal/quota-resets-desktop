@@ -75,6 +75,14 @@ const ZH = {
   tplAlways: "全天候即刻滚动（推荐）",
   tplScheduled: "每日固定时刻触发",
   tplNotifyOnly: "仅通知不发消息",
+  resetDefaultBtn: "恢复默认",
+  reorderBtn: "调整顺序",
+  reorderDoneBtn: "保存顺序",
+  reorderHint: "拖拽行或点击上下箭头调整顺序，已简化非必要字段以便识别",
+  selectAllInCategory: "全选本分类",
+  pauseSelectedBtn: "暂停运行",
+  resumeSelectedBtn: "恢复运行",
+  statusPausedBadge: "已暂停",
 } as const;
 
 export type MsgKey = keyof typeof ZH;
@@ -154,6 +162,14 @@ const EN: Record<MsgKey, string> = {
   tplAlways: "Always Rolling (24/7 Recommended)",
   tplScheduled: "Fixed Daily Times",
   tplNotifyOnly: "Notify Only",
+  resetDefaultBtn: "Reset Default",
+  reorderBtn: "Reorder",
+  reorderDoneBtn: "Save Order",
+  reorderHint: "Drag rows or use arrow controls to reorder; metrics hidden for quick scanning",
+  selectAllInCategory: "Select all",
+  pauseSelectedBtn: "Pause",
+  resumeSelectedBtn: "Resume",
+  statusPausedBadge: "Paused",
 };
 
 export const MESSAGES: Record<Locale, Record<MsgKey, string>> = { zh: ZH, en: EN };

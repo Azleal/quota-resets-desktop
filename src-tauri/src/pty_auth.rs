@@ -356,18 +356,33 @@ pub struct ProbeStepState {
     pub usage_seen_elapsed: Option<Duration>,
 }
 
+fn recent_screen_tail(snapshot: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = snapshot
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(max_lines)
+        .collect();
+    lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+}
+
 /// 纯函数决策后台 `/usage` PTY 探针状态转换，支持可选前置指令（如 AGY 先 `/clear` 刷新顶部账号档位）。
 pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepAction {
     let lower = snapshot.to_ascii_lowercase();
+    let recent_lower = recent_screen_tail(snapshot, 40).to_ascii_lowercase();
+    let saw_interactive = lower.contains("models & quota")
+        || lower.contains("auto mode:")
+        || lower.contains("? for shortcuts")
+        || lower.contains("type your message");
 
-    if lower.contains("please run /login")
-        || lower.contains("please log in")
-        || lower.contains("authentication required")
-        || lower.contains("launch the cli without arguments to sign in")
-        || ((lower.contains("not logged in") || lower.contains("not signed in"))
-            && state.elapsed >= Duration::from_secs(3)
-            && !lower.contains("models & quota")
-            && !lower.contains("? for shortcuts"))
+    if recent_lower.contains("please run /login")
+        || recent_lower.contains("please log in")
+        || recent_lower.contains("authentication required")
+        || ((recent_lower.contains("not logged in")
+            || recent_lower.contains("not signed in")
+            || recent_lower.contains("launch the cli without arguments to sign in"))
+            && state.elapsed >= Duration::from_secs(6)
+            && !saw_interactive)
     {
         return ProbeStepAction::AuthAbort;
     }

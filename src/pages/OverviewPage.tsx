@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AccountCard } from "../components/AccountCard";
+import { AccountReorderList } from "../components/AccountReorderList";
 import { ProviderIcon } from "../components/ProviderIcon";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_LIST, PROVIDER_META_MAP } from "../lib/providers";
@@ -17,22 +18,21 @@ export interface OverviewPageProps {
   onRenameAlias: (account: AccountView, nextAlias: string) => void | Promise<void>;
   onResetBreaker: (accountId: string) => void;
   onAddAccount: (defaultVendor: ProviderId) => void;
+  onSetAccountsPaused: (accountIds: string[], paused: boolean) => Promise<void>;
+  onReorderAccounts: (orderedAccountIds: string[]) => Promise<void>;
 }
 
-const MODE_HINTS: Record<Locale, Record<TriggerMode, string>> = {
-  zh: {
-    auto: "自动激活：按各账号配置的时段与策略，在恢复 100% / 未开窗时自动触发",
-    scheduled: "定时激活：忽略滚动余量触发，仅按各账号配置的固定时刻 HH:MM 触发",
-    manual: "仅手动：暂停所有后台自动激活，仅保留余量轮询监控",
-    paused: "已暂停：全局暂停所有自动触发行为",
-  },
-  en: {
-    auto: "Auto: automatically activates accounts when full/ready inside configured schedule",
-    scheduled: "Scheduled: triggers only at each account's configured fixed HH:MM times",
-    manual: "Manual: disables background auto-activation while keeping quota probing active",
-    paused: "Paused: globally suspends all automatic triggers",
-  },
-};
+function mergeCategoryOrder(
+  allAccounts: AccountView[],
+  activeVendor: ProviderId,
+  orderedVendorIds: string[],
+): string[] {
+  const vendorQueue = [...orderedVendorIds];
+  return allAccounts.map((acc) => {
+    if (acc.providerId !== activeVendor) return acc.id;
+    return vendorQueue.shift() ?? acc.id;
+  });
+}
 
 export function OverviewPage({
   snapshot,
@@ -46,6 +46,8 @@ export function OverviewPage({
   onRenameAlias,
   onResetBreaker,
   onAddAccount,
+  onSetAccountsPaused,
+  onReorderAccounts,
 }: OverviewPageProps) {
   const [activeVendor, setActiveVendor] = useState<ProviderId>(() => {
     const firstActive = PROVIDER_META_LIST.find((m) =>
@@ -53,10 +55,72 @@ export function OverviewPage({
     );
     return firstActive?.id ?? PROVIDER_META_LIST[0]!.id;
   });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isReordering, setIsReordering] = useState(false);
+  const [draftOrderIds, setDraftOrderIds] = useState<string[]>([]);
+  const [busyBatch, setBusyBatch] = useState(false);
   const t = MESSAGES[locale];
 
   const activeMeta = PROVIDER_META_MAP[activeVendor];
   const visibleAccounts = snapshot.accounts.filter((a) => a.providerId === activeVendor);
+  const visibleIdSet = new Set(visibleAccounts.map((a) => a.id));
+  const selectedVisibleIds = selectedIds.filter((id) => visibleIdSet.has(id));
+  const allVisibleSelected =
+    visibleAccounts.length > 0 && selectedVisibleIds.length === visibleAccounts.length;
+  const isGlobalPaused = snapshot.settings.globalMode === "paused";
+
+  const reorderAccounts = isReordering
+    ? draftOrderIds
+        .map((id) => visibleAccounts.find((a) => a.id === id))
+        .filter((a): a is AccountView => Boolean(a))
+        .concat(visibleAccounts.filter((a) => !draftOrderIds.includes(a.id)))
+    : visibleAccounts;
+
+  function switchVendor(nextVendor: ProviderId) {
+    setActiveVendor(nextVendor);
+    setSelectedIds([]);
+    setIsReordering(false);
+  }
+
+  function toggleSelect(accountId: string) {
+    setSelectedIds((prev) =>
+      prev.includes(accountId) ? prev.filter((id) => id !== accountId) : [...prev, accountId],
+    );
+  }
+
+  function toggleSelectAllInCategory() {
+    if (allVisibleSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(visibleAccounts.map((a) => a.id));
+    }
+  }
+
+  async function runBatchPause(paused: boolean) {
+    if (selectedVisibleIds.length === 0) return;
+    setBusyBatch(true);
+    try {
+      await onSetAccountsPaused(selectedVisibleIds, paused);
+      setSelectedIds([]);
+    } finally {
+      setBusyBatch(false);
+    }
+  }
+
+  async function saveReorder() {
+    setBusyBatch(true);
+    try {
+      const merged = mergeCategoryOrder(
+        snapshot.accounts,
+        activeVendor,
+        reorderAccounts.map((a) => a.id),
+      );
+      await onReorderAccounts(merged);
+      setIsReordering(false);
+    } finally {
+      setBusyBatch(false);
+    }
+  }
 
   return (
     <div className="page-wrap">
@@ -70,6 +134,30 @@ export function OverviewPage({
           </p>
         </div>
         <div className="btn-row">
+          <button
+            type="button"
+            className={`pill-btn ${isGlobalPaused ? "danger active" : ""}`}
+            aria-pressed={isGlobalPaused}
+            data-tooltip={
+              isGlobalPaused
+                ? locale === "zh"
+                  ? "全局自动激活已暂停，点击恢复全局自动运行"
+                  : "Global auto-activation paused — click to resume"
+                : locale === "zh"
+                  ? "全局自动化运行中，点击可一键全局暂停所有自动触发"
+                  : "Global automation active — click to pause all"
+            }
+            data-tooltip-align="right"
+            onClick={() => onSetGlobalMode(isGlobalPaused ? "auto" : "paused")}
+          >
+            {isGlobalPaused
+              ? locale === "zh"
+                ? "全局已暂停（点击恢复）"
+                : "Global Paused (Resume)"
+              : locale === "zh"
+                ? "全局运行中"
+                : "Global Active"}
+          </button>
           <button type="button" className="primary-btn" onClick={() => onAddAccount(activeVendor)}>
             {t.addAccountBtn}
           </button>
@@ -89,7 +177,7 @@ export function OverviewPage({
                 role="tab"
                 aria-selected={isActive}
                 className={`vendor-tab ${isActive ? "active" : ""}`}
-                onClick={() => setActiveVendor(p.id)}
+                onClick={() => switchVendor(p.id)}
               >
                 <ProviderIcon providerId={p.id} color={accent} size={15} />
                 <span>{p.displayName}</span>
@@ -98,30 +186,83 @@ export function OverviewPage({
             );
           })}
         </div>
-
-        <div className="btn-row" role="group" aria-label="Global Mode">
-          {(
-            [
-              ["auto", t.modeAuto],
-              ["scheduled", t.modeScheduled],
-              ["manual", t.modeManual],
-              ["paused", t.modePaused],
-            ] as const
-          ).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              className={`pill-btn compact ${snapshot.settings.globalMode === mode ? "active" : ""}`}
-              aria-pressed={snapshot.settings.globalMode === mode}
-              data-tooltip={MODE_HINTS[locale][mode]}
-              data-tooltip-align="right"
-              onClick={() => onSetGlobalMode(mode)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
       </div>
+
+      {visibleAccounts.length > 0 ? (
+        <div className="category-action-bar">
+          {isReordering ? (
+            <>
+              <span className="hint-text">{t.reorderHint}</span>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="pill-btn compact"
+                  disabled={busyBatch}
+                  onClick={() => setIsReordering(false)}
+                >
+                  {t.cancelBtn}
+                </button>
+                <button
+                  type="button"
+                  className="primary-btn compact"
+                  disabled={busyBatch}
+                  onClick={() => void saveReorder()}
+                >
+                  {t.reorderDoneBtn}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <label className="check-row category-select-all">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAllInCategory}
+                />
+                <span>
+                  {t.selectAllInCategory}
+                  {selectedVisibleIds.length > 0
+                    ? locale === "zh"
+                      ? `（已选 ${selectedVisibleIds.length}）`
+                      : ` (${selectedVisibleIds.length} selected)`
+                    : ""}
+                </span>
+              </label>
+
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="pill-btn compact"
+                  disabled={selectedVisibleIds.length === 0 || busyBatch}
+                  onClick={() => void runBatchPause(true)}
+                >
+                  {t.pauseSelectedBtn}
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn compact"
+                  disabled={selectedVisibleIds.length === 0 || busyBatch}
+                  onClick={() => void runBatchPause(false)}
+                >
+                  {t.resumeSelectedBtn}
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn compact"
+                  disabled={visibleAccounts.length < 2 || busyBatch}
+                  onClick={() => {
+                    setDraftOrderIds(visibleAccounts.map((a) => a.id));
+                    setIsReordering(true);
+                  }}
+                >
+                  {t.reorderBtn}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      ) : null}
 
       {visibleAccounts.length === 0 ? (
         <div className="panel-card empty-state-card">
@@ -131,6 +272,13 @@ export function OverviewPage({
               : `No ${activeMeta.displayName} accounts configured yet. Click "${t.addAccountBtn}" to add one.`}
           </p>
         </div>
+      ) : isReordering ? (
+        <AccountReorderList
+          accounts={reorderAccounts}
+          locale={locale}
+          theme={snapshot.settings.theme}
+          onChangeOrder={setDraftOrderIds}
+        />
       ) : (
         <div className="accounts-stack">
           {visibleAccounts.map((acc) => (
@@ -140,6 +288,8 @@ export function OverviewPage({
               locale={locale}
               theme={snapshot.settings.theme}
               busyAction={busyAccounts[acc.id] ?? null}
+              selected={selectedVisibleIds.includes(acc.id)}
+              onToggleSelect={toggleSelect}
               onTriggerNow={onTriggerNow}
               onProbeUsage={onProbeUsage}
               onStartAuth={onStartAuth}

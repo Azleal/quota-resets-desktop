@@ -32,6 +32,7 @@ export interface StrategyTemplateRecord {
   id: string;
   name: string;
   builtin: boolean;
+  modified?: boolean;
   baseTemplate: StrategyTemplate;
   triggerMode: TriggerMode;
   activeStartHhmm: string;

@@ -384,12 +384,28 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
     };
     let lower_sec = section.to_ascii_lowercase();
 
-    if !lower_sec.contains("models & quota")
-        && !lower_all.contains("auto mode:")
-        && (lower_all.contains("not signed in")
-            || lower_all.contains("please sign in")
-            || lower_all.contains("launch the cli without arguments to sign in")
-            || lower_all.contains("not logged in"))
+    let tail_lower: String = cleaned
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(35)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase();
+
+    let saw_interactive = lower_sec.contains("models & quota")
+        || lower_all.contains("auto mode:")
+        || lower_all.contains("? for shortcuts")
+        || lower_all.contains("type your message");
+
+    if !saw_interactive
+        && (tail_lower.contains("not signed in")
+            || tail_lower.contains("please sign in")
+            || tail_lower.contains("launch the cli without arguments to sign in")
+            || tail_lower.contains("not logged in"))
     {
         return ProbeOutcome::AuthRequired("AGY CLI 需要先完成登录授权".to_string());
     }

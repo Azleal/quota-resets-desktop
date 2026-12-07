@@ -24,11 +24,14 @@ use crate::scheduler::{
     should_trigger_group_bucket, slugify_group, AutoDecision,
 };
 
+const AUTH_FAIL_STREAK_THRESHOLD: u32 = 3;
+
 pub struct DesktopEngine {
     pub db: Arc<DbHandle>,
     pub http: reqwest::Client,
     pub sandbox_root: PathBuf,
     account_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    auth_fail_streaks: Mutex<HashMap<String, u32>>,
 }
 
 impl DesktopEngine {
@@ -38,6 +41,24 @@ impl DesktopEngine {
             http,
             sandbox_root,
             account_locks: Mutex::new(HashMap::new()),
+            auth_fail_streaks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn record_auth_failure_and_should_invalidate(&self, acc: &AccountProfile) -> bool {
+        let mut streaks = self
+            .auth_fail_streaks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let count = streaks.entry(acc.id.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+        let previously_healthy = acc.session_healthy && acc.last_probe_at.is_some();
+        !previously_healthy || *count >= AUTH_FAIL_STREAK_THRESHOLD
+    }
+
+    pub fn reset_auth_failure_streak(&self, account_id: &str) {
+        if let Ok(mut streaks) = self.auth_fail_streaks.lock() {
+            streaks.remove(account_id);
         }
     }
 
@@ -203,7 +224,10 @@ impl DesktopEngine {
         let accounts = self.db.list_accounts()?;
         for acc in accounts {
             let adapter = get_adapter(acc.provider_id);
-            if !adapter.supports_auto_warmup() || acc.circuit_broken {
+            if !adapter.supports_auto_warmup()
+                || acc.circuit_broken
+                || matches!(acc.trigger_mode, crate::models::TriggerMode::Paused)
+            {
                 continue;
             }
             let _ = self.probe_and_maybe_warmup(app, &acc.id).await;
@@ -501,7 +525,17 @@ impl DesktopEngine {
                 );
                 let (reason_text, exhausted, keep_lock, session_healthy) = match class {
                     FailureClass::AuthRequired => {
-                        ("CLI 需要重新授权登录".to_string(), false, false, false)
+                        let invalidate = self.record_auth_failure_and_should_invalidate(acc);
+                        if invalidate {
+                            ("CLI 需要重新授权登录".to_string(), false, false, false)
+                        } else {
+                            (
+                                format!("单次鉴权状态波动，待复核: {detail}"),
+                                false,
+                                false,
+                                true,
+                            )
+                        }
                     }
                     FailureClass::RateLimited => (
                         "仍处于官方限流中，已熔断等待下次 Reset".to_string(),
@@ -660,6 +694,7 @@ impl DesktopEngine {
                 let future_reset = next_reset_at
                     .as_deref()
                     .filter(|raw| parse_rfc3339_utc(Some(raw)).map(|d| d > now).unwrap_or(false));
+                self.reset_auth_failure_streak(&acc.id);
                 let _ = self.db.record_probe_result(
                     &acc.id,
                     *exhausted,
@@ -684,29 +719,40 @@ impl DesktopEngine {
                 });
             }
             ProbeOutcome::AuthRequired(msg) => {
-                let _ = self.db.record_probe_result(
-                    &acc.id,
-                    false,
-                    None,
-                    None,
-                    None,
-                    false,
-                    &now_iso,
-                    None,
-                    None,
-                    &[],
-                );
+                let invalidate = self.record_auth_failure_and_should_invalidate(acc);
+                if invalidate {
+                    let _ = self.db.record_probe_result(
+                        &acc.id,
+                        false,
+                        None,
+                        None,
+                        None,
+                        false,
+                        &now_iso,
+                        None,
+                        None,
+                        &[],
+                    );
+                }
+                let warn_msg;
+                let (log_outcome, log_msg): (&str, &str) = if invalidate {
+                    ("error", msg.as_str())
+                } else {
+                    warn_msg = format!("单次鉴权探测波动（已保留原健康会话，待后续复核）: {msg}");
+                    ("warn", warn_msg.as_str())
+                };
                 let _ = self.db.append_log_record(&AuditLogRecord {
                     account_id: Some(&acc.id),
                     provider_id: acc.provider_id,
                     action: "probe",
-                    outcome: "error",
-                    message: msg,
+                    outcome: log_outcome,
+                    message: log_msg,
                     duration_ms: Some(elapsed_ms),
                     ..Default::default()
                 });
             }
             ProbeOutcome::RateLimited(msg) => {
+                self.reset_auth_failure_streak(&acc.id);
                 let _ = self.db.record_probe_result(
                     &acc.id,
                     true,

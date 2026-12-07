@@ -2,6 +2,7 @@ pub mod audit_file;
 pub mod cli_runner;
 pub mod commands;
 pub mod db;
+pub mod db_accounts;
 pub mod engine;
 pub mod models;
 pub mod notify;
@@ -113,6 +114,9 @@ pub fn run() {
             commands::clear_audit_logs,
             commands::upsert_strategy_template,
             commands::delete_strategy_template,
+            commands::reset_builtin_strategy_template,
+            commands::reorder_accounts,
+            commands::set_accounts_paused,
             commands::open_audit_log_dir,
         ])
         .build(tauri::generate_context!())

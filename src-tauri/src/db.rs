@@ -5,10 +5,12 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::audit_file;
+use crate::db_accounts;
 use crate::models::{
     AccountProfile, AppSettings, AuditLogEntry, ModelQuotaGroup, ProviderId, PulseProviderState,
     StrategyTemplate, StrategyTemplateRecord, TokenUsage, TriggerMode,
 };
+use crate::pulse;
 use crate::templates;
 
 pub struct DbHandle {
@@ -162,7 +164,8 @@ impl DbHandle {
               circuit_broken INTEGER NOT NULL DEFAULT 0,
               circuit_reason TEXT,
               last_warmup_at TEXT,
-              last_probe_at TEXT
+              last_probe_at TEXT,
+              sort_order INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS idempotency_locks (
               window_key TEXT PRIMARY KEY,
@@ -214,12 +217,14 @@ impl DbHandle {
             "ALTER TABLE audit_logs ADD COLUMN total_tokens INTEGER",
             "ALTER TABLE audit_logs ADD COLUMN cost_usd REAL",
             "ALTER TABLE audit_logs ADD COLUMN remaining_percent REAL",
+            "ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
         ];
         for sql in alters {
             let _ = conn.execute(sql, []);
         }
 
         templates::migrate_and_seed_templates(&conn)?;
+        db_accounts::backfill_initial_sort_order(&conn)?;
 
         // 一次性清理早期脚手架预置进既有数据库的 4 个假占位账号及过时占位档位文本（仅执行一次）
         let purged: Option<String> = conn
@@ -316,7 +321,7 @@ impl DbHandle {
                         window_duration_minutes, prompt_text, window_started_at, next_reset_at,
                         exhausted, remaining_percent, weekly_remaining_percent, session_healthy,
                         circuit_broken, circuit_reason, last_warmup_at, last_probe_at, template_id
-                 FROM accounts ORDER BY provider_id ASC, id ASC",
+                 FROM accounts ORDER BY sort_order ASC, provider_id ASC, rowid ASC",
             )
             .map_err(|e| format!("prepare accounts: {e}"))?;
         let rows = stmt
@@ -387,8 +392,8 @@ impl DbHandle {
                trigger_mode, template, active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
                window_duration_minutes, prompt_text, window_started_at, next_reset_at,
                exhausted, remaining_percent, weekly_remaining_percent, session_healthy,
-               circuit_broken, circuit_reason, last_warmup_at, last_probe_at, template_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+               circuit_broken, circuit_reason, last_warmup_at, last_probe_at, template_id, sort_order
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, COALESCE((SELECT MAX(sort_order) FROM accounts), 0) + 1)
              ON CONFLICT(id) DO UPDATE SET
                provider_id = excluded.provider_id,
                alias = excluded.alias,
@@ -635,69 +640,12 @@ impl DbHandle {
 
     pub fn save_pulses(&self, pulses: &[PulseProviderState]) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let tx = conn.transaction().map_err(|e| format!("pulse tx: {e}"))?;
-        for p in pulses {
-            tx.execute(
-                "INSERT INTO pulse_cache (
-                   provider_id, display_name, latest_reset_id, latest_reset_at, reset_type,
-                   latest_event_at, latest_event_kind, outage_status, detail_url
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(provider_id) DO UPDATE SET
-                   display_name = excluded.display_name,
-                   latest_reset_id = excluded.latest_reset_id,
-                   latest_reset_at = excluded.latest_reset_at,
-                   reset_type = excluded.reset_type,
-                   latest_event_at = excluded.latest_event_at,
-                   latest_event_kind = excluded.latest_event_kind,
-                   outage_status = excluded.outage_status,
-                   detail_url = excluded.detail_url",
-                params![
-                    p.provider_id,
-                    p.display_name,
-                    p.latest_reset_id,
-                    p.latest_reset_at,
-                    p.reset_type,
-                    p.latest_event_at,
-                    p.latest_event_kind,
-                    p.outage_status,
-                    p.detail_url,
-                ],
-            )
-            .map_err(|e| format!("upsert pulse: {e}"))?;
-        }
-        tx.commit().map_err(|e| format!("commit pulse: {e}"))?;
-        Ok(())
+        pulse::save_pulses_db(&mut conn, pulses)
     }
 
     pub fn list_pulses(&self) -> Result<Vec<PulseProviderState>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT provider_id, display_name, latest_reset_id, latest_reset_at, reset_type,
-                        latest_event_at, latest_event_kind, outage_status, detail_url
-                 FROM pulse_cache ORDER BY provider_id ASC",
-            )
-            .map_err(|e| format!("prepare pulse: {e}"))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok(PulseProviderState {
-                    provider_id: row.get(0)?,
-                    display_name: row.get(1)?,
-                    latest_reset_id: row.get(2)?,
-                    latest_reset_at: row.get(3)?,
-                    reset_type: row.get(4)?,
-                    latest_event_at: row.get(5)?,
-                    latest_event_kind: row.get(6)?,
-                    outage_status: row.get(7)?,
-                    detail_url: row.get(8)?,
-                })
-            })
-            .map_err(|e| format!("query pulse: {e}"))?;
-        let mut out = Vec::new();
-        for item in rows {
-            out.push(item.map_err(|e| format!("read pulse: {e}"))?);
-        }
-        Ok(out)
+        pulse::list_pulses_db(&conn)
     }
 
     pub fn append_log_record(&self, rec: &AuditLogRecord<'_>) -> Result<(), String> {
@@ -789,5 +737,20 @@ impl DbHandle {
     pub fn delete_template(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         templates::delete_custom_template(&conn, id)
+    }
+
+    pub fn reset_builtin_template(&self, id: &str, sync_accounts: bool) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        templates::reset_builtin_template(&mut conn, id, sync_accounts)
+    }
+
+    pub fn reorder_accounts(&self, ordered_ids: &[String]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db_accounts::reorder_accounts(&mut conn, ordered_ids)
+    }
+
+    pub fn set_accounts_paused(&self, account_ids: &[String], paused: bool) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db_accounts::set_accounts_paused(&mut conn, account_ids, paused)
     }
 }

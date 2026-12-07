@@ -266,3 +266,67 @@ pub fn detect_newly_reset_providers(
     }
     changed
 }
+
+pub fn save_pulses_db(conn: &mut rusqlite::Connection, pulses: &[PulseProviderState]) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| format!("pulse tx: {e}"))?;
+    for p in pulses {
+        tx.execute(
+            "INSERT INTO pulse_cache (
+               provider_id, display_name, latest_reset_id, latest_reset_at, reset_type,
+               latest_event_at, latest_event_kind, outage_status, detail_url
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(provider_id) DO UPDATE SET
+               display_name = excluded.display_name,
+               latest_reset_id = excluded.latest_reset_id,
+               latest_reset_at = excluded.latest_reset_at,
+               reset_type = excluded.reset_type,
+               latest_event_at = excluded.latest_event_at,
+               latest_event_kind = excluded.latest_event_kind,
+               outage_status = excluded.outage_status,
+               detail_url = excluded.detail_url",
+            rusqlite::params![
+                p.provider_id,
+                p.display_name,
+                p.latest_reset_id,
+                p.latest_reset_at,
+                p.reset_type,
+                p.latest_event_at,
+                p.latest_event_kind,
+                p.outage_status,
+                p.detail_url,
+            ],
+        )
+        .map_err(|e| format!("upsert pulse: {e}"))?;
+    }
+    tx.commit().map_err(|e| format!("commit pulse: {e}"))
+}
+
+pub fn list_pulses_db(conn: &rusqlite::Connection) -> Result<Vec<PulseProviderState>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT provider_id, display_name, latest_reset_id, latest_reset_at, reset_type,
+                    latest_event_at, latest_event_kind, outage_status, detail_url
+             FROM pulse_cache ORDER BY provider_id ASC",
+        )
+        .map_err(|e| format!("prepare pulse: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(PulseProviderState {
+                provider_id: row.get(0)?,
+                display_name: row.get(1)?,
+                latest_reset_id: row.get(2)?,
+                latest_reset_at: row.get(3)?,
+                reset_type: row.get(4)?,
+                latest_event_at: row.get(5)?,
+                latest_event_kind: row.get(6)?,
+                outage_status: row.get(7)?,
+                detail_url: row.get(8)?,
+            })
+        })
+        .map_err(|e| format!("query pulse: {e}"))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|e| format!("read pulse: {e}"))?);
+    }
+    Ok(out)
+}

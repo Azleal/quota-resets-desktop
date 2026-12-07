@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import type { StrategyTemplate, StrategyTemplateRecord, TriggerMode } from "../types";
+import { CustomSelect } from "./CustomSelect";
 import { TimeSelectPair } from "./TimeSelectPair";
 
 export type TemplateModalMode = "create" | "edit" | "duplicate";
@@ -11,6 +12,7 @@ export interface TemplateModalProps {
   boundCount?: number;
   locale: Locale;
   onSave: (tpl: StrategyTemplateRecord, syncAccounts: boolean) => Promise<void>;
+  onResetDefault?: (templateId: string, syncAccounts: boolean) => Promise<void>;
   onClose: () => void;
 }
 
@@ -20,6 +22,7 @@ export function TemplateModal({
   boundCount = 0,
   locale,
   onSave,
+  onResetDefault,
   onClose,
 }: TemplateModalProps) {
   const t = MESSAGES[locale];
@@ -148,25 +151,29 @@ export function TemplateModal({
               />
             </label>
 
-            <label className="field-label">
+            <div className="field-label">
               <span>{locale === "zh" ? "触发方式" : "Trigger Mode"}</span>
-              <select
-                className="field-input"
+              <CustomSelect
+                ariaLabel={locale === "zh" ? "触发方式" : "Trigger Mode"}
                 value={baseTemplate}
                 disabled={isBuiltinEdit}
-                onChange={(e) => setBaseTemplate(e.target.value as StrategyTemplate)}
-              >
-                <option value="always_rolling">
-                  {locale === "zh" ? "按时段 / 全天候自动滚动" : "Auto Rolling (Range / 24x7)"}
-                </option>
-                <option value="scheduled_times">
-                  {locale === "zh" ? "每日固定时刻触发" : "Fixed Daily Times"}
-                </option>
-                <option value="notify_only">
-                  {locale === "zh" ? "仅通知不发消息" : "Notify Only"}
-                </option>
-              </select>
-            </label>
+                options={[
+                  {
+                    value: "always_rolling",
+                    label: locale === "zh" ? "按时段 / 全天候自动滚动" : "Auto Rolling (Range / 24x7)",
+                  },
+                  {
+                    value: "scheduled_times",
+                    label: locale === "zh" ? "每日固定时刻触发" : "Fixed Daily Times",
+                  },
+                  {
+                    value: "notify_only",
+                    label: locale === "zh" ? "仅通知不发消息" : "Notify Only",
+                  },
+                ]}
+                onChange={(val) => setBaseTemplate(val as StrategyTemplate)}
+              />
+            </div>
           </div>
 
           {baseTemplate !== "notify_only" ? (
@@ -247,6 +254,24 @@ export function TemplateModal({
         </div>
 
         <div className="modal-actions">
+          {isBuiltinEdit && initial?.modified && onResetDefault ? (
+            <button
+              type="button"
+              className="pill-btn"
+              disabled={saving}
+              style={{ marginRight: "auto" }}
+              onClick={() => {
+                setSaving(true);
+                setError(null);
+                void onResetDefault(initial.id, syncAccounts)
+                  .then(() => onClose())
+                  .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                  .finally(() => setSaving(false));
+              }}
+            >
+              {t.resetDefaultBtn}
+            </button>
+          ) : null}
           <button type="button" className="pill-btn" disabled={saving} onClick={onClose}>
             {t.cancelBtn}
           </button>

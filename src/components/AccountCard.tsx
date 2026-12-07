@@ -15,6 +15,8 @@ export interface AccountCardProps {
   locale: Locale;
   theme: "dark" | "light";
   busyAction?: "probing" | "triggering" | null;
+  selected?: boolean;
+  onToggleSelect?: (accountId: string) => void;
   onTriggerNow: (accountId: string) => void;
   onProbeUsage: (accountId: string) => void;
   onStartAuth: (account: AccountView) => void;
@@ -41,6 +43,8 @@ export function AccountCard({
   locale,
   theme,
   busyAction = null,
+  selected = false,
+  onToggleSelect,
   onTriggerNow,
   onProbeUsage,
   onStartAuth,
@@ -111,6 +115,17 @@ export function AccountCard({
     <article className="account-card" style={{ ["--card-accent" as string]: accent }}>
       <header className="card-head">
         <div className="card-identity">
+          {onToggleSelect ? (
+            <input
+              type="checkbox"
+              className="account-select-checkbox"
+              aria-label={
+                locale === "zh" ? `选择账号 ${account.alias}` : `Select ${account.alias}`
+              }
+              checked={selected}
+              onChange={() => onToggleSelect(account.id)}
+            />
+          ) : null}
           {editingAlias ? (
             <input
               type="text"
@@ -162,6 +177,9 @@ export function AccountCard({
         </div>
 
         <div className="card-head-right">
+          {account.triggerMode === "paused" ? (
+            <span className="status-pill status-paused">{t.statusPausedBadge}</span>
+          ) : null}
           <span
             className={`status-pill status-${account.status} tabular`}
             data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}

@@ -98,6 +98,8 @@ pub struct StrategyTemplateRecord {
     pub id: String,
     pub name: String,
     pub builtin: bool,
+    #[serde(default)]
+    pub modified: bool,
     pub base_template: StrategyTemplate,
     pub trigger_mode: TriggerMode,
     pub active_start_hhmm: String,

@@ -12,6 +12,7 @@ export interface TemplatesPageProps {
   locale: Locale;
   onSaveTemplate: (tpl: StrategyTemplateRecord, syncAccounts: boolean) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
+  onResetTemplate: (templateId: string, syncAccounts: boolean) => Promise<void>;
 }
 
 function formatTriggerModeLabel(tpl: StrategyTemplateRecord, locale: Locale): string {
@@ -31,6 +32,7 @@ export function TemplatesPage({
   locale,
   onSaveTemplate,
   onDeleteTemplate,
+  onResetTemplate,
 }: TemplatesPageProps) {
   const t = MESSAGES[locale];
   const [modalTarget, setModalTarget] = useState<{
@@ -58,6 +60,15 @@ export function TemplatesPage({
     setError(null);
     try {
       await onDeleteTemplate(tpl.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleReset(tpl: StrategyTemplateRecord, syncAccounts = true) {
+    setError(null);
+    try {
+      await onResetTemplate(tpl.id, syncAccounts);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -138,7 +149,25 @@ export function TemplatesPage({
                   >
                     {locale === "zh" ? "复制新建" : "Duplicate"}
                   </button>
-                  {!tpl.builtin ? (
+                  {tpl.builtin ? (
+                    <button
+                      type="button"
+                      className="pill-btn compact"
+                      disabled={!tpl.modified}
+                      data-tooltip={
+                        tpl.modified
+                          ? locale === "zh"
+                            ? "恢复内置默认参数并同步关联账号"
+                            : "Restore default schedule & sync linked accounts"
+                          : locale === "zh"
+                            ? "当前已为系统默认配置"
+                            : "Already at built-in default"
+                      }
+                      onClick={() => void handleReset(tpl, true)}
+                    >
+                      {t.resetDefaultBtn}
+                    </button>
+                  ) : (
                     <button
                       type="button"
                       className="pill-btn compact danger"
@@ -154,7 +183,7 @@ export function TemplatesPage({
                     >
                       {t.deleteBtn}
                     </button>
-                  ) : null}
+                  )}
                 </div>
               </div>
             </article>
@@ -258,6 +287,20 @@ export function TemplatesPage({
             </div>
 
             <div className="modal-actions">
+              {detailTarget.builtin && detailTarget.modified ? (
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ marginRight: "auto" }}
+                  onClick={() => {
+                    const target = detailTarget;
+                    setDetailTarget(null);
+                    void handleReset(target, true);
+                  }}
+                >
+                  {t.resetDefaultBtn}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="pill-btn"
@@ -289,6 +332,7 @@ export function TemplatesPage({
           }
           locale={locale}
           onSave={onSaveTemplate}
+          onResetDefault={onResetTemplate}
           onClose={() => setModalTarget(null)}
         />
       ) : null}

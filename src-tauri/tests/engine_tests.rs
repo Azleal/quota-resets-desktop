@@ -1061,6 +1061,7 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
         id: "custom:night".to_string(),
         name: "Night Shift".to_string(),
         builtin: false,
+        modified: false,
         base_template: StrategyTemplate::WorkdayPrewarm,
         trigger_mode: TriggerMode::Auto,
         active_start_hhmm: "11:00".to_string(),
@@ -1120,9 +1121,113 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
         .find(|t| t.id == "preset:workday_prewarm")
         .unwrap();
     assert!(refreshed_workday.builtin);
+    assert!(refreshed_workday.modified);
     assert_eq!(refreshed_workday.active_start_hhmm, "09:00");
     assert_eq!(refreshed_workday.active_end_hhmm, "19:30");
     assert!(clear_db.delete_template("preset:workday_prewarm").is_err());
+
+    // Bind accounts, pause one, reset built-in preset to default, and verify sync + pause/resume + reorder
+    let mut b1 = make_account("b1", ProviderId::Agy);
+    b1.template_id = Some("preset:workday_prewarm".to_string());
+    b1.active_start_hhmm = "09:00".to_string();
+    b1.active_end_hhmm = "19:30".to_string();
+    let mut b2 = make_account("b2", ProviderId::Agy);
+    b2.template_id = Some("preset:workday_prewarm".to_string());
+    b2.trigger_mode = TriggerMode::Paused;
+    clear_db.upsert_account(&b1).unwrap();
+    clear_db.upsert_account(&b2).unwrap();
+
+    clear_db
+        .reset_builtin_template("preset:workday_prewarm", true)
+        .unwrap();
+    let restored_workday = clear_db
+        .list_templates()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == "preset:workday_prewarm")
+        .unwrap();
+    assert!(!restored_workday.modified);
+    assert_eq!(restored_workday.active_start_hhmm, "07:30");
+    assert_eq!(restored_workday.active_end_hhmm, "21:30");
+    let accounts_after_reset = clear_db.list_accounts().unwrap();
+    let b1_after = accounts_after_reset.iter().find(|a| a.id == "b1").unwrap();
+    let b2_after = accounts_after_reset.iter().find(|a| a.id == "b2").unwrap();
+    assert_eq!(b1_after.active_start_hhmm, "07:30");
+    assert_eq!(b2_after.trigger_mode, TriggerMode::Paused);
+
+    // Multi-select pause & resume + drag reorder persistence
+    clear_db
+        .set_accounts_paused(&["b1".to_string()], true)
+        .unwrap();
+    assert_eq!(
+        clear_db
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "b1")
+            .unwrap()
+            .trigger_mode,
+        TriggerMode::Paused
+    );
+    clear_db
+        .set_accounts_paused(&["b1".to_string(), "b2".to_string()], false)
+        .unwrap();
+    assert!(clear_db
+        .list_accounts()
+        .unwrap()
+        .iter()
+        .all(|a| a.trigger_mode == TriggerMode::Auto));
+
+    clear_db
+        .reorder_accounts(&["b2".to_string(), "b1".to_string()])
+        .unwrap();
+    let reordered_ids: Vec<String> = clear_db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(reordered_ids, vec!["b2".to_string(), "b1".to_string()]);
+
+    // Bug #6 regression tests: startup splash "not signed in" before prompt ready must NOT falsely mark AuthRequired,
+    // substring numbers like 40129 must NOT trigger 401 auth failure, and single transient blip preserves session_healthy
+    assert_eq!(
+        classify_cli_failure(Some(1), "trace_id=40129 port=14030", "transient network error"),
+        FailureClass::Transient
+    );
+    let agy_splash_then_ready = "Welcome to Antigravity CLI\nNot signed in. Launch the CLI without arguments to sign in.\n> Auto mode: Gemini 4 Hydrogen · low\n? for shortcuts\n";
+    assert!(matches!(
+        get_adapter(ProviderId::Agy).parse_probe_stdout(agy_splash_then_ready),
+        ProbeOutcome::Failed(_)
+    ));
+    assert_ne!(
+        decide_probe_step(
+            "Not signed in.\nLaunch the CLI without arguments to sign in.",
+            ProbeStepState {
+                elapsed: std::time::Duration::from_secs(3),
+                ..Default::default()
+            }
+        ),
+        ProbeStepAction::AuthAbort
+    );
+
+    let streak_tmp = tempfile::tempdir().unwrap();
+    let streak_engine = DesktopEngine::new(
+        Arc::new(DbHandle::open_in_memory().unwrap()),
+        reqwest::Client::new(),
+        streak_tmp.path().to_path_buf(),
+    );
+    let mut healthy_acc = make_account("h1", ProviderId::Agy);
+    healthy_acc.session_healthy = true;
+    healthy_acc.last_probe_at = Some(Utc::now().to_rfc3339());
+    assert!(!streak_engine.record_auth_failure_and_should_invalidate(&healthy_acc));
+    assert!(!streak_engine.record_auth_failure_and_should_invalidate(&healthy_acc));
+    assert!(streak_engine.record_auth_failure_and_should_invalidate(&healthy_acc));
+    streak_engine.reset_auth_failure_streak("h1");
+    assert!(!streak_engine.record_auth_failure_and_should_invalidate(&healthy_acc));
+
+    let unprobed_acc = make_account("u1", ProviderId::Agy);
+    assert!(streak_engine.record_auth_failure_and_should_invalidate(&unprobed_acc));
 
     // Persistent JSONL audit log retains >300 entries across restarts and restores DB rows
     let log_tmp = tempfile::tempdir().unwrap();

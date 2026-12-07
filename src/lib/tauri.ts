@@ -55,6 +55,12 @@ export interface DesktopApi {
     syncAccounts?: boolean,
   ): Promise<DashboardSnapshot>;
   deleteStrategyTemplate(templateId: string): Promise<DashboardSnapshot>;
+  resetBuiltinStrategyTemplate(
+    templateId: string,
+    syncAccounts?: boolean,
+  ): Promise<DashboardSnapshot>;
+  reorderAccounts(accountIds: string[]): Promise<DashboardSnapshot>;
+  setAccountsPaused(accountIds: string[], paused: boolean): Promise<DashboardSnapshot>;
   openAuditLogDir(): Promise<void>;
 }
 
@@ -93,5 +99,10 @@ export const desktopApi: DesktopApi = {
     invoke<DashboardSnapshot>("upsert_strategy_template", { template, syncAccounts }),
   deleteStrategyTemplate: (templateId) =>
     invoke<DashboardSnapshot>("delete_strategy_template", { templateId }),
+  resetBuiltinStrategyTemplate: (templateId, syncAccounts = true) =>
+    invoke<DashboardSnapshot>("reset_builtin_strategy_template", { templateId, syncAccounts }),
+  reorderAccounts: (accountIds) => invoke<DashboardSnapshot>("reorder_accounts", { accountIds }),
+  setAccountsPaused: (accountIds, paused) =>
+    invoke<DashboardSnapshot>("set_accounts_paused", { accountIds, paused }),
   openAuditLogDir: () => invoke<void>("open_audit_log_dir"),
 };
