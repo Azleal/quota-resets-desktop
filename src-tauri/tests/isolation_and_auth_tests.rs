@@ -28,9 +28,9 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     assert!(validate_profile_dir("/var").is_err());
     assert!(validate_profile_dir("~\\profile-win").is_ok());
 
-    let sym_tmp = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     {
+        let sym_tmp = tempfile::tempdir().unwrap();
         let real_target = sym_tmp.path().join("real");
         std::fs::create_dir_all(&real_target).unwrap();
         let sym_path = sym_tmp.path().join("sym-iso");
