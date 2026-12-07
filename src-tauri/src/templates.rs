@@ -185,7 +185,7 @@ pub fn get_template_by_id(
     .map_err(|e| format!("get template: {e}"))
 }
 
-pub fn upsert_custom_template(
+pub fn upsert_template(
     conn: &mut Connection,
     tpl: &StrategyTemplateRecord,
     sync_accounts: bool,
@@ -195,14 +195,11 @@ pub fn upsert_custom_template(
     if id.is_empty() || name.is_empty() {
         return Err("模板 ID 与名称不能为空".to_string());
     }
-    if tpl.builtin || id.starts_with("preset:") {
-        return Err("内置模板不支持直接修改，请复制为自定义模板后再编辑".to_string());
+    let existing = get_template_by_id(conn, id)?;
+    if existing.is_none() && (tpl.builtin || id.starts_with("preset:")) {
+        return Err("不能使用内置预置 ID 新建模板".to_string());
     }
-    if let Some(existing) = get_template_by_id(conn, id)? {
-        if existing.builtin {
-            return Err("内置模板不支持直接修改，请复制为自定义模板后再编辑".to_string());
-        }
-    }
+    let is_builtin = existing.as_ref().map(|e| e.builtin).unwrap_or(false);
 
     let base_str = serialize_enum_str(&tpl.base_template)?;
     let mode_str = serialize_enum_str(&tpl.trigger_mode)?;
@@ -214,7 +211,7 @@ pub fn upsert_custom_template(
         "INSERT INTO strategy_templates (
            id, name, builtin, base_template, trigger_mode, active_start_hhmm,
            active_end_hhmm, weekdays_only, scheduled_times_json, prompt_text, sort_order
-         ) VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 100)
+         ) VALUES (?1, ?2, ?10, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 100)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            base_template = excluded.base_template,
@@ -234,6 +231,7 @@ pub fn upsert_custom_template(
             if tpl.weekdays_only { 1_i64 } else { 0_i64 },
             sched_json,
             safe_prompt,
+            if is_builtin { 1_i64 } else { 0_i64 },
         ],
     )
     .map_err(|e| format!("save template: {e}"))?;

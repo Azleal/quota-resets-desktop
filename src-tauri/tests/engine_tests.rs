@@ -1092,6 +1092,38 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
     clear_db.delete_account("c-bound").unwrap();
     clear_db.delete_template("custom:night").unwrap();
 
+    // Built-in preset (e.g., workday_prewarm) allows updating active hours & syncing bound accounts while remaining undeletable
+    let workday = clear_db
+        .list_templates()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == "preset:workday_prewarm")
+        .unwrap();
+    let updated_workday = StrategyTemplateRecord {
+        active_start_hhmm: "09:00".to_string(),
+        active_end_hhmm: "19:30".to_string(),
+        ..workday
+    };
+    clear_db
+        .upsert_template(
+            &StrategyTemplateRecord {
+                builtin: false,
+                ..updated_workday
+            },
+            true,
+        )
+        .unwrap();
+    let refreshed_workday = clear_db
+        .list_templates()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == "preset:workday_prewarm")
+        .unwrap();
+    assert!(refreshed_workday.builtin);
+    assert_eq!(refreshed_workday.active_start_hhmm, "09:00");
+    assert_eq!(refreshed_workday.active_end_hhmm, "19:30");
+    assert!(clear_db.delete_template("preset:workday_prewarm").is_err());
+
     // Persistent JSONL audit log retains >300 entries across restarts and restores DB rows
     let log_tmp = tempfile::tempdir().unwrap();
     let db_path = log_tmp.path().join("desktop.db");

@@ -570,6 +570,28 @@ describe("Quota Resets Desktop UI & Security", () => {
     });
     expect(await screen.findByText("Night Owl Shift")).toBeInTheDocument();
 
+    // Every template supports viewing Details, and built-in presets like Workday Pre-warm allow editing schedule hours
+    const detailButtons = screen.getAllByRole("button", { name: "Details" });
+    fireEvent.click(detailButtons[1]!);
+    expect(screen.getByRole("dialog", { name: "Strategy Template Details" })).toBeInTheDocument();
+    expect(screen.getByText("07:30 – 21:30")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Template" }));
+    expect(screen.getByLabelText("Template Name")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Active Start Hour"), { target: { value: "09" } });
+    fireEvent.change(screen.getByLabelText("Active End Hour"), { target: { value: "18" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(api.upsertStrategyTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "preset:workday_prewarm",
+          builtin: true,
+          activeStartHhmm: "09:30",
+          activeEndHhmm: "18:30",
+        }),
+        true,
+      );
+    });
+
     // Settings is placed last in sidebar nav and exposes horizontal tabs on the right pane
     const navButtons = Array.from(document.querySelectorAll(".sidebar-nav > .nav-item"));
     expect(navButtons[navButtons.length - 1]).toHaveTextContent("Settings");

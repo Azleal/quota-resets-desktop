@@ -3,8 +3,11 @@ import { MESSAGES, type Locale } from "../lib/i18n";
 import type { StrategyTemplate, StrategyTemplateRecord, TriggerMode } from "../types";
 import { TimeSelectPair } from "./TimeSelectPair";
 
+export type TemplateModalMode = "create" | "edit" | "duplicate";
+
 export interface TemplateModalProps {
   initial?: StrategyTemplateRecord | null;
+  mode?: TemplateModalMode;
   boundCount?: number;
   locale: Locale;
   onSave: (tpl: StrategyTemplateRecord, syncAccounts: boolean) => Promise<void>;
@@ -13,15 +16,18 @@ export interface TemplateModalProps {
 
 export function TemplateModal({
   initial,
+  mode = "create",
   boundCount = 0,
   locale,
   onSave,
   onClose,
 }: TemplateModalProps) {
   const t = MESSAGES[locale];
-  const isEditing = Boolean(initial && !initial.builtin);
+  const isEditing = mode === "edit" && Boolean(initial);
+  const isBuiltinEdit = Boolean(isEditing && initial?.builtin);
+
   const [name, setName] = useState(
-    initial?.builtin
+    mode === "duplicate" && initial
       ? `${initial.name} (${locale === "zh" ? "自定义" : "Custom"})`
       : initial?.name ?? "",
   );
@@ -72,7 +78,10 @@ export function TemplateModal({
 
     const id = isEditing && initial ? initial.id : `custom:${Date.now().toString(36)}`;
     const resolvedBase: StrategyTemplate =
-      baseTemplate === "always_rolling" && (activeStart !== "00:00" || activeEnd !== "23:59" || weekdaysOnly)
+      baseTemplate === "always_rolling" &&
+      (isBuiltinEdit && initial?.baseTemplate === "workday_prewarm"
+        ? true
+        : activeStart !== "00:00" || activeEnd !== "23:59" || weekdaysOnly)
         ? "workday_prewarm"
         : baseTemplate;
 
@@ -83,9 +92,11 @@ export function TemplateModal({
         {
           id,
           name: trimmedName,
-          builtin: false,
-          baseTemplate: resolvedBase,
-          triggerMode: deriveTriggerMode(resolvedBase),
+          builtin: isBuiltinEdit,
+          baseTemplate: isBuiltinEdit && initial ? initial.baseTemplate : resolvedBase,
+          triggerMode: deriveTriggerMode(
+            isBuiltinEdit && initial ? initial.baseTemplate : resolvedBase,
+          ),
           activeStartHhmm: activeStart,
           activeEndHhmm: activeEnd,
           weekdaysOnly,
@@ -130,6 +141,7 @@ export function TemplateModal({
               <input
                 className="field-input"
                 value={name}
+                disabled={isBuiltinEdit}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={locale === "zh" ? "如：工作日早班 08:30–22:00" : "e.g. Workday 08:30–22:00"}
                 maxLength={48}
@@ -141,6 +153,7 @@ export function TemplateModal({
               <select
                 className="field-input"
                 value={baseTemplate}
+                disabled={isBuiltinEdit}
                 onChange={(e) => setBaseTemplate(e.target.value as StrategyTemplate)}
               >
                 <option value="always_rolling">

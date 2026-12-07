@@ -783,7 +783,7 @@ impl DbHandle {
         sync_accounts: bool,
     ) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        templates::upsert_custom_template(&mut conn, tpl, sync_accounts)
+        templates::upsert_template(&mut conn, tpl, sync_accounts)
     }
 
     pub fn delete_template(&self, id: &str) -> Result<(), String> {
