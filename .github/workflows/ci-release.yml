@@ -173,15 +173,20 @@ jobs:
             TAG="v${VER}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          node scripts/generate-updater-manifest.mjs staged-bundles release-assets "${{ github.repository }}" "${TAG}"
+          node scripts/generate-updater-manifest.mjs staged-bundles release-assets "${{ github.repository }}" "${TAG}" release-notes.md
 
       - name: Create or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
+          NOTES_ARGS=(--generate-notes)
+          if [ -s release-notes.md ]; then
+            NOTES_ARGS=(--notes-file release-notes.md)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Quota Resets ${TAG}" "${NOTES_ARGS[@]}" || true
             gh release upload "$TAG" release-assets/* --clobber
           else
-            gh release create "$TAG" release-assets/* --title "Quota Resets ${TAG}" --generate-notes
+            gh release create "$TAG" release-assets/* --title "Quota Resets ${TAG}" "${NOTES_ARGS[@]}"
           fi
