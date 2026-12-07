@@ -448,7 +448,7 @@ function makeMockApi(): DesktopApi {
   };
 }
 
-describe("Quota Resets Desktop UI & Security", () => {
+describe("Quota Resets UI & Security", () => {
   it("validates external URLs strictly against quota-resets.com HTTPS", async () => {
     expect(normalizeSafeOfficialUrl("https://quota-resets.com/providers/claude")).toBe(
       "https://quota-resets.com/providers/claude",
@@ -794,6 +794,8 @@ describe("Quota Resets Desktop UI & Security", () => {
     });
 
     fireEvent.click(screen.getByRole("tab", { name: "About" }));
+    expect(within(screen.getByRole("main")).getByText("Quota Resets")).toBeInTheDocument();
+    expect(screen.queryByText(/Quota Resets Desktop/i)).not.toBeInTheDocument();
     expect(screen.getByText("v0.1.0")).toBeInTheDocument();
     expect(screen.getByText("https://quota-resets.com")).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Open quota-resets.com ↗" }));

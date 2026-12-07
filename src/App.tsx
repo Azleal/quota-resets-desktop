@@ -214,7 +214,7 @@ export function App({ api = desktopApi }: AppProps) {
   }
 
   if (!snapshot) {
-    return <div className="loading-screen">{toast ?? "Loading Quota Resets Desktop..."}</div>;
+    return <div className="loading-screen">{toast ?? "Loading Quota Resets..."}</div>;
   }
 
   const locale = snapshot.settings.locale;

@@ -1,6 +1,6 @@
-# Quota Resets Desktop
+# Quota Resets
 
-Cross-platform desktop companion (**Tauri v2 + Rust + React/TypeScript**) for **macOS** and **Windows**, built to track AI coding agent quota reset schedules and automatically open eligible rolling quota windows with minimal-cost isolated pings.
+Cross-platform desktop client (**Tauri v2 + Rust + React/TypeScript**) for **macOS**, **Windows**, and **Linux**, built to track AI coding agent quota reset schedules and automatically open eligible rolling quota windows with minimal-cost isolated pings.
 
 Website & official global reset tracker: [https://quota-resets.com](https://quota-resets.com)
 

@@ -347,7 +347,7 @@ pub async fn test_webhook(
     send_webhook(
         &engine.http,
         &webhook_url,
-        "Quota Resets Desktop 测试通知",
+        "Quota Resets 测试通知",
         "Webhook 通道工作正常，本地消息送达验证成功。",
     )
     .await?;

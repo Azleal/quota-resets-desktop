@@ -138,7 +138,7 @@ export function NotificationsPage({
         <div className="panel-card settings-pref-card">
           <div className="settings-pref-row">
             <div>
-              <div className="settings-pref-title">Quota Resets Desktop</div>
+              <div className="settings-pref-title">{t.appName}</div>
               <div className="hint-text">
                 {updateState.status === "available" && updateState.info
                   ? locale === "zh"

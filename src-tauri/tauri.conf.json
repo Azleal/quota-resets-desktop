@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Quota Resets Desktop",
+  "productName": "Quota Resets",
   "version": "0.1.0",
   "identifier": "com.quotaresets.desktop",
   "build": {
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Quota Resets Desktop",
+        "title": "Quota Resets",
         "width": 1220,
         "height": 840,
         "minWidth": 920,

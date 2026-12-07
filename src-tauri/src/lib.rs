@@ -122,7 +122,7 @@ pub fn run() {
             commands::open_audit_log_dir,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Quota Resets Desktop");
+        .expect("error while building Quota Resets");
 
     app.run(|app_handle, event| match event {
         #[cfg(target_os = "macos")]

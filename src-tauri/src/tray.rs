@@ -13,7 +13,7 @@ pub fn setup_tray(app: &AppHandle, engine: &std::sync::Arc<DesktopEngine>) -> Re
     let engine_ref = std::sync::Arc::clone(engine);
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip("Quota Resets Desktop")
+        .tooltip("Quota Resets")
         .show_menu_on_left_click(true)
         .on_menu_event(move |app_handle, event| {
             handle_tray_menu_action(app_handle, &engine_ref, event.id().as_ref());
@@ -75,7 +75,7 @@ fn build_tray_menu(app: &AppHandle, engine: &DesktopEngine) -> Result<Menu<tauri
     let m_pause = MenuItem::with_id(app, "mode_paused", "暂停自动任务", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let sep3 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let quit = MenuItem::with_id(app, "quit_app", "退出 Quota Resets Desktop", true, None::<&str>)
+    let quit = MenuItem::with_id(app, "quit_app", "退出 Quota Resets", true, None::<&str>)
         .map_err(|e| e.to_string())?;
 
     Menu::with_items(
