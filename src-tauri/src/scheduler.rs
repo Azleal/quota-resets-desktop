@@ -1,7 +1,7 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
 
 use crate::models::{AccountProfile, QuotaBucketInfo, StrategyTemplate, TokenUsage, TriggerMode, WindowStatus};
-use crate::providers::get_adapter;
+use crate::providers::{get_adapter, UNSTARTED_RESET_GRACE_SECS};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowEval {
@@ -68,7 +68,10 @@ pub fn evaluate_account_window(account: &AccountProfile, now: DateTime<Utc>) -> 
             remaining_seconds: Some(rem.max(0)),
         };
     }
-    if rem <= 0 {
+    if rem <= 0
+        || (rem <= UNSTARTED_RESET_GRACE_SECS
+            && account.remaining_percent.is_some_and(|p| p >= 99.99))
+    {
         return WindowEval {
             status: WindowStatus::ReadyIdle,
             remaining_seconds: Some(0),
@@ -256,9 +259,9 @@ pub fn evaluate_auto_trigger<Tz: TimeZone>(
     }
 }
 
-/// 若 CLI 报告该模型组已恢复满额（>=99.9%）：
-/// - 未开窗 (`unstarted`) 或倒计时已到期/缺失 (`!has_future_reset`) -> 返回 true 立即自动激活；
-/// - 若从真实消耗态 (<99.0%) 跃迁回 >=99.9% 且 reset_at 相比上次重置已顺延新周期（或原周期已到期），也返回 true；
+/// 若 CLI 报告该模型组已恢复满额（>=99.99%）：
+/// - 未开窗 (`unstarted`) 或倒计时已到期/距今不足 30s/缺失 (`!has_future_reset`) -> 返回 true 立即自动激活；
+/// - 若从真实消耗态 (<99.0%) 跃迁回 >=99.99% 且 reset_at 相比上次重置已顺延新周期（或原周期已到期），也返回 true；
 /// - 同一活跃周期内的微量浮点抖动（如 99.0%~99.9% 且 reset_at 未变）返回 false，避免重复开窗。
 pub fn should_trigger_group_bucket(
     prev: Option<&QuotaBucketInfo>,
@@ -272,7 +275,9 @@ pub fn should_trigger_group_bucket(
         return true;
     }
     let curr_reset = parse_rfc3339_utc(curr.reset_at.as_deref());
-    let has_future_reset = curr_reset.map(|dt| dt > now).unwrap_or(false);
+    let has_future_reset = curr_reset
+        .map(|dt| (dt - now).num_seconds() > UNSTARTED_RESET_GRACE_SECS)
+        .unwrap_or(false);
     if !has_future_reset {
         return true;
     }

@@ -8,7 +8,8 @@ use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo
 use super::isolation::ensure_profile_dir_exists;
 use super::{
     parse_json_lines_tail, round_two_decimals, sanitized_prompt, CliInvocation, ProbeOutcome,
-    ProbeSpec, ProbeTransport, ProviderAdapter, FIVE_HOUR_EXHAUSTED_PCT, WEEKLY_EXHAUSTED_PCT,
+    ProbeSpec, ProbeTransport, ProviderAdapter, FIVE_HOUR_EXHAUSTED_PCT,
+    UNSTARTED_RESET_GRACE_SECS, WEEKLY_EXHAUSTED_PCT,
 };
 
 pub struct CodexAdapter;
@@ -336,7 +337,9 @@ pub fn build_codex_snapshot_at(
 
 /// 判断 Codex 主限流池是否处于未开窗状态：
 /// OpenAI `account/rateLimits/read` 在 0% 已用时往往返回动态顺延的 `resetsAt ≈ now + windowDurationMins`；
-/// 若剩余时间贴近完整周期（±90s）且未消耗，同样识别为 `unstarted`。
+/// 判定 Codex 桶是否仍处于“未开窗/待激活”状态：
+/// - `reset_at` 为空、或距当前时间在 `UNSTARTED_RESET_GRACE_SECS`（30s）以内；
+/// - 或剩余时间贴近完整周期（`now + windowDurationMins` 的 ±30s 内，覆盖 Codex Free 滑动 `resetsAt`）且未消耗。
 pub fn is_codex_bucket_unstarted(
     remaining_percent: f64,
     reset_at: Option<&str>,
@@ -357,7 +360,9 @@ pub fn is_codex_bucket_unstarted(
     };
     let window_secs = i64::from(window_mins.max(1)) * 60;
     let remaining_secs = (reset_dt - now).num_seconds();
-    (window_secs - 90..=window_secs + 90).contains(&remaining_secs)
+    remaining_secs <= UNSTARTED_RESET_GRACE_SECS
+        || (window_secs - UNSTARTED_RESET_GRACE_SECS..=window_secs + UNSTARTED_RESET_GRACE_SECS)
+            .contains(&remaining_secs)
 }
 
 fn format_window_summary_label(mins: u32) -> String {

@@ -12,6 +12,8 @@ use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo
 
 pub const FIVE_HOUR_EXHAUSTED_PCT: f64 = 0.1;
 pub const WEEKLY_EXHAUSTED_PCT: f64 = 0.5;
+/// 距离重置时间不足此阈值（或与完整周期偏差在此范围内）且满额时，视为未开窗/待激活
+pub const UNSTARTED_RESET_GRACE_SECS: i64 = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliInvocation {

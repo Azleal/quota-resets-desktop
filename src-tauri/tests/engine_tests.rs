@@ -487,6 +487,40 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         Utc::now()
     ));
 
+    // Simplified 30s grace boundary checks (both near now <= 30s AND sliding now + window +- 30s)
+    let fixed_now = Utc::now();
+    let plus_25s = (fixed_now + Duration::seconds(25)).to_rfc3339();
+    let plus_31s = (fixed_now + Duration::seconds(31)).to_rfc3339();
+    let window_plus_25s = (fixed_now + Duration::minutes(43_200) + Duration::seconds(25)).to_rfc3339();
+    let window_plus_31s = (fixed_now + Duration::minutes(43_200) + Duration::seconds(31)).to_rfc3339();
+    assert!(is_codex_bucket_unstarted(100.0, Some(&plus_25s), 43_200, fixed_now));
+    assert!(!is_codex_bucket_unstarted(100.0, Some(&plus_31s), 43_200, fixed_now));
+    assert!(!is_codex_bucket_unstarted(99.5, Some(&plus_25s), 43_200, fixed_now));
+    assert!(is_codex_bucket_unstarted(100.0, Some(&window_plus_25s), 43_200, fixed_now));
+    assert!(!is_codex_bucket_unstarted(100.0, Some(&window_plus_31s), 43_200, fixed_now));
+
+    let bucket_25s = QuotaBucketInfo {
+        id: "codex-5h".to_string(),
+        label: "30d".to_string(),
+        remaining_percent: 100.0,
+        reset_at: Some(plus_25s.clone()),
+        unstarted: false,
+        window_duration_minutes: Some(43_200),
+    };
+    let bucket_31s = QuotaBucketInfo {
+        reset_at: Some(plus_31s.clone()),
+        ..bucket_25s.clone()
+    };
+    assert!(should_trigger_group_bucket(None, &bucket_25s, fixed_now));
+    assert!(!should_trigger_group_bucket(None, &bucket_31s, fixed_now));
+
+    let mut acc_25s = make_account("codex-30s", ProviderId::Codex);
+    acc_25s.remaining_percent = Some(100.0);
+    acc_25s.next_reset_at = Some(plus_25s);
+    assert_eq!(evaluate_account_window(&acc_25s, fixed_now).status, WindowStatus::ReadyIdle);
+    acc_25s.remaining_percent = Some(50.0);
+    assert_eq!(evaluate_account_window(&acc_25s, fixed_now).status, WindowStatus::ActiveCounting);
+
     // 3. Real AGY interactive TUI `/usage` screen (Account email + Gemini & Claude groups + transient startup text safety)
     let agy = get_adapter(ProviderId::Agy);
     let agy_tui_screen = concat!(
