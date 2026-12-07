@@ -122,7 +122,8 @@ export function NotificationsPage({
         </button>
       </div>
 
-      {section === "about" ? (
+      <div className="page-scroll-body">
+        {section === "about" ? (
         <div className="panel-card settings-pref-card">
           <div className="settings-pref-row">
             <div>
@@ -275,6 +276,7 @@ export function NotificationsPage({
           </div>
         </form>
       )}
+      </div>
     </div>
   );
 }

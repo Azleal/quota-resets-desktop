@@ -642,7 +642,35 @@ describe("Quota Resets Desktop UI & Security", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Reorder" }));
     expect(screen.queryByText("Gemini Models")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "AGY Work Move Down" }));
+    // Simulate smooth pointer drag (<50% row height) producing translucent ghost & dashed drop slot
+    const reorderRows = Array.from(document.querySelectorAll<HTMLElement>("[data-reorder-id]"));
+    reorderRows.forEach((row, i) => {
+      row.getBoundingClientRect = () => ({
+        x: 20,
+        y: i * 52,
+        left: 20,
+        top: i * 52,
+        right: 520,
+        bottom: i * 52 + 44,
+        width: 500,
+        height: 44,
+        toJSON: () => ({}),
+      });
+    });
+    fireEvent(
+      reorderRows[0]!,
+      new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientY: 22 }),
+    );
+    expect(document.querySelector(".reorder-ghost-floating")).toBeInTheDocument();
+    expect(document.querySelector(".reorder-row-placeholder")).toBeInTheDocument();
+    fireEvent(
+      window,
+      new MouseEvent("pointermove", { bubbles: true, cancelable: true, clientY: 42 }),
+    );
+    expect(screen.getByText("Drop slot #2")).toBeInTheDocument();
+    fireEvent(window, new MouseEvent("pointerup", { bubbles: true, cancelable: true }));
+    expect(document.querySelector(".reorder-ghost-floating")).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Save Order" }));
     await waitFor(() => {
       expect(api.reorderAccounts).toHaveBeenCalled();

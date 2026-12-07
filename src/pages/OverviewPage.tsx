@@ -298,44 +298,46 @@ export function OverviewPage({
         </div>
       ) : null}
 
-      {visibleAccounts.length === 0 ? (
-        <div className="panel-card empty-state-card">
-          <p className="hint-text">
-            {locale === "zh"
-              ? `暂无 ${activeMeta.displayName} 账号，点击右上角「${t.addAccountBtn}」添加。`
-              : `No ${activeMeta.displayName} accounts configured yet. Click "${t.addAccountBtn}" to add one.`}
-          </p>
-        </div>
-      ) : isReordering ? (
-        <AccountReorderList
-          accounts={reorderAccounts}
-          locale={locale}
-          theme={snapshot.settings.theme}
-          onChangeOrder={setDraftOrderIds}
-        />
-      ) : (
-        <div className="accounts-stack">
-          {visibleAccounts.map((acc) => (
-            <AccountCard
-              key={acc.id}
-              account={acc}
-              locale={locale}
-              theme={snapshot.settings.theme}
-              busyAction={busyAccounts[acc.id] ?? null}
-              selectionMode={isSelecting}
-              selected={selectedVisibleIds.includes(acc.id)}
-              onToggleSelect={toggleSelect}
-              onResumeAccount={(id) => void onSetAccountsPaused([id], false)}
-              onTriggerNow={onTriggerNow}
-              onProbeUsage={onProbeUsage}
-              onStartAuth={onStartAuth}
-              onEdit={onEdit}
-              onRenameAlias={onRenameAlias}
-              onResetBreaker={onResetBreaker}
-            />
-          ))}
-        </div>
-      )}
+      <div className="page-scroll-body">
+        {visibleAccounts.length === 0 ? (
+          <div className="panel-card empty-state-card">
+            <p className="hint-text">
+              {locale === "zh"
+                ? `暂无 ${activeMeta.displayName} 账号，点击右上角「${t.addAccountBtn}」添加。`
+                : `No ${activeMeta.displayName} accounts configured yet. Click "${t.addAccountBtn}" to add one.`}
+            </p>
+          </div>
+        ) : isReordering ? (
+          <AccountReorderList
+            accounts={reorderAccounts}
+            locale={locale}
+            theme={snapshot.settings.theme}
+            onChangeOrder={setDraftOrderIds}
+          />
+        ) : (
+          <div className="accounts-stack">
+            {visibleAccounts.map((acc) => (
+              <AccountCard
+                key={acc.id}
+                account={acc}
+                locale={locale}
+                theme={snapshot.settings.theme}
+                busyAction={busyAccounts[acc.id] ?? null}
+                selectionMode={isSelecting}
+                selected={selectedVisibleIds.includes(acc.id)}
+                onToggleSelect={toggleSelect}
+                onResumeAccount={(id) => void onSetAccountsPaused([id], false)}
+                onTriggerNow={onTriggerNow}
+                onProbeUsage={onProbeUsage}
+                onStartAuth={onStartAuth}
+                onEdit={onEdit}
+                onRenameAlias={onRenameAlias}
+                onResetBreaker={onResetBreaker}
+              />
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

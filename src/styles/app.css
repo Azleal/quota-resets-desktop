@@ -210,9 +210,10 @@ body {
 .main-pane {
   height: 100%;
   min-width: 0;
-  padding: 24px 28px;
-  overflow-y: auto;
-  overflow-x: hidden;
+  padding: 20px 28px 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   overscroll-behavior: none;
 }
 
@@ -220,6 +221,28 @@ body {
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.page-head,
+.control-strip,
+.overview-toolbar,
+.settings-tabs,
+.category-action-bar {
+  flex-shrink: 0;
+}
+
+.page-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px 2px 24px;
+  overscroll-behavior: contain;
 }
 
 .page-head {
@@ -228,7 +251,7 @@ body {
   align-items: flex-start;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 
 .page-head h1 {
@@ -1152,19 +1175,27 @@ select.field-input.time-select {
 }
 
 .table-panel-card {
-  padding: 6px 14px;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px;
+  margin-bottom: 20px;
+  overflow: hidden;
 }
 
 .accounts-panel-card {
-  min-height: calc(100vh - 148px);
-  padding: 10px 16px 20px;
+  padding: 0 16px;
 }
 
 .table-scroll-wrap {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  overflow-x: clip;
-  overflow-y: visible;
-  padding-bottom: 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 28px;
+  overscroll-behavior: contain;
 }
 
 .data-table.fixed-table {
@@ -1175,6 +1206,17 @@ select.field-input.time-select {
 
 .data-table.fixed-table th {
   white-space: nowrap;
+}
+
+.data-table.fixed-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--surface);
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--border);
+  padding-top: 12px;
+  padding-bottom: 11px;
 }
 
 .data-table.fixed-table td {
@@ -1320,6 +1362,12 @@ select.field-input.time-select {
 }
 
 .templates-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 2px 24px;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1653,13 +1701,30 @@ select.field-input.time-select {
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
-.reorder-row.dragging {
-  cursor: grabbing;
-  border-color: var(--accent);
+.reorder-row-placeholder {
+  border: 1.5px dashed var(--accent);
+  border-left: 1.5px dashed var(--accent);
   background: var(--accent-soft);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
-  transform: scale(1.012);
-  z-index: 2;
+  justify-content: center;
+  opacity: 0.82;
+  cursor: grabbing;
+}
+
+.reorder-placeholder-hint {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.reorder-ghost-floating {
+  cursor: grabbing;
+  pointer-events: none;
+  z-index: 110;
+  opacity: 0.9;
+  border-color: var(--accent);
+  background: var(--surface);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.36);
 }
 
 .reorder-row-main {
