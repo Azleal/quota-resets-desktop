@@ -197,7 +197,9 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     assert!(agy_onboarding.contains("\"onboardingComplete\":true"));
     let agy_settings =
         std::fs::read_to_string(agy_dir.join(".gemini/antigravity-cli/settings.json")).unwrap();
-    assert!(agy_settings.contains(&sandbox.to_string_lossy().into_owned()));
+    let expected_sandbox_json =
+        serde_json::to_string(&sandbox.to_string_lossy().into_owned()).unwrap();
+    assert!(agy_settings.contains(&expected_sandbox_json));
 
     // Fail-closed: empty isolation_dir must be rejected to prevent cross-account credential overwrite
     let unisolated_agy = make_account("agy-empty", ProviderId::Agy);
