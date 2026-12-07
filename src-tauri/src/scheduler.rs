@@ -38,13 +38,23 @@ pub fn evaluate_account_window(account: &AccountProfile, now: DateTime<Utc>) -> 
 
     let Some(next_at) = computed_next else {
         return WindowEval {
-            status: WindowStatus::Unknown,
+            status: if account.exhausted {
+                WindowStatus::ExhaustedWaiting
+            } else {
+                WindowStatus::Unknown
+            },
             remaining_seconds: None,
         };
     };
 
     let rem = (next_at - now).num_seconds();
     if rem <= 0 {
+        if account.exhausted && explicit_next.is_none() {
+            return WindowEval {
+                status: WindowStatus::ExhaustedWaiting,
+                remaining_seconds: None,
+            };
+        }
         return WindowEval {
             status: WindowStatus::ReadyIdle,
             remaining_seconds: Some(0),
@@ -190,7 +200,7 @@ pub fn should_trigger_after_probe(
     let Some(curr) = new_remaining else {
         return false;
     };
-    if curr < 99.9 {
+    if curr < 99.99 {
         return false;
     }
     if prev_remaining.map(|p| p < 99.9).unwrap_or(false) {
@@ -245,7 +255,7 @@ pub fn should_trigger_group_bucket(
     curr: &QuotaBucketInfo,
     now: DateTime<Utc>,
 ) -> bool {
-    if curr.remaining_percent < 99.9 {
+    if curr.remaining_percent < 99.99 {
         return false;
     }
     if curr.unstarted {

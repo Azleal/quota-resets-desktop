@@ -1,28 +1,21 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use chrono::{Duration, Local, Utc};
 use tauri::{AppHandle, Emitter};
 
-use crate::cli_runner::{run_cli_invocation, run_jsonrpc_invocation};
 use crate::db::{AuditLogRecord, DbHandle};
 use crate::models::{AccountProfile, AccountView, DashboardSnapshot};
 use crate::notify::dispatch_notification;
-use crate::providers::isolation::resolve_account_sandbox_dir;
-use crate::providers::{
-    classify_cli_failure, get_adapter, sanitized_prompt, FailureClass, ProbeOutcome, ProbeTransport,
-};
-use crate::pty_auth::run_pty_slash_probe;
+use crate::providers::{get_adapter, is_group_quota_exhausted, ProbeOutcome};
 use crate::pulse::{
     detect_newly_reset_providers, fetch_pulse_json, PulseSyncOutcome, BUILTIN_PULSE_URL,
 };
 use crate::scheduler::{
     evaluate_account_window, evaluate_auto_trigger, format_policy_block_reason,
-    format_usage_summary, is_auto_policy_permitted, parse_rfc3339_utc,
-    resolve_warmup_window_timestamps, should_trigger_after_probe, should_trigger_group_bucket,
-    slugify_group, AutoDecision,
+    is_auto_policy_permitted, parse_rfc3339_utc, should_trigger_after_probe,
+    should_trigger_group_bucket, slugify_group, AutoDecision,
 };
 
 const AUTH_FAIL_STREAK_THRESHOLD: u32 = 3;
@@ -213,9 +206,16 @@ impl DesktopEngine {
             });
 
             if let AutoDecision::Trigger { window_key, reason } = decision {
-                let _ = self
+                if self
                     .execute_warmup(Some(app), &latest, &window_key, &reason, None, None)
-                    .await;
+                    .await
+                    .is_ok()
+                {
+                    let was_full = latest.remaining_percent.is_none_or(|p| p >= 99.99);
+                    let _ = self
+                        .probe_after_warmup(Some(app), &latest.id, was_full)
+                        .await;
+                }
             }
         }
         Ok(())
@@ -240,7 +240,7 @@ impl DesktopEngine {
         &self,
         app: Option<&AppHandle>,
         account_id: &str,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<ProbeOutcome>), String> {
         let _guard = self.lock_account(account_id).await;
         let acc = self
             .db
@@ -248,12 +248,18 @@ impl DesktopEngine {
             .into_iter()
             .find(|a| a.id == account_id)
             .ok_or_else(|| "Account not found".to_string())?;
+        let was_full = acc.remaining_percent.is_none_or(|p| p >= 99.99)
+            || acc.quota_groups.iter().any(|g| {
+                g.five_hour
+                    .as_ref()
+                    .is_some_and(|b| b.unstarted || b.remaining_percent >= 99.99)
+            });
         let manual_key = format!("{}:manual:{}", acc.id, Utc::now().timestamp_millis());
         let msg = self
             .execute_warmup(app, &acc, &manual_key, "manual_trigger", None, None)
             .await?;
-        let _ = self.probe_account(app, &acc).await;
-        Ok(msg)
+        let probe_outcome = self.probe_after_warmup(app, account_id, was_full).await;
+        Ok((msg, probe_outcome))
     }
 
     /// 对单个账号执行完整「官方 CLI 余量探针 → 分模型组检测未开窗/重置 → 自动激活」流水线（账号级互斥保护）。
@@ -320,6 +326,9 @@ impl DesktopEngine {
 
         if !quota_groups.is_empty() {
             for group in quota_groups {
+                if is_group_quota_exhausted(group.five_hour.as_ref(), group.weekly.as_ref()) {
+                    continue;
+                }
                 let Some(ref curr_5h) = group.five_hour else {
                     continue;
                 };
@@ -396,6 +405,7 @@ impl DesktopEngine {
             }
         }
 
+        let mut triggered_single = false;
         if !triggered_any_group && !loop_errored && quota_groups.is_empty() {
             let effective_reset = next_reset_at.as_deref().or(fresh.next_reset_at.as_deref());
             if should_trigger_after_probe(prev_remaining, remaining_percent, effective_reset, now) {
@@ -419,7 +429,7 @@ impl DesktopEngine {
                 if !blocked_by_cooldown {
                     let window_key = sched_key
                         .unwrap_or_else(|| format!("{prefix}{}", now.timestamp_millis()));
-                    let _ = self
+                    if self
                         .execute_warmup(
                             app,
                             &fresh,
@@ -428,367 +438,19 @@ impl DesktopEngine {
                             None,
                             None,
                         )
-                        .await;
-                }
-            }
-        }
-
-        if triggered_any_group && !loop_errored {
-            if let Some(reloaded) = self
-                .db
-                .list_accounts()?
-                .into_iter()
-                .find(|item| item.id == acc.id)
-            {
-                let _ = self.probe_account(app, &reloaded).await;
-            }
-        }
-
-        Ok(outcome)
-    }
-
-    pub async fn execute_warmup(
-        &self,
-        app: Option<&AppHandle>,
-        acc: &AccountProfile,
-        window_key: &str,
-        reason: &str,
-        model_override: Option<&str>,
-        group_label: Option<&str>,
-    ) -> Result<String, String> {
-        let adapter = get_adapter(acc.provider_id);
-        let sandbox = resolve_account_sandbox_dir(&self.sandbox_root, acc)?;
-        let invocation =
-            adapter.build_warmup_command_for_model(acc, &sandbox, model_override)?;
-        let raw_prompt = sanitized_prompt(&acc.prompt_text);
-        let logged_prompt = match model_override {
-            Some(m) => format!("{raw_prompt} [model: {m}]"),
-            None => raw_prompt,
-        };
-        let settings = self.db.get_settings()?;
-
-        if !self.db.record_idempotency_lock(window_key, &acc.id)? {
-            return Ok("Already triggered in this cycle (idempotent lock).".to_string());
-        }
-
-        let started_at = Instant::now();
-        let output = run_cli_invocation(&invocation, 25).await;
-        let elapsed_ms = started_at.elapsed().as_millis() as i64;
-
-        match output {
-            Ok((Some(0), stdout, _stderr)) => {
-                let usage = adapter.parse_warmup_usage(&stdout);
-                let now = Utc::now();
-                let (started_iso, next_iso) = resolve_warmup_window_timestamps(acc, now);
-                self.db
-                    .record_warmup_success(&acc.id, &started_iso, next_iso.as_deref())?;
-
-                let usage_suffix = format_usage_summary(&usage);
-                let group_prefix = group_label
-                    .map(|g| format!("[{g}] "))
-                    .unwrap_or_default();
-                let msg = if usage_suffix.is_empty() {
-                    format!("{}{} 已成功激活新周期 ({})", group_prefix, acc.alias, reason)
-                } else {
-                    format!(
-                        "{}{} 已成功激活新周期 ({}) · {}",
-                        group_prefix, acc.alias, reason, usage_suffix
-                    )
-                };
-                let _ = self.db.append_log_record(&AuditLogRecord {
-                    account_id: Some(&acc.id),
-                    provider_id: acc.provider_id,
-                    action: "warmup_sent",
-                    outcome: "ok",
-                    message: &msg,
-                    sent_prompt: Some(&logged_prompt),
-                    usage: Some(&usage),
-                    remaining_percent: acc.remaining_percent,
-                    duration_ms: Some(elapsed_ms),
-                });
-                if let Some(handle) = app {
-                    dispatch_notification(handle, &self.http, &settings, "窗口已成功激活", &msg).await;
-                    let _ = handle.emit("dashboard-updated", ());
-                }
-                Ok(msg)
-            }
-            Ok((code, stdout, stderr)) => {
-                let class = classify_cli_failure(code, &stdout, &stderr);
-                let detail = format!(
-                    "exit={:?} {}",
-                    code,
-                    stderr.trim().chars().take(180).collect::<String>()
-                );
-                let (reason_text, exhausted, keep_lock, session_healthy) = match class {
-                    FailureClass::AuthRequired => {
-                        let invalidate = self.record_auth_failure_and_should_invalidate(acc);
-                        if invalidate {
-                            ("CLI 需要重新授权登录".to_string(), false, false, false)
-                        } else {
-                            (
-                                format!("单次鉴权状态波动，待复核: {detail}"),
-                                false,
-                                false,
-                                true,
-                            )
-                        }
-                    }
-                    FailureClass::RateLimited => (
-                        "仍处于官方限流中，已熔断等待下次 Reset".to_string(),
-                        true,
-                        true,
-                        true,
-                    ),
-                    FailureClass::Transient => (
-                        format!("CLI 执行异常，已熔断停机: {detail}"),
-                        false,
-                        false,
-                        true,
-                    ),
-                };
-                if !keep_lock {
-                    let _ = self.db.delete_idempotency_lock(window_key);
-                }
-                let _ = self
-                    .db
-                    .record_circuit_break(&acc.id, &reason_text, exhausted, session_healthy);
-                let _ = self.db.append_log_record(&AuditLogRecord {
-                    account_id: Some(&acc.id),
-                    provider_id: acc.provider_id,
-                    action: "circuit_break",
-                    outcome: "error",
-                    message: &detail,
-                    sent_prompt: Some(&logged_prompt),
-                    remaining_percent: acc.remaining_percent,
-                    duration_ms: Some(elapsed_ms),
-                    ..Default::default()
-                });
-                if let Some(handle) = app {
-                    dispatch_notification(
-                        handle,
-                        &self.http,
-                        &settings,
-                        &format!("{} 自动唤醒已熔断", acc.alias),
-                        &reason_text,
-                    )
-                    .await;
-                    let _ = handle.emit("dashboard-updated", ());
-                }
-                Err(detail)
-            }
-            Err(err) => {
-                let _ = self.db.delete_idempotency_lock(window_key);
-                let _ = self.db.record_circuit_break(&acc.id, &err, false, true);
-                let _ = self.db.append_log_record(&AuditLogRecord {
-                    account_id: Some(&acc.id),
-                    provider_id: acc.provider_id,
-                    action: "circuit_break",
-                    outcome: "error",
-                    message: &err,
-                    sent_prompt: Some(&logged_prompt),
-                    remaining_percent: acc.remaining_percent,
-                    duration_ms: Some(elapsed_ms),
-                    ..Default::default()
-                });
-                if let Some(handle) = app {
-                    dispatch_notification(
-                        handle,
-                        &self.http,
-                        &settings,
-                        &format!("{} 自动唤醒已熔断", acc.alias),
-                        &err,
-                    )
-                    .await;
-                    let _ = handle.emit("dashboard-updated", ());
-                }
-                Err(err)
-            }
-        }
-    }
-
-    pub async fn probe_account(
-        &self,
-        app: Option<&AppHandle>,
-        acc: &AccountProfile,
-    ) -> Result<ProbeOutcome, String> {
-        let adapter = get_adapter(acc.provider_id);
-        let sandbox = resolve_account_sandbox_dir(&self.sandbox_root, acc)?;
-        let Some(spec) = adapter.build_probe_spec(acc, &sandbox)? else {
-            return Ok(ProbeOutcome::Unsupported);
-        };
-        let started = Instant::now();
-
-        let (code, stdout, stderr) = match spec.transport {
-            ProbeTransport::Argv => run_cli_invocation(&spec.invocation, 15).await?,
-            ProbeTransport::StdinJsonRpc { payload } => {
-                run_jsonrpc_invocation(&spec.invocation, &payload, 15).await?
-            }
-            ProbeTransport::PtySlashCommand {
-                pre_command,
-                command,
-            } => {
-                let inv = spec.invocation.clone();
-                let (pty_code, pty_out) = tokio::task::spawn_blocking(move || {
-                    run_pty_slash_probe(&inv, pre_command.as_deref(), &command, 20)
-                })
-                .await
-                .map_err(|e| format!("PTY probe task failed: {e}"))??;
-                (pty_code, pty_out, String::new())
-            }
-        };
-        let elapsed_ms = started.elapsed().as_millis() as i64;
-
-        let mut outcome = if code.is_some() && code != Some(0) && stdout.trim().is_empty() {
-            let class = classify_cli_failure(code, &stdout, &stderr);
-            let msg = stderr.trim().chars().take(160).collect::<String>();
-            match class {
-                FailureClass::AuthRequired => ProbeOutcome::AuthRequired(msg),
-                FailureClass::RateLimited => ProbeOutcome::RateLimited(msg),
-                FailureClass::Transient => ProbeOutcome::Failed(msg),
-            }
-        } else {
-            adapter.parse_probe_stdout(&stdout)
-        };
-
-        if let ProbeOutcome::UsageSnapshot {
-            ref mut account_email,
-            ref mut plan_tier,
-            ..
-        } = outcome
-        {
-            if account_email.is_none() || plan_tier.is_none() {
-                if let Ok(Some(id_inv)) = adapter.build_identity_command(acc, &sandbox) {
-                    if let Ok((id_code, id_out, _)) = run_cli_invocation(&id_inv, 6).await {
-                        if id_code == Some(0) {
-                            let (parsed_email, parsed_tier) = adapter.parse_identity_stdout(&id_out);
-                            if account_email.is_none() {
-                                *account_email = parsed_email;
-                            }
-                            if plan_tier.is_none() {
-                                *plan_tier = parsed_tier;
-                            }
-                        }
+                        .await
+                        .is_ok()
+                    {
+                        triggered_single = true;
                     }
                 }
             }
         }
 
-        let now = Utc::now();
-        let now_iso = now.to_rfc3339();
-
-        match &outcome {
-            ProbeOutcome::UsageSnapshot {
-                exhausted,
-                remaining_percent,
-                weekly_remaining_percent,
-                next_reset_at,
-                account_email,
-                plan_tier,
-                quota_groups,
-                summary,
-            } => {
-                let future_reset = next_reset_at
-                    .as_deref()
-                    .filter(|raw| parse_rfc3339_utc(Some(raw)).map(|d| d > now).unwrap_or(false));
-                self.reset_auth_failure_streak(&acc.id);
-                let _ = self.db.record_probe_result(
-                    &acc.id,
-                    *exhausted,
-                    *remaining_percent,
-                    *weekly_remaining_percent,
-                    future_reset,
-                    true,
-                    &now_iso,
-                    account_email.as_deref(),
-                    plan_tier.as_deref(),
-                    quota_groups,
-                );
-                let _ = self.db.append_log_record(&AuditLogRecord {
-                    account_id: Some(&acc.id),
-                    provider_id: acc.provider_id,
-                    action: "probe",
-                    outcome: "ok",
-                    message: summary,
-                    remaining_percent: *remaining_percent,
-                    duration_ms: Some(elapsed_ms),
-                    ..Default::default()
-                });
-            }
-            ProbeOutcome::AuthRequired(msg) => {
-                let invalidate = self.record_auth_failure_and_should_invalidate(acc);
-                if invalidate {
-                    let _ = self.db.record_probe_result(
-                        &acc.id,
-                        false,
-                        None,
-                        None,
-                        None,
-                        false,
-                        &now_iso,
-                        None,
-                        None,
-                        &[],
-                    );
-                }
-                let warn_msg;
-                let (log_outcome, log_msg): (&str, &str) = if invalidate {
-                    ("error", msg.as_str())
-                } else {
-                    warn_msg = format!("单次鉴权探测波动（已保留原健康会话，待后续复核）: {msg}");
-                    ("warn", warn_msg.as_str())
-                };
-                let _ = self.db.append_log_record(&AuditLogRecord {
-                    account_id: Some(&acc.id),
-                    provider_id: acc.provider_id,
-                    action: "probe",
-                    outcome: log_outcome,
-                    message: log_msg,
-                    duration_ms: Some(elapsed_ms),
-                    ..Default::default()
-                });
-            }
-            ProbeOutcome::RateLimited(msg) => {
-                self.reset_auth_failure_streak(&acc.id);
-                let _ = self.db.record_probe_result(
-                    &acc.id,
-                    true,
-                    Some(0.0),
-                    None,
-                    None,
-                    true,
-                    &now_iso,
-                    None,
-                    None,
-                    &[],
-                );
-                let _ = self.db.append_log_record(&AuditLogRecord {
-                    account_id: Some(&acc.id),
-                    provider_id: acc.provider_id,
-                    action: "probe",
-                    outcome: "warn",
-                    message: msg,
-                    remaining_percent: Some(0.0),
-                    duration_ms: Some(elapsed_ms),
-                    ..Default::default()
-                });
-            }
-            ProbeOutcome::Failed(msg) => {
-                let _ = self.db.append_log_record(&AuditLogRecord {
-                    account_id: Some(&acc.id),
-                    provider_id: acc.provider_id,
-                    action: "probe",
-                    outcome: "error",
-                    message: msg,
-                    duration_ms: Some(elapsed_ms),
-                    ..Default::default()
-                });
-            }
-            ProbeOutcome::Unsupported => {}
+        if (triggered_any_group || triggered_single) && !loop_errored {
+            let _ = self.probe_after_warmup(app, &acc.id, true).await;
         }
 
-        if let Some(handle) = app {
-            let _ = handle.emit("dashboard-updated", ());
-        }
         Ok(outcome)
     }
 }

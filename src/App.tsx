@@ -292,9 +292,9 @@ export function App({ api = desktopApi }: AppProps) {
   async function handleTriggerNow(id: string) {
     setBusyAccounts((prev) => ({ ...prev, [id]: "triggering" }));
     try {
-      const msg = await api.triggerAccountNow(id);
-      showToast(msg);
-      setSnapshot(await api.getDashboard());
+      const res = await api.triggerAccountNow(id);
+      setSnapshot(res.dashboard);
+      showToast(res.summary);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
       setSnapshot(await api.getDashboard());

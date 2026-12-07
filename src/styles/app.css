@@ -727,6 +727,26 @@ body {
   min-width: 0;
 }
 
+.quota-meter-cell.is-exhausted .quota-meter-k,
+.quota-meter-cell.is-exhausted .quota-meter-pct,
+.quota-meter-sub.is-exhausted {
+  color: var(--danger);
+}
+
+.quota-meter-sub.is-exhausted {
+  font-weight: 600;
+}
+
+.quota-meter-cell.is-exhausted .quota-meter-track {
+  height: 5px;
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+.quota-meter-cell.is-exhausted .quota-meter-fill {
+  background: var(--danger);
+}
+
 .unstarted-badge {
   font-size: 0.68rem;
   font-weight: 700;

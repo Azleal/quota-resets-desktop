@@ -6,7 +6,12 @@ pub mod isolation;
 
 use std::path::{Path, PathBuf};
 
-use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, TokenUsage};
+use chrono::{DateTime, Utc};
+
+use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo, TokenUsage};
+
+pub const FIVE_HOUR_EXHAUSTED_PCT: f64 = 0.1;
+pub const WEEKLY_EXHAUSTED_PCT: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliInvocation {
@@ -254,8 +259,78 @@ pub fn strip_ansi(raw: &str) -> String {
     out
 }
 
-pub fn round_one_decimal(value: f64) -> f64 {
-    (value * 10.0).round() / 10.0
+pub fn round_two_decimals(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+pub fn is_group_quota_exhausted(
+    five_hour: Option<&QuotaBucketInfo>,
+    weekly: Option<&QuotaBucketInfo>,
+) -> bool {
+    five_hour.is_some_and(|b| b.remaining_percent <= FIVE_HOUR_EXHAUSTED_PCT)
+        || weekly.is_some_and(|b| b.remaining_percent <= WEEKLY_EXHAUSTED_PCT)
+}
+
+pub fn is_all_groups_exhausted(groups: &[ModelQuotaGroup]) -> bool {
+    !groups.is_empty()
+        && groups
+            .iter()
+            .filter(|g| g.five_hour.is_some() || g.weekly.is_some())
+            .all(|g| is_group_quota_exhausted(g.five_hour.as_ref(), g.weekly.as_ref()))
+}
+
+/// 当账号全部模型组均已耗尽时，优先按真正的阻塞配额（周限用尽则取 weekly reset，否则取 5h reset）推导恢复时刻。
+pub fn resolve_blocking_reset_at(
+    groups: &[ModelQuotaGroup],
+    all_exhausted: bool,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let parse_future = |iso: Option<&str>| {
+        iso.and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc))
+            .filter(|dt| *dt > now)
+    };
+
+    if all_exhausted {
+        let blocking = groups
+            .iter()
+            .filter_map(|g| {
+                let w_depleted = g
+                    .weekly
+                    .as_ref()
+                    .is_some_and(|w| w.remaining_percent <= WEEKLY_EXHAUSTED_PCT);
+                let iso = if w_depleted {
+                    g.weekly
+                        .as_ref()
+                        .and_then(|w| w.reset_at.as_deref())
+                        .or_else(|| g.five_hour.as_ref().and_then(|f| f.reset_at.as_deref()))
+                } else {
+                    g.five_hour.as_ref().and_then(|f| f.reset_at.as_deref())
+                };
+                parse_future(iso)
+            })
+            .min();
+        if let Some(dt) = blocking {
+            return Some(dt.to_rfc3339());
+        }
+    }
+
+    groups
+        .iter()
+        .filter(|g| {
+            !g.weekly
+                .as_ref()
+                .is_some_and(|w| w.remaining_percent <= WEEKLY_EXHAUSTED_PCT)
+        })
+        .filter_map(|g| parse_future(g.five_hour.as_ref()?.reset_at.as_deref()))
+        .min()
+        .or_else(|| {
+            groups
+                .iter()
+                .filter_map(|g| parse_future(g.five_hour.as_ref()?.reset_at.as_deref()))
+                .min()
+        })
+        .map(|dt| dt.to_rfc3339())
 }
 
 pub fn parse_json_lines_tail(raw: &str) -> Vec<serde_json::Value> {

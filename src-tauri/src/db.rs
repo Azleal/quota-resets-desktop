@@ -598,7 +598,7 @@ impl DbHandle {
         let clear_stale_reset = session_healthy
             && !exhausted
             && next_reset_at.is_none()
-            && remaining_percent.map(|p| p >= 99.9).unwrap_or(false);
+            && remaining_percent.map(|p| p >= 99.99).unwrap_or(false);
         let window_duration_minutes: u32 = conn
             .query_row(
                 "SELECT window_duration_minutes FROM accounts WHERE id = ?1",
@@ -608,15 +608,30 @@ impl DbHandle {
             .optional()
             .unwrap_or(None)
             .unwrap_or(300);
-        let derived_window_started = next_reset_at.and_then(|iso| {
-            if window_duration_minutes == 0 {
-                return None;
-            }
-            chrono::DateTime::parse_from_rfc3339(iso).ok().map(|dt| {
-                (dt.with_timezone(&Utc) - chrono::Duration::minutes(i64::from(window_duration_minutes)))
+        let group_5h_reset = quota_groups
+            .iter()
+            .filter_map(|g| g.five_hour.as_ref()?.reset_at.as_deref())
+            .filter_map(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
+            .map(|dt| dt.with_timezone(&Utc))
+            .min();
+        let derived_window_started = if window_duration_minutes == 0 {
+            None
+        } else if let Some(five_h_dt) = group_5h_reset {
+            Some(
+                (five_h_dt - chrono::Duration::minutes(i64::from(window_duration_minutes)))
+                    .to_rfc3339(),
+            )
+        } else if !exhausted {
+            next_reset_at.and_then(|iso| {
+                chrono::DateTime::parse_from_rfc3339(iso).ok().map(|dt| {
+                    (dt.with_timezone(&Utc)
+                        - chrono::Duration::minutes(i64::from(window_duration_minutes)))
                     .to_rfc3339()
+                })
             })
-        });
+        } else {
+            None
+        };
         let rows = conn
             .execute(
                 "UPDATE accounts SET

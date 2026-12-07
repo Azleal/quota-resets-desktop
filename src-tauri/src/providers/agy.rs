@@ -7,8 +7,9 @@ use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo
 
 use super::isolation::ensure_profile_dir_exists;
 use super::{
-    parse_json_lines_tail, round_one_decimal, sanitized_prompt, strip_ansi, CliInvocation,
-    ProbeOutcome, ProbeSpec, ProbeTransport, ProviderAdapter,
+    is_all_groups_exhausted, parse_json_lines_tail, resolve_blocking_reset_at, round_two_decimals,
+    sanitized_prompt, strip_ansi, CliInvocation, ProbeOutcome, ProbeSpec, ProbeTransport,
+    ProviderAdapter,
 };
 
 pub struct AgyAdapter;
@@ -199,7 +200,7 @@ fn parse_refreshes_in_iso(line: &str, now: DateTime<Utc>) -> Option<String> {
     }
 }
 
-fn extract_percent_from_bar_line(line: &str) -> Option<f64> {
+fn extract_percent_from_bar_line(line: &str) -> Option<(f64, bool)> {
     let pct_idx = line.find('%')?;
     let prefix = line[..pct_idx].trim_end();
     let num_str: String = prefix
@@ -214,7 +215,10 @@ fn extract_percent_from_bar_line(line: &str) -> Option<f64> {
         return None;
     }
     let val: f64 = num_str.parse().ok()?;
-    Some(round_one_decimal(val.clamp(0.0, 100.0)))
+    let is_bar = (line.contains('[') && line.contains(']'))
+        || line.contains('█')
+        || line.contains('░');
+    Some((round_two_decimals(val.clamp(0.0, 100.0)), is_bar))
 }
 
 fn normalize_group_title(raw: &str) -> String {
@@ -413,6 +417,8 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
     let mut account_email: Option<String> = None;
     let mut plan_tier: Option<String> = None;
     let mut quota_groups: Vec<ModelQuotaGroup> = Vec::new();
+    let mut bar_locked_5h: Vec<bool> = Vec::new();
+    let mut bar_locked_weekly: Vec<bool> = Vec::new();
     let mut current_group_idx: Option<usize> = None;
     let mut current_bucket: Option<&'static str> = None; // "5h" | "weekly"
 
@@ -454,6 +460,8 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                     five_hour: None,
                     weekly: None,
                 });
+                bar_locked_5h.push(false);
+                bar_locked_weekly.push(false);
             }
             current_group_idx = quota_groups
                 .iter()
@@ -483,9 +491,12 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
             continue;
         }
 
-        if let Some(pct) = extract_percent_from_bar_line(line) {
+        if let Some((pct, is_bar)) = extract_percent_from_bar_line(line) {
             match current_bucket {
                 Some("weekly") => {
+                    if bar_locked_weekly[idx] && !is_bar {
+                        continue;
+                    }
                     let b = quota_groups[idx].weekly.get_or_insert_with(|| QuotaBucketInfo {
                         id: format!("{}-weekly", idx),
                         label: "weekly".to_string(),
@@ -494,17 +505,26 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                         unstarted: false,
                     });
                     b.remaining_percent = pct;
+                    if is_bar {
+                        bar_locked_weekly[idx] = true;
+                    }
                 }
                 Some("5h") => {
+                    if bar_locked_5h[idx] && !is_bar {
+                        continue;
+                    }
                     let b = quota_groups[idx].five_hour.get_or_insert_with(|| QuotaBucketInfo {
                         id: format!("{}-5h", idx),
                         label: "5h".to_string(),
                         remaining_percent: pct,
                         reset_at: None,
-                        unstarted: pct >= 99.9,
+                        unstarted: pct >= 99.99,
                     });
                     b.remaining_percent = pct;
-                    b.unstarted = pct >= 99.9 && b.reset_at.is_none();
+                    b.unstarted = pct >= 99.99 && b.reset_at.is_none();
+                    if is_bar {
+                        bar_locked_5h[idx] = true;
+                    }
                 }
                 _ => {}
             }
@@ -568,20 +588,8 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
         .filter_map(|g| g.weekly.as_ref().map(|b| b.remaining_percent))
         .reduce(f64::min);
 
-    let soonest_future_5h_reset = quota_groups
-        .iter()
-        .filter_map(|g| g.five_hour.as_ref()?.reset_at.as_deref())
-        .filter_map(|iso| DateTime::parse_from_rfc3339(iso).ok())
-        .map(|dt| dt.with_timezone(&Utc))
-        .filter(|dt| *dt > now)
-        .min()
-        .map(|dt| dt.to_rfc3339());
-
-    let exhausted = !quota_groups.is_empty()
-        && quota_groups
-            .iter()
-            .filter_map(|g| g.five_hour.as_ref())
-            .all(|b| b.remaining_percent <= 0.1);
+    let exhausted = is_all_groups_exhausted(&quota_groups);
+    let blocking_reset_at = resolve_blocking_reset_at(&quota_groups, exhausted, now);
 
     let summary = quota_groups
         .iter()
@@ -591,16 +599,16 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                 .as_ref()
                 .map(|b| {
                     if b.unstarted {
-                        format!("{:.1}%(未开窗)", b.remaining_percent)
+                        format!("{:.2}%(未开窗)", b.remaining_percent)
                     } else {
-                        format!("{:.1}%", b.remaining_percent)
+                        format!("{:.2}%", b.remaining_percent)
                     }
                 })
                 .unwrap_or_else(|| "--".to_string());
             let pw = g
                 .weekly
                 .as_ref()
-                .map(|b| format!("{:.1}%", b.remaining_percent))
+                .map(|b| format!("{:.2}%", b.remaining_percent))
                 .unwrap_or_else(|| "--".to_string());
             format!("{}: 5h {} / 周 {}", g.group_name, p5, pw)
         })
@@ -611,7 +619,7 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
         exhausted,
         remaining_percent: min_5h,
         weekly_remaining_percent: min_weekly,
-        next_reset_at: soonest_future_5h_reset,
+        next_reset_at: blocking_reset_at,
         account_email,
         plan_tier,
         quota_groups,

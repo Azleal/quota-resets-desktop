@@ -7,8 +7,8 @@ use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo
 
 use super::isolation::ensure_profile_dir_exists;
 use super::{
-    parse_json_lines_tail, round_one_decimal, sanitized_prompt, CliInvocation, ProbeOutcome,
-    ProbeSpec, ProbeTransport, ProviderAdapter,
+    parse_json_lines_tail, round_two_decimals, sanitized_prompt, CliInvocation, ProbeOutcome,
+    ProbeSpec, ProbeTransport, ProviderAdapter, FIVE_HOUR_EXHAUSTED_PCT, WEEKLY_EXHAUSTED_PCT,
 };
 
 pub struct CodexAdapter;
@@ -289,11 +289,18 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
     let next_reset_at = primary.and_then(extract_codex_reset_iso);
     let secondary_reset_at = secondary.and_then(extract_codex_reset_iso);
 
-    let exhausted = primary_rem.map(|p| p <= 0.1).unwrap_or(false);
+    let weekly_depleted = secondary_rem.is_some_and(|w| w <= WEEKLY_EXHAUSTED_PCT);
+    let primary_depleted = primary_rem.is_some_and(|p| p <= FIVE_HOUR_EXHAUSTED_PCT);
+    let exhausted = primary_depleted || weekly_depleted;
+    let blocking_reset = if weekly_depleted {
+        secondary_reset_at.clone().or_else(|| next_reset_at.clone())
+    } else {
+        next_reset_at.clone()
+    };
     let summary = match (primary_rem, secondary_rem) {
-        (Some(p), Some(s)) => format!("5h 剩余 {p:.1}% · 周剩余 {s:.1}%"),
-        (Some(p), None) => format!("5h 剩余 {p:.1}%"),
-        (None, Some(s)) => format!("周剩余 {s:.1}%"),
+        (Some(p), Some(s)) => format!("5h 剩余 {p:.2}% · 周剩余 {s:.2}%"),
+        (Some(p), None) => format!("5h 剩余 {p:.2}%"),
+        (None, Some(s)) => format!("周剩余 {s:.2}%"),
         (None, None) => "已读取 Codex rateLimits".to_string(),
     };
 
@@ -306,7 +313,7 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
             label: "5h".to_string(),
             remaining_percent: rem,
             reset_at: next_reset_at.clone(),
-            unstarted: rem >= 99.9 && next_reset_at.is_none(),
+            unstarted: rem >= 99.99 && next_reset_at.is_none(),
         }),
         weekly: secondary_rem.map(|rem| QuotaBucketInfo {
             id: "codex-weekly".to_string(),
@@ -321,7 +328,7 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
         exhausted,
         remaining_percent: primary_rem,
         weekly_remaining_percent: secondary_rem,
-        next_reset_at,
+        next_reset_at: blocking_reset,
         account_email,
         plan_tier,
         quota_groups: vec![group],
@@ -335,13 +342,13 @@ fn extract_codex_window_remaining(window: &Value) -> Option<f64> {
         .or_else(|| window.get("remaining_percent"))
         .and_then(Value::as_f64)
     {
-        return Some(round_one_decimal(rem.clamp(0.0, 100.0)));
+        return Some(round_two_decimals(rem.clamp(0.0, 100.0)));
     }
     window
         .get("usedPercent")
         .or_else(|| window.get("used_percent"))
         .and_then(Value::as_f64)
-        .map(|used| round_one_decimal((100.0 - used.clamp(0.0, 100.0)).clamp(0.0, 100.0)))
+        .map(|used| round_two_decimals((100.0 - used.clamp(0.0, 100.0)).clamp(0.0, 100.0)))
 }
 
 fn extract_codex_reset_iso(window: &Value) -> Option<String> {

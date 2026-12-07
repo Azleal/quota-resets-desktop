@@ -201,12 +201,22 @@ pub async fn trigger_account_now(
     app: AppHandle,
     engine: State<'_, Arc<DesktopEngine>>,
     account_id: String,
-) -> Result<String, String> {
-    let msg = engine
+) -> Result<ProbeActionResponse, String> {
+    let (msg, probe_outcome) = engine
         .trigger_manual_warmup(Some(&app), &account_id)
         .await?;
+    let (summary, auth_required) = match &probe_outcome {
+        Some(ProbeOutcome::UsageSnapshot { summary, .. }) => (format!("{msg} · {summary}"), false),
+        Some(ProbeOutcome::AuthRequired(warn)) => (format!("{msg} · {warn}"), true),
+        _ => (msg, false),
+    };
     refresh_tray_menu(&app, &engine);
-    Ok(msg)
+    let dashboard = engine.build_dashboard_snapshot()?;
+    Ok(ProbeActionResponse {
+        dashboard,
+        summary,
+        auth_required,
+    })
 }
 
 #[tauri::command]

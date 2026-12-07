@@ -7,8 +7,9 @@ use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo
 
 use super::isolation::ensure_profile_dir_exists;
 use super::{
-    parse_json_lines_tail, round_one_decimal, sanitized_prompt, strip_ansi, CliInvocation,
-    ProbeOutcome, ProbeSpec, ProbeTransport, ProviderAdapter,
+    parse_json_lines_tail, round_two_decimals, sanitized_prompt, strip_ansi, CliInvocation,
+    ProbeOutcome, ProbeSpec, ProbeTransport, ProviderAdapter, FIVE_HOUR_EXHAUSTED_PCT,
+    WEEKLY_EXHAUSTED_PCT,
 };
 
 pub struct ClaudeAdapter;
@@ -281,11 +282,18 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
         });
     }
 
-    let exhausted = session_remaining.map(|p| p <= 0.1).unwrap_or(false);
+    let weekly_depleted = weekly_remaining.is_some_and(|w| w <= WEEKLY_EXHAUSTED_PCT);
+    let session_depleted = session_remaining.is_some_and(|p| p <= FIVE_HOUR_EXHAUSTED_PCT);
+    let exhausted = session_depleted || weekly_depleted;
+    let blocking_reset = if weekly_depleted {
+        weekly_reset_at.clone().or_else(|| next_reset_at.clone())
+    } else {
+        next_reset_at.clone()
+    };
     let summary = match (session_remaining, weekly_remaining) {
-        (Some(s), Some(w)) => format!("5h 剩余 {s:.1}% · 周剩余 {w:.1}%"),
-        (Some(s), None) => format!("5h 剩余 {s:.1}%"),
-        (None, Some(w)) => format!("周剩余 {w:.1}%"),
+        (Some(s), Some(w)) => format!("5h 剩余 {s:.2}% · 周剩余 {w:.2}%"),
+        (Some(s), None) => format!("5h 剩余 {s:.2}%"),
+        (None, Some(w)) => format!("周剩余 {w:.2}%"),
         (None, None) => "已读取 Claude `/usage`".to_string(),
     };
 
@@ -298,7 +306,7 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
             label: "5h".to_string(),
             remaining_percent: rem,
             reset_at: next_reset_at.clone(),
-            unstarted: rem >= 99.9 && next_reset_at.is_none(),
+            unstarted: rem >= 99.99 && next_reset_at.is_none(),
         }),
         weekly: weekly_remaining.map(|rem| QuotaBucketInfo {
             id: "claude-weekly".to_string(),
@@ -313,7 +321,7 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
         exhausted,
         remaining_percent: session_remaining,
         weekly_remaining_percent: weekly_remaining,
-        next_reset_at,
+        next_reset_at: blocking_reset,
         account_email: None,
         plan_tier: None,
         quota_groups: vec![group],
@@ -339,13 +347,13 @@ fn extract_remaining_percent_from_line(lower: &str) -> Option<f64> {
     let clamped = val.clamp(0.0, 100.0);
     let after = lower[pct_idx + 1..].trim_start();
     if after.starts_with("used") || after.contains("% used") || lower.contains("used") {
-        Some(round_one_decimal((100.0 - clamped).clamp(0.0, 100.0)))
+        Some(round_two_decimals((100.0 - clamped).clamp(0.0, 100.0)))
     } else if after.starts_with("left")
         || after.starts_with("remaining")
         || lower.contains("left")
         || lower.contains("remaining")
     {
-        Some(round_one_decimal(clamped))
+        Some(round_two_decimals(clamped))
     } else {
         None
     }

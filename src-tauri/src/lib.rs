@@ -4,6 +4,7 @@ pub mod commands;
 pub mod db;
 pub mod db_accounts;
 pub mod engine;
+pub mod engine_exec;
 pub mod models;
 pub mod notify;
 pub mod providers;
@@ -12,6 +13,7 @@ pub mod pulse;
 pub mod scheduler;
 pub mod templates;
 pub mod tray;
+pub mod vt_screen;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -12,7 +12,8 @@ use tauri::{AppHandle, Emitter};
 use crate::cli_runner::resolve_cli_program;
 use crate::models::AccountProfile;
 use crate::providers::isolation::LEAKY_HOST_AGENT_ENVS;
-use crate::providers::{get_adapter, strip_ansi, CliInvocation};
+use crate::providers::{get_adapter, CliInvocation};
+use crate::vt_screen::VtScreen;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -511,9 +512,11 @@ pub fn run_pty_slash_probe(
         .take_writer()
         .map_err(|e| format!("take pty probe writer failed: {e}"))?;
 
-    let captured = Arc::new(Mutex::new(String::new()));
+    let captured_raw = Arc::new(Mutex::new(String::new()));
+    let vt_screen = Arc::new(Mutex::new(VtScreen::new(120, 180)));
     let reader_done = Arc::new(AtomicBool::new(false));
-    let cap_clone = Arc::clone(&captured);
+    let raw_clone = Arc::clone(&captured_raw);
+    let vt_clone = Arc::clone(&vt_screen);
     let done_clone = Arc::clone(&reader_done);
 
     std::thread::spawn(move || {
@@ -526,10 +529,13 @@ pub fn run_pty_slash_probe(
                     pending_utf8.extend_from_slice(&buf[..n]);
                     let chunk = flush_valid_utf8_prefix(&mut pending_utf8);
                     if !chunk.is_empty() {
-                        if let Ok(mut guard) = cap_clone.lock() {
+                        if let Ok(mut guard) = raw_clone.lock() {
                             if guard.len() < 262_144 {
                                 guard.push_str(&chunk);
                             }
+                        }
+                        if let Ok(mut vt) = vt_clone.lock() {
+                            vt.feed_str(&chunk);
                         }
                     }
                 }
@@ -547,14 +553,15 @@ pub fn run_pty_slash_probe(
     let mut retried_slash = false;
     let mut sent_slash_at: Option<Instant> = None;
     let mut saw_usage_pct_at: Option<Instant> = None;
+    let mut settled_screen: Option<String> = None;
 
     while Instant::now() < deadline {
         if reader_done.load(Ordering::Acquire) {
             break;
         }
-        let snapshot = captured
+        let snapshot = vt_screen
             .lock()
-            .map(|g| strip_ansi(&g))
+            .map(|vt| vt.render_text())
             .unwrap_or_default();
 
         match decide_probe_step(
@@ -614,6 +621,8 @@ pub fn run_pty_slash_probe(
                 }
             }
             ProbeStepAction::SendExit => {
+                // 在发送 ESC 关闭弹窗前锁定稳态屏幕快照，避免 Ink 退出清屏/残帧干扰解析
+                settled_screen = Some(snapshot);
                 // 分步发送 ESC + Ctrl+D Ctrl+D，避免 `\x1b/` 被 Ink 解析成 Alt+/ 而把 `"exit"` 当普通提示词发出耗费额度
                 let _ = writer.write_all(b"\x1b").and_then(|_| writer.flush());
                 std::thread::sleep(Duration::from_millis(120));
@@ -631,8 +640,21 @@ pub fn run_pty_slash_probe(
 
     let _ = child.kill();
     let exit_code = child.wait().ok().map(|s| s.exit_code() as i32);
-    let raw_out = captured.lock().map(|g| g.clone()).unwrap_or_default();
-    Ok((exit_code, raw_out))
+    let out_screen = settled_screen.unwrap_or_else(|| {
+        let vt_out = vt_screen
+            .lock()
+            .map(|vt| vt.render_text())
+            .unwrap_or_default();
+        if vt_out.trim().is_empty() {
+            captured_raw
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
+        } else {
+            vt_out
+        }
+    });
+    Ok((exit_code, out_screen))
 }
 
 fn write_slash_with_settle(writer: &mut Box<dyn Write + Send>, slash_cmd: &str) {

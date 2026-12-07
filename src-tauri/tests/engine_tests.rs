@@ -23,6 +23,7 @@ use quota_resets_desktop_lib::scheduler::{
     evaluate_account_window, evaluate_auto_trigger, resolve_warmup_window_timestamps,
     should_trigger_after_probe, should_trigger_group_bucket, AutoDecision,
 };
+use quota_resets_desktop_lib::vt_screen::VtScreen;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -269,6 +270,17 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
 }
 
 #[test]
+fn vt_screen_keeps_scroll_and_reset_status_when_exhausted_without_next_reset() {
+    let mut acc = make_account("zoe-ex", ProviderId::Agy);
+    acc.exhausted = true;
+    acc.next_reset_at = None;
+    assert_eq!(
+        evaluate_account_window(&acc, Utc::now()).status,
+        WindowStatus::ExhaustedWaiting
+    );
+}
+
+#[test]
 fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
     // 1. Claude ANSI /usage screen, identity JSON & warmup JSON
     let claude = get_adapter(ProviderId::Claude);
@@ -397,8 +409,8 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
             assert!(!exhausted);
             assert_eq!(account_email.as_deref(), Some("user@example.com"));
             assert_eq!(plan_tier, None);
-            assert_eq!(remaining_percent, Some(99.4));
-            assert_eq!(weekly_remaining_percent, Some(14.9));
+            assert_eq!(remaining_percent, Some(99.35));
+            assert_eq!(weekly_remaining_percent, Some(14.88));
             assert!(next_reset_at.is_some());
             assert_eq!(quota_groups.len(), 2);
 
@@ -422,6 +434,122 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
         }
         other => panic!("unexpected agy TUI probe: {other:?}"),
     }
+    // Bug regressions:
+    // 1) VtScreen replays Ink CSI cursor jumps in place so partial overwrites do NOT inject bogus 15%/31% lines
+    let mut vt = VtScreen::new(40, 120);
+    vt.feed_str(concat!(
+        "\x1b[2J\x1b[1;1H└ Models & Quota\r\n",
+        "  Account: az@example.com\r\n",
+        "GEMINI MODELS\r\n",
+        "  Weekly Limit Remaining\r\n",
+        "    [██████████████████████████████████████████░░░░░░░░] 84.10%\r\n",
+        "    Refreshes in 5d 16h 50m\r\n",
+        "  Five Hour Limit Remaining\r\n",
+        "    [██████████████████████████████░░░░░░░░░░░░░░░░░░░░] 60.20%\r\n",
+        "    Refreshes in 15m\r\n",
+        // Ink jumps back up 2 lines, col 61 (after '.'), and patches `15%` over `20%`
+        "\x1b[2A\x1b[61G15%\r\n",
+    ));
+    match agy.parse_probe_stdout(&vt.render_text()) {
+        ProbeOutcome::UsageSnapshot {
+            remaining_percent,
+            weekly_remaining_percent,
+            ..
+        } => {
+            assert_eq!(remaining_percent, Some(60.15));
+            assert_eq!(weekly_remaining_percent, Some(84.1));
+        }
+        other => panic!("expected stable 60.15% via VtScreen, got {other:?}"),
+    }
+
+    // 2) Bracketed bar-line lock prevents non-bar fragment lines from overwriting parsed 5h pct
+    let stray_after_bar = concat!(
+        "Models & Quota\n",
+        "GEMINI MODELS\n",
+        "  Five Hour Limit Remaining\n",
+        "    [██████████████████████████████░░░░░░░░░░░░░░░░░░░░] 60.31%\n",
+        "    31%\n",
+        "    Refreshes in 14m\n",
+    );
+    match agy.parse_probe_stdout(stray_after_bar) {
+        ProbeOutcome::UsageSnapshot {
+            remaining_percent, ..
+        } => assert_eq!(remaining_percent, Some(60.31)),
+        other => panic!("expected bar-locked 60.31%, got {other:?}"),
+    }
+
+    // 3) 99.95% / 99.89% preserve two decimal places and are NOT rounded up to 100.0%
+    let high_precision_screen = concat!(
+        "Models & Quota\n",
+        "GEMINI MODELS\n",
+        "  Weekly Limit Remaining\n",
+        "    [████████████████████████████████████████░░░░░░░░░░] 79.21%\n",
+        "    Refreshes in 5d 16h 50m\n",
+        "  Five Hour Limit Remaining\n",
+        "    [██████████████████████████████████████████████████] 99.95%\n",
+        "    Refreshes in 2h 8m\n",
+    );
+    match agy.parse_probe_stdout(high_precision_screen) {
+        ProbeOutcome::UsageSnapshot {
+            remaining_percent,
+            quota_groups,
+            ..
+        } => {
+            assert_eq!(remaining_percent, Some(99.95));
+            let b = quota_groups[0].five_hour.as_ref().unwrap();
+            assert_eq!(b.remaining_percent, 99.95);
+            assert!(!b.unstarted);
+            assert!(!should_trigger_group_bucket(None, b, Utc::now()));
+        }
+        other => panic!("expected 99.95% precision snapshot, got {other:?}"),
+    }
+
+    // 4) Weekly quota <= 0.5% marks account exhausted and keeps blocking weekly Reset countdown (vs 0.51% positive margin)
+    let now_utc = Utc::now();
+    let zoe_depleted_screen = concat!(
+        "Models & Quota\n",
+        "GEMINI MODELS\n",
+        "  Weekly Limit Remaining\n",
+        "    [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 0.49%\n",
+        "    Refreshes in 5d 16h 50m\n",
+        "  Five Hour Limit Remaining\n",
+        "    [███████████████████████████████████░░░░░░░░░░░░░░░] 69.27%\n",
+        "    Refreshes in 2h 33m\n",
+    );
+    match agy.parse_probe_stdout(zoe_depleted_screen) {
+        ProbeOutcome::UsageSnapshot {
+            exhausted,
+            remaining_percent,
+            weekly_remaining_percent,
+            next_reset_at,
+            ..
+        } => {
+            assert!(exhausted, "weekly <= 0.5% must keep account exhausted");
+            assert_eq!(remaining_percent, Some(69.27));
+            assert_eq!(weekly_remaining_percent, Some(0.49));
+            let reset_dt = chrono::DateTime::parse_from_rfc3339(next_reset_at.as_deref().unwrap())
+                .unwrap()
+                .with_timezone(&Utc);
+            assert!(
+                (reset_dt - now_utc).num_hours() > 48,
+                "blocking reset must point to weekly reset, not 2h 5h reset"
+            );
+        }
+        other => panic!("expected zoe depleted snapshot, got {other:?}"),
+    }
+    let zoe_boundary_ok = zoe_depleted_screen.replace("0.49%", "0.51%");
+    match agy.parse_probe_stdout(&zoe_boundary_ok) {
+        ProbeOutcome::UsageSnapshot {
+            exhausted,
+            weekly_remaining_percent,
+            ..
+        } => {
+            assert!(!exhausted, "weekly 0.51% must NOT be treated as exhausted");
+            assert_eq!(weekly_remaining_percent, Some(0.51));
+        }
+        other => panic!("expected boundary 0.51% non-exhausted snapshot, got {other:?}"),
+    }
+
     assert!(matches!(
         agy.parse_probe_stdout("Welcome to the Antigravity CLI. You are currently not signed in.\n"),
         ProbeOutcome::AuthRequired(_)

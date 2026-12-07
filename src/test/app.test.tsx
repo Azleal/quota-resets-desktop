@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { AccountCard } from "../components/AccountCard";
 import { desktopApi, normalizeSafeOfficialUrl, type DesktopApi } from "../lib/tauri";
 import type {
   AccountProfile,
@@ -316,7 +317,36 @@ function makeMockApi(): DesktopApi {
       };
       return Promise.resolve(state);
     }),
-    triggerAccountNow: vi.fn(() => Promise.resolve("Window activated")),
+    triggerAccountNow: vi.fn((accountId: string) => {
+      state = {
+        ...state,
+        accounts: state.accounts.map((a) =>
+          a.id === accountId
+            ? {
+                ...a,
+                remainingPercent: 99.89,
+                quotaGroups: a.quotaGroups.map((g, idx) =>
+                  idx === 0 && g.fiveHour
+                    ? {
+                        ...g,
+                        fiveHour: {
+                          ...g.fiveHour,
+                          remainingPercent: 99.89,
+                          unstarted: false,
+                        },
+                      }
+                    : g,
+                ),
+              }
+            : a,
+        ),
+      };
+      return Promise.resolve({
+        dashboard: state,
+        summary: "Window activated · 5h 99.89%",
+        authRequired: false,
+      });
+    }),
     probeAccountUsage: vi.fn(() =>
       Promise.resolve({
         dashboard: state,
@@ -591,7 +621,8 @@ describe("Quota Resets UI & Security", () => {
     await waitFor(() => {
       expect(api.triggerAccountNow).toHaveBeenCalledWith("agy-work");
     });
-    expect(await screen.findByText("Window activated")).toBeInTheDocument();
+    expect(await screen.findByText("Window activated · 5h 99.89%")).toBeInTheDocument();
+    expect(screen.getByText("99.89%")).toBeInTheDocument();
 
     // Switch to xAI Grok tab
     fireEvent.click(screen.getByRole("tab", { name: /xAI Grok/ }));
@@ -869,5 +900,110 @@ describe("Quota Resets UI & Security", () => {
     await waitFor(() => {
       expect(api.deleteAccount).toHaveBeenCalled();
     });
+  });
+
+  it("renders two-decimal quota percentages and marks weekly <= 0.5% depleted with red bar and Waiting Reset prompt", () => {
+    const baseMain = makeSnapshot().accounts.find((a) => a.id === "claude-main")!;
+    const { container: exhaustedContainer } = render(
+      <AccountCard
+        account={{
+          ...baseMain,
+          id: "zoe-depleted",
+          alias: "zoe",
+          providerId: "agy",
+          exhausted: true,
+          status: "exhausted_waiting",
+          remainingSeconds: 490_000,
+          remainingPercent: 69.27,
+          weeklyRemainingPercent: 0.49,
+          quotaGroups: [
+            {
+              groupName: "Gemini Models",
+              modelsSummary: "Gemini 4 Hydrogen",
+              warmupModel: "gemini-4-hydrogen-low",
+              fiveHour: {
+                id: "0-5h",
+                label: "5h",
+                remainingPercent: 69.27,
+                resetAt: "2026-12-07T15:00:00.000Z",
+                unstarted: false,
+              },
+              weekly: {
+                id: "0-weekly",
+                label: "weekly",
+                remainingPercent: 0.49,
+                resetAt: "2026-12-12T22:00:00.000Z",
+                unstarted: false,
+              },
+            },
+          ],
+        }}
+        locale="zh"
+        theme="dark"
+        onTriggerNow={() => undefined}
+        onProbeUsage={() => undefined}
+        onStartAuth={() => undefined}
+        onEdit={() => undefined}
+        onRenameAlias={() => undefined}
+        onResetBreaker={() => undefined}
+      />,
+    );
+    expect(within(exhaustedContainer as HTMLElement).getByText("69.27%")).toBeInTheDocument();
+    expect(within(exhaustedContainer as HTMLElement).getByText("0.49%")).toBeInTheDocument();
+    expect(within(exhaustedContainer as HTMLElement).getByText(/已耗尽 · 等待 Reset/)).toBeInTheDocument();
+    expect(within(exhaustedContainer as HTMLElement).getByText(/已用光 · 等待 Reset/)).toBeInTheDocument();
+    expect(exhaustedContainer.querySelectorAll(".quota-meter-cell.is-exhausted")).toHaveLength(1);
+    expect(
+      exhaustedContainer.querySelector(".quota-meter-cell.is-exhausted .quota-meter-fill"),
+    ).toHaveStyle({ background: "var(--danger)" });
+
+    const { container: boundaryHealthyContainer } = render(
+      <AccountCard
+        account={{
+          ...baseMain,
+          id: "zoe-healthy",
+          alias: "zoe-ok",
+          providerId: "agy",
+          exhausted: false,
+          status: "active_counting",
+          remainingSeconds: 7200,
+          remainingPercent: 69.27,
+          weeklyRemainingPercent: 0.51,
+          quotaGroups: [
+            {
+              groupName: "Gemini Models",
+              modelsSummary: "Gemini 4 Hydrogen",
+              warmupModel: "gemini-4-hydrogen-low",
+              fiveHour: {
+                id: "0-5h",
+                label: "5h",
+                remainingPercent: 69.27,
+                resetAt: "2026-12-07T15:00:00.000Z",
+                unstarted: false,
+              },
+              weekly: {
+                id: "0-weekly",
+                label: "weekly",
+                remainingPercent: 0.51,
+                resetAt: "2026-12-12T22:00:00.000Z",
+                unstarted: false,
+              },
+            },
+          ],
+        }}
+        locale="zh"
+        theme="dark"
+        onTriggerNow={() => undefined}
+        onProbeUsage={() => undefined}
+        onStartAuth={() => undefined}
+        onEdit={() => undefined}
+        onRenameAlias={() => undefined}
+        onResetBreaker={() => undefined}
+      />,
+    );
+    expect(within(boundaryHealthyContainer as HTMLElement).getByText("0.51%")).toBeInTheDocument();
+    expect(boundaryHealthyContainer.querySelectorAll(".quota-meter-cell.is-exhausted")).toHaveLength(
+      0,
+    );
   });
 });

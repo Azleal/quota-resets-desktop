@@ -45,17 +45,17 @@ function resolveWindowStartedAt(account: AccountView): string | null {
     return null;
   }
   const durMs = account.windowDurationMinutes * 60_000;
-  if (account.nextResetAt) {
-    const resetMs = Date.parse(account.nextResetAt);
-    if (Number.isFinite(resetMs)) {
-      return new Date(resetMs - durMs).toISOString();
-    }
-  }
   const groupResets = account.quotaGroups
     .map((g) => (g.fiveHour?.resetAt ? Date.parse(g.fiveHour.resetAt) : Number.NaN))
     .filter((ms) => Number.isFinite(ms));
   if (groupResets.length > 0) {
     return new Date(Math.min(...groupResets) - durMs).toISOString();
+  }
+  if (!account.exhausted && account.nextResetAt) {
+    const resetMs = Date.parse(account.nextResetAt);
+    if (Number.isFinite(resetMs)) {
+      return new Date(resetMs - durMs).toISOString();
+    }
   }
   return account.windowStartedAt;
 }
@@ -399,6 +399,7 @@ export function AccountCard({
             <QuotaBucketMeter
               label={t.remainingWeeklyShort}
               bucket={fallbackWeekly}
+              isWeekly
               accent={accent}
               locale={locale}
             />

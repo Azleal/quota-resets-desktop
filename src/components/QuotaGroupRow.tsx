@@ -42,21 +42,38 @@ function compactModelLabel(modelName: string, groupName: string): string {
   return modelName;
 }
 
+export const FIVE_HOUR_EXHAUSTED_PCT = 0.1;
+export const WEEKLY_EXHAUSTED_PCT = 0.5;
+
+export function isBucketDepleted(bucket: QuotaBucketInfo | null, isWeekly = false): boolean {
+  if (!bucket) return false;
+  return bucket.remainingPercent <= (isWeekly ? WEEKLY_EXHAUSTED_PCT : FIVE_HOUR_EXHAUSTED_PCT);
+}
+
 interface QuotaBucketMeterProps {
   label: string;
   bucket: QuotaBucketInfo | null;
+  isWeekly?: boolean;
   accent: string;
   locale: Locale;
 }
 
-export function QuotaBucketMeter({ label, bucket, accent, locale }: QuotaBucketMeterProps) {
+export function QuotaBucketMeter({
+  label,
+  bucket,
+  isWeekly = false,
+  accent,
+  locale,
+}: QuotaBucketMeterProps) {
   const t = MESSAGES[locale];
   const countdown = bucket ? formatFutureCountdown(bucket.resetAt) : null;
   const shortReset = bucket ? formatShortTime(bucket.resetAt, locale, true) : null;
   const fullReset = bucket ? formatFullTime(bucket.resetAt, locale) : null;
+  const depleted = isBucketDepleted(bucket, isWeekly);
+  const fillColor = depleted ? "var(--danger)" : accent;
 
   return (
-    <div className="quota-meter-cell">
+    <div className={`quota-meter-cell ${depleted ? "is-exhausted" : ""}`}>
       <div className="quota-meter-line">
         <span className="quota-meter-k">{label}</span>
         {bucket ? (
@@ -66,28 +83,30 @@ export function QuotaBucketMeter({ label, bucket, accent, locale }: QuotaBucketM
                 className="quota-meter-fill"
                 style={{
                   width: `${Math.max(0, Math.min(100, bucket.remainingPercent))}%`,
-                  background: accent,
+                  background: fillColor,
                 }}
               />
             </div>
             <strong className="quota-meter-pct tabular">
-              {bucket.remainingPercent.toFixed(1)}%
+              {bucket.remainingPercent.toFixed(2)}%
             </strong>
           </>
         ) : (
           <span className="hint-text tabular">--</span>
         )}
       </div>
-      {bucket?.unstarted ? (
+      {bucket?.unstarted && !depleted ? (
         <div className="quota-meter-sub">
           <span className="unstarted-badge">{t.unstartedWindow}</span>
         </div>
-      ) : countdown || shortReset ? (
+      ) : depleted || countdown || shortReset ? (
         <div
-          className="quota-meter-sub tabular"
+          className={`quota-meter-sub tabular ${depleted ? "is-exhausted" : ""}`}
           data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
         >
           <span className="ellipsis-line">
+            {depleted ? t.quotaDepletedWaiting : ""}
+            {depleted && (countdown || shortReset) ? " · " : ""}
             {countdown ?? ""}
             {countdown && shortReset ? " · " : ""}
             {shortReset ? `${t.resetsPrefix} ${shortReset}` : ""}
@@ -152,6 +171,7 @@ export function QuotaGroupRow({ group, accent, locale }: QuotaGroupRowProps) {
       <QuotaBucketMeter
         label={t.remainingWeeklyShort}
         bucket={group.weekly}
+        isWeekly
         accent={accent}
         locale={locale}
       />
