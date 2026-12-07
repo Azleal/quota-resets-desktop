@@ -103,8 +103,9 @@ export function TemplatesPage({
       ) : null}
 
       <div className="templates-grid">
-        {templates.map((tpl) => {
+        {templates.map((tpl, index) => {
           const bound = getBoundAccounts(tpl.id).length;
+          const tooltipPos = index === 0 ? "bottom" : undefined;
           return (
             <article key={tpl.id} className="panel-card template-card">
               <div className="template-main">
@@ -163,6 +164,8 @@ export function TemplatesPage({
                             ? "当前已为系统默认配置"
                             : "Already at built-in default"
                       }
+                      data-tooltip-align="right"
+                      data-tooltip-pos={tooltipPos}
                       onClick={() => void handleReset(tpl, true)}
                     >
                       {t.resetDefaultBtn}
@@ -179,6 +182,8 @@ export function TemplatesPage({
                             : `${bound} accounts still use this template`
                           : undefined
                       }
+                      data-tooltip-align="right"
+                      data-tooltip-pos={tooltipPos}
                       onClick={() => void handleDelete(tpl)}
                     >
                       {t.deleteBtn}

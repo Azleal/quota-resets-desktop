@@ -241,7 +241,8 @@ body {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 6px 2px 24px;
+  scrollbar-gutter: stable;
+  padding: 8px 14px 24px 2px;
   overscroll-behavior: contain;
 }
 
@@ -411,6 +412,7 @@ body {
 }
 
 .account-card {
+  position: relative;
   border-radius: 10px;
   border-left: 3px solid var(--card-accent, var(--accent));
   padding: 12px 14px;
@@ -418,6 +420,14 @@ body {
   flex-direction: column;
   gap: 8px;
   transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.account-card:hover,
+.account-card:focus-within,
+.template-card:hover,
+.template-card:focus-within {
+  position: relative;
+  z-index: 25;
 }
 
 .account-card.selectable {
@@ -714,9 +724,7 @@ body {
   font-size: 0.7rem;
   color: var(--muted);
   padding-left: 27px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .unstarted-badge {
@@ -1155,6 +1163,25 @@ select.field-input.time-select {
 [data-tooltip][data-tooltip-pos="bottom"]::after {
   bottom: auto;
   top: calc(100% + 6px);
+  transform: translateX(-50%) translateY(-2px);
+}
+
+[data-tooltip][data-tooltip-pos="bottom"]:hover::after,
+[data-tooltip][data-tooltip-pos="bottom"]:focus-visible::after {
+  transform: translateX(-50%) translateY(0);
+}
+
+[data-tooltip][data-tooltip-align="right"][data-tooltip-pos="bottom"]::after {
+  left: auto;
+  right: 0;
+  bottom: auto;
+  top: calc(100% + 6px);
+  transform: translateY(-2px);
+}
+
+[data-tooltip][data-tooltip-align="right"][data-tooltip-pos="bottom"]:hover::after,
+[data-tooltip][data-tooltip-align="right"][data-tooltip-pos="bottom"]:focus-visible::after {
+  transform: translateY(0);
 }
 
 .time-select-pair {
@@ -1194,6 +1221,8 @@ select.field-input.time-select {
   width: 100%;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
+  padding-right: 10px;
   padding-bottom: 28px;
   overscroll-behavior: contain;
 }
@@ -1366,11 +1395,49 @@ select.field-input.time-select {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 2px 2px 24px;
+  scrollbar-gutter: stable;
+  padding: 8px 14px 24px 2px;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.page-scroll-body,
+.templates-grid,
+.table-scroll-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.page-scroll-body::-webkit-scrollbar,
+.templates-grid::-webkit-scrollbar,
+.table-scroll-wrap::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.page-scroll-body::-webkit-scrollbar-track,
+.templates-grid::-webkit-scrollbar-track,
+.table-scroll-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.page-scroll-body::-webkit-scrollbar-thumb,
+.templates-grid::-webkit-scrollbar-thumb,
+.table-scroll-wrap::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 36%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.page-scroll-body::-webkit-scrollbar-thumb:hover,
+.templates-grid::-webkit-scrollbar-thumb:hover,
+.table-scroll-wrap::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 62%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 .template-card {

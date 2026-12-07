@@ -478,14 +478,26 @@ describe("Quota Resets Desktop UI & Security", () => {
     // Templates / Schedules nav item must be removed
     expect(screen.queryByRole("button", { name: "Schedules" })).not.toBeInTheDocument();
 
-    // Instant [data-tooltip] attributes exist on icon buttons and editable card alias
+    // Instant [data-tooltip] attributes exist on icon buttons and editable card alias, opening downwards from card header
     expect(screen.getByText("Claude Main")).toHaveAttribute(
       "data-tooltip",
       "Double-click to rename alias",
     );
-    expect(screen.getByRole("button", { name: "Claude Main Refresh" })).toHaveAttribute(
-      "data-tooltip",
+    expect(screen.getByText("Claude Main")).toHaveAttribute("data-tooltip-pos", "bottom");
+    const refreshBtn = screen.getByRole("button", { name: "Claude Main Refresh" });
+    expect(refreshBtn).toHaveAttribute("data-tooltip");
+    expect(refreshBtn).toHaveAttribute("data-tooltip-pos", "bottom");
+    expect(screen.getByRole("button", { name: "Claude Main Auth Login" })).toHaveAttribute(
+      "data-tooltip-pos",
+      "bottom",
     );
+
+    // Official vendor marks render for all 4 vendors via filled SVG paths
+    for (const vendorId of ["claude", "codex", "agy", "grok"] as const) {
+      const iconPath = document.querySelector(`[data-provider-icon="${vendorId}"] svg path`);
+      expect(iconPath).not.toBeNull();
+      expect(iconPath?.getAttribute("d")?.length).toBeGreaterThan(20);
+    }
 
     // Inline double-click rename updates account alias via upsertAccount
     fireEvent.dblClick(screen.getByText("Claude Main"));

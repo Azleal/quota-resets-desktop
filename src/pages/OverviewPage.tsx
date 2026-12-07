@@ -151,6 +151,7 @@ export function OverviewPage({
                   : "Global automation active — click to pause all"
             }
             data-tooltip-align="right"
+            data-tooltip-pos="bottom"
             onClick={() => onSetGlobalMode(isGlobalPaused ? "auto" : "paused")}
           >
             {isGlobalPaused

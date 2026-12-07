@@ -2,7 +2,7 @@ export type Locale = "zh" | "en";
 
 const ZH = {
   appName: "Quota Resets",
-  appSubtitle: "桌面智能窗口管家",
+  appSubtitle: "AI 额度周期监测",
   navOverview: "总览看板",
   navAccounts: "多账号隔离",
   navTemplates: "策略模板配置",
@@ -100,7 +100,7 @@ export type MsgKey = keyof typeof ZH;
 
 const EN: Record<MsgKey, string> = {
   appName: "Quota Resets",
-  appSubtitle: "Desktop Window Companion",
+  appSubtitle: "AI Quota Cycle Monitor",
   navOverview: "Overview",
   navAccounts: "Accounts",
   navTemplates: "Strategy Templates",

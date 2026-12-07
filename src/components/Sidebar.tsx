@@ -63,7 +63,8 @@ export function Sidebar({
           className="icon-btn sidebar-collapse-btn"
           aria-label={collapsed ? t.expandSidebar : t.collapseSidebar}
           data-tooltip={collapsed ? t.expandSidebar : t.collapseSidebar}
-          data-tooltip-align="left"
+          data-tooltip-align={collapsed ? "left" : "right"}
+          data-tooltip-pos={collapsed ? undefined : "bottom"}
           onClick={onToggleCollapse}
         >
           <IconChevron direction={collapsed ? "right" : "left"} />

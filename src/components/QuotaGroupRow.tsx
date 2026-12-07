@@ -87,9 +87,11 @@ export function QuotaBucketMeter({ label, bucket, accent, locale }: QuotaBucketM
           className="quota-meter-sub tabular"
           data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
         >
-          {countdown ?? ""}
-          {countdown && shortReset ? " · " : ""}
-          {shortReset ? `${t.resetsPrefix} ${shortReset}` : ""}
+          <span className="ellipsis-line">
+            {countdown ?? ""}
+            {countdown && shortReset ? " · " : ""}
+            {shortReset ? `${t.resetsPrefix} ${shortReset}` : ""}
+          </span>
         </div>
       ) : null}
     </div>

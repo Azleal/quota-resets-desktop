@@ -205,6 +205,7 @@ export function AccountCard({
             <span
               className={`card-name ${selectionMode ? "" : "card-name-editable"}`}
               data-tooltip={selectionMode ? undefined : t.doubleClickRenameHint}
+              data-tooltip-pos="bottom"
               onDoubleClick={selectionMode ? undefined : startAliasEdit}
             >
               {account.alias}
@@ -213,13 +214,18 @@ export function AccountCard({
           {account.planTier ? (
             <span className="tier-badge">{account.planTier}</span>
           ) : (
-            <span className="tier-badge pending" data-tooltip={t.tierPendingHint}>
+            <span
+              className="tier-badge pending"
+              data-tooltip={t.tierPendingHint}
+              data-tooltip-pos="bottom"
+            >
               {t.tierPending}
             </span>
           )}
           <span
             className="identity-inline tabular"
             data-tooltip={profileHint || undefined}
+            data-tooltip-pos="bottom"
           >
             <span className="ellipsis-line">
               {account.accountEmail ?? t.emailPending}
@@ -236,6 +242,7 @@ export function AccountCard({
           <span
             className={`status-pill status-${account.status} tabular`}
             data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
+            data-tooltip-pos="bottom"
           >
             {statusText}
           </span>
@@ -261,6 +268,7 @@ export function AccountCard({
                   disabled={isBusy}
                   data-tooltip={triggerTitle}
                   data-tooltip-align="right"
+                  data-tooltip-pos="bottom"
                   onClick={() => onTriggerNow(account.id)}
                 >
                   {busyAction === "triggering" ? (
@@ -284,6 +292,7 @@ export function AccountCard({
                   disabled={isBusy}
                   data-tooltip={t.reauthHint}
                   data-tooltip-align="right"
+                  data-tooltip-pos="bottom"
                   onClick={() => onStartAuth(account)}
                 >
                   <span className="btn-inline-loading">
@@ -301,6 +310,7 @@ export function AccountCard({
                   aria-label={`${account.alias} ${t.probeUsageBtn}`}
                   data-tooltip={busyAction === "probing" ? t.probingLabel : probeTitle}
                   data-tooltip-align="right"
+                  data-tooltip-pos="bottom"
                   onClick={() => onProbeUsage(account.id)}
                 >
                   <IconRefresh className={busyAction === "probing" ? "icon-spin" : undefined} />
@@ -315,6 +325,7 @@ export function AccountCard({
                   aria-label={`${account.alias} ${t.authLoginBtn}`}
                   data-tooltip={t.authLoginHint}
                   data-tooltip-align="right"
+                  data-tooltip-pos="bottom"
                   onClick={() => onStartAuth(account)}
                 >
                   <IconKey />
@@ -328,6 +339,7 @@ export function AccountCard({
                 aria-label={`${account.alias} ${t.editBtn}`}
                 data-tooltip={t.editBtnHint}
                 data-tooltip-align="right"
+                data-tooltip-pos="bottom"
                 onClick={() => onEdit(account)}
               >
                 <IconSliders />
