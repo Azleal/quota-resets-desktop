@@ -8,7 +8,14 @@ import { AccountsPage } from "./pages/AccountsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { OverviewPage } from "./pages/OverviewPage";
-import type { AccountProfile, AccountView, AppSettings, DashboardSnapshot, TriggerMode } from "./types";
+import type {
+  AccountProfile,
+  AccountView,
+  AppSettings,
+  DashboardSnapshot,
+  ProviderId,
+  TriggerMode,
+} from "./types";
 
 const EMPTY_BROWSER_SNAPSHOT: DashboardSnapshot = {
   settings: {
@@ -35,6 +42,7 @@ export function App({ api = desktopApi }: AppProps) {
   const [tab, setTab] = useState<NavTab>("overview");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountProfile | null>(null);
+  const [modalDefaultVendor, setModalDefaultVendor] = useState<ProviderId>("codex");
   const [showAddModal, setShowAddModal] = useState(false);
   const [authTarget, setAuthTarget] = useState<AccountView | null>(null);
   const [busyAccounts, setBusyAccounts] = useState<Record<string, "probing" | "triggering">>({});
@@ -207,8 +215,9 @@ export function App({ api = desktopApi }: AppProps) {
               void handleSaveAccount({ ...acc, alias: nextAlias })
             }
             onResetBreaker={(id) => void api.resetCircuitBreaker(id).then(setSnapshot)}
-            onAddAccount={() => {
+            onAddAccount={(vendor) => {
               setEditingAccount(null);
+              setModalDefaultVendor(vendor);
               setShowAddModal(true);
             }}
           />
@@ -255,6 +264,7 @@ export function App({ api = desktopApi }: AppProps) {
       {showAddModal ? (
         <AccountModal
           initial={editingAccount}
+          defaultProviderId={modalDefaultVendor}
           locale={locale}
           onSave={handleSaveAccount}
           onClose={() => setShowAddModal(false)}

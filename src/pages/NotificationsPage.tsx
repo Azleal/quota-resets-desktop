@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { MESSAGES, type Locale } from "../lib/i18n";
+import { isTauriRuntime } from "../lib/tauri";
 import type { AppSettings, DashboardSnapshot } from "../types";
 
 export interface NotificationsPageProps {
@@ -10,7 +12,7 @@ export interface NotificationsPageProps {
   onOpenWebsite: () => void;
 }
 
-type SettingsSection = "alerts" | "preferences";
+type SettingsSection = "alerts" | "preferences" | "about";
 
 export function NotificationsPage({
   snapshot,
@@ -21,6 +23,7 @@ export function NotificationsPage({
 }: NotificationsPageProps) {
   const t = MESSAGES[locale];
   const [section, setSection] = useState<SettingsSection>("alerts");
+  const [appVersion, setAppVersion] = useState("0.1.0");
   const [probeIntervalSeconds, setProbeIntervalSeconds] = useState(
     snapshot.settings.probeIntervalSeconds,
   );
@@ -33,6 +36,15 @@ export function NotificationsPage({
     setOsNotifications(snapshot.settings.osNotifications);
     setWebhookUrl(snapshot.settings.webhookUrl);
   }, [snapshot.settings]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void getVersion()
+      .then((ver) => {
+        if (ver) setAppVersion(ver);
+      })
+      .catch(() => undefined);
+  }, []);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -58,20 +70,25 @@ export function NotificationsPage({
     }
   }
 
+  const subtitleText =
+    section === "alerts"
+      ? locale === "zh"
+        ? "额度实时数据由本地官方 CLI `/usage` 探针直接获取；官网公告仅在后台低频（每 15 分钟）内置兜底。"
+        : "Quotas are probed directly via local official CLI `/usage`; official reset notices run silently as a low-frequency fallback."
+      : section === "preferences"
+        ? locale === "zh"
+          ? "调整界面主题与显示语言。"
+          : "Customize appearance theme and interface language."
+        : locale === "zh"
+          ? "版本信息、官方站点与安全零托管说明。"
+          : "Version info, official site, and zero-custody architecture notes.";
+
   return (
     <div className="page-wrap">
       <header className="page-head">
         <div>
           <h1>{t.navSettings}</h1>
-          <p className="hint-text">
-            {section === "alerts"
-              ? locale === "zh"
-                ? "额度实时数据由本地官方 CLI `/usage` 探针直接获取；官网公告仅在后台低频（每 15 分钟）内置兜底。"
-                : "Quotas are probed directly via local official CLI `/usage`; official reset notices run silently as a low-frequency fallback."
-              : locale === "zh"
-                ? "调整界面主题、显示语言与桌面端本地存储说明。"
-                : "Customize appearance theme, interface language, and local storage guarantees."}
-          </p>
+          <p className="hint-text">{subtitleText}</p>
         </div>
       </header>
 
@@ -94,9 +111,44 @@ export function NotificationsPage({
         >
           {t.navSettingsPrefs}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === "about"}
+          className={`settings-tab ${section === "about" ? "active" : ""}`}
+          onClick={() => setSection("about")}
+        >
+          {t.navSettingsAbout}
+        </button>
       </div>
 
-      {section === "preferences" ? (
+      {section === "about" ? (
+        <div className="panel-card settings-pref-card">
+          <div className="settings-pref-row">
+            <div>
+              <div className="settings-pref-title">Quota Resets Desktop</div>
+              <div className="hint-text">{t.appSubtitle}</div>
+            </div>
+            <span className="tier-badge tabular">v{appVersion}</span>
+          </div>
+
+          <div className="settings-pref-row">
+            <div>
+              <div className="settings-pref-title">
+                {locale === "zh" ? "官方网站" : "Official Website"}
+              </div>
+              <div className="hint-text">https://quota-resets.com</div>
+            </div>
+            <button type="button" className="pill-btn" onClick={onOpenWebsite}>
+              {t.openWebsite}
+            </button>
+          </div>
+
+          <div className="settings-pref-foot">
+            <p className="hint-text">{t.zeroCustodyNote}</p>
+          </div>
+        </div>
+      ) : section === "preferences" ? (
         <div className="panel-card settings-pref-card">
           <div className="settings-pref-row">
             <div>
@@ -132,7 +184,7 @@ export function NotificationsPage({
             </div>
           </div>
 
-          <div className="settings-pref-row">
+          <div className="settings-pref-row" style={{ borderBottom: 0, paddingBottom: 0 }}>
             <div>
               <div className="settings-pref-title">
                 {locale === "zh" ? "显示语言" : "Display Language"}
@@ -163,13 +215,6 @@ export function NotificationsPage({
                 </button>
               ))}
             </div>
-          </div>
-
-          <div className="settings-pref-foot">
-            <p className="hint-text">{t.zeroCustodyNote}</p>
-            <button type="button" className="link-btn" onClick={onOpenWebsite}>
-              {t.openWebsite}
-            </button>
           </div>
         </div>
       ) : (

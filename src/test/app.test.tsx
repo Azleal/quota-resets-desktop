@@ -327,20 +327,12 @@ describe("Quota Resets Desktop UI & Security", () => {
     const api = makeMockApi();
     render(<App api={api} />);
 
+    // Initial vendor tab opens Claude Code (first vendor with configured accounts) without an "All Vendors" tab
+    expect(screen.queryByRole("tab", { name: /All Vendors/i })).not.toBeInTheDocument();
     expect(await screen.findByText("Claude Main")).toBeInTheDocument();
     expect(screen.getAllByText(/alice@example\.com/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Claude Max").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Gemini Models")).toBeInTheDocument();
-    expect(screen.getByText("Neon")).toBeInTheDocument();
-    expect(screen.getAllByText("Gemini 4 Neon").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Gemini 4 Carbon")).toBeInTheDocument();
-    expect(screen.getByLabelText("Gemini Models (Neon +2)")).toBeInTheDocument();
-    expect(screen.getByText("Claude and GPT models")).toBeInTheDocument();
-    expect(screen.getAllByText("Claude Opus 5.5").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Claude Sonnet 5.5")).toBeInTheDocument();
-    expect(screen.getByLabelText("Claude and GPT models (Claude Opus 5.5 +1)")).toBeInTheDocument();
-    expect(screen.getByText("Unstarted · Ready")).toBeInTheDocument();
-    expect(screen.getByText("Grok Weekly")).toBeInTheDocument();
+    expect(screen.queryByText("AGY Work")).not.toBeInTheDocument();
 
     // Templates / Schedules nav item must be removed
     expect(screen.queryByRole("button", { name: "Schedules" })).not.toBeInTheDocument();
@@ -414,7 +406,23 @@ describe("Quota Resets Desktop UI & Security", () => {
       expect(screen.queryByText("Rate limit reached")).not.toBeInTheDocument();
     });
 
-    // Trigger Now only appears when auto-schedule is NOT matched (agy-work), never when auto-schedule hits (claude-main)
+    // Claude Main has autoBlockReason: null so manual Trigger Now is NOT shown while active hours hit
+    expect(screen.queryByRole("button", { name: "Trigger Now" })).not.toBeInTheDocument();
+
+    // Switch to Google Antigravity vendor tab: verifies compact single-line model labels and unmatched manual Trigger Now
+    fireEvent.click(screen.getByRole("tab", { name: /Google Antigravity/ }));
+    expect(screen.getByText("AGY Work")).toBeInTheDocument();
+    expect(screen.getByText("Gemini Models")).toBeInTheDocument();
+    expect(screen.getByText("Neon")).toBeInTheDocument();
+    expect(screen.getAllByText("Gemini 4 Neon").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Gemini 4 Carbon")).toBeInTheDocument();
+    expect(screen.getByLabelText("Gemini Models (Neon +2)")).toBeInTheDocument();
+    expect(screen.getByText("Claude and GPT models")).toBeInTheDocument();
+    expect(screen.getAllByText("Claude Opus 5.5").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Claude Sonnet 5.5")).toBeInTheDocument();
+    expect(screen.getByLabelText("Claude and GPT models (Claude Opus 5.5 +1)")).toBeInTheDocument();
+    expect(screen.getByText("Unstarted · Ready")).toBeInTheDocument();
+
     const triggerBtns = screen.getAllByRole("button", { name: "Trigger Now" });
     expect(triggerBtns).toHaveLength(1);
     fireEvent.click(triggerBtns[0]!);
@@ -423,7 +431,12 @@ describe("Quota Resets Desktop UI & Security", () => {
     });
     expect(await screen.findByText("Window activated")).toBeInTheDocument();
 
-    // Two distinct non-ASCII aliases must not collide on account ID, omit manual tier/email/dir fields, use clickable <select> time pickers, and default to always_rolling
+    // Switch to xAI Grok tab
+    fireEvent.click(screen.getByRole("tab", { name: /xAI Grok/ }));
+    expect(screen.getByText("Grok Weekly")).toBeInTheDocument();
+
+    // Two distinct non-ASCII aliases added while on Google Antigravity tab default to agy, omit manual tier/dir, use clickable time selects
+    fireEvent.click(screen.getByRole("tab", { name: /Google Antigravity/ }));
     const callsBeforeAdd = (api.upsertAccount as ReturnType<typeof vi.fn>).mock.calls.length;
     for (const [idx, alias] of ["工作号 2", "个人号 2"].entries()) {
       fireEvent.click(screen.getByRole("button", { name: "+ Add Account" }));
@@ -441,6 +454,7 @@ describe("Quota Resets Desktop UI & Security", () => {
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].id).not.toBe(
       upsertMock.mock.calls[callsBeforeAdd + 1]![0].id,
     );
+    expect(upsertMock.mock.calls[callsBeforeAdd]![0].providerId).toBe("agy");
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].template).toBe("always_rolling");
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].activeStartHhmm).toBe("08:30");
 
@@ -468,6 +482,14 @@ describe("Quota Resets Desktop UI & Security", () => {
       expect(api.updateSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ theme: "light" }),
       );
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "About" }));
+    expect(screen.getByText("v0.1.0")).toBeInTheDocument();
+    expect(screen.getByText("https://quota-resets.com")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Open quota-resets.com ↗" }));
+    await waitFor(() => {
+      expect(api.openExternalUrl).toHaveBeenCalledWith("https://quota-resets.com");
     });
 
     // Audit Logs tab displays minute-precision dates, Tokens column without %, category tabs, detail modal, and two-step clear confirmation

@@ -5,14 +5,23 @@ import type { AccountProfile, ProviderId, StrategyTemplate, TriggerMode } from "
 
 export interface AccountModalProps {
   initial?: AccountProfile | null;
+  defaultProviderId?: ProviderId;
   locale: Locale;
   onSave: (account: AccountProfile) => Promise<void>;
   onClose: () => void;
 }
 
-export function AccountModal({ initial, locale, onSave, onClose }: AccountModalProps) {
+export function AccountModal({
+  initial,
+  defaultProviderId = "codex",
+  locale,
+  onSave,
+  onClose,
+}: AccountModalProps) {
   const t = MESSAGES[locale];
-  const [providerId, setProviderId] = useState<ProviderId>(initial?.providerId ?? "codex");
+  const [providerId, setProviderId] = useState<ProviderId>(
+    initial?.providerId ?? defaultProviderId,
+  );
   const [alias, setAlias] = useState(initial?.alias ?? "");
   const [triggerMode, setTriggerMode] = useState<TriggerMode>(initial?.triggerMode ?? "auto");
   const [template, setTemplate] = useState<StrategyTemplate>(initial?.template ?? "always_rolling");
