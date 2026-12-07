@@ -643,10 +643,12 @@ impl DbHandle {
                    session_healthy = ?6,
                    circuit_broken = CASE
                      WHEN ?6 = 1 AND session_healthy = 0 AND circuit_reason = 'CLI 需要重新授权登录' THEN 0
+                     WHEN ?6 = 1 AND ?2 = 0 AND circuit_reason = '仍处于官方限流中，已熔断等待下次 Reset' THEN 0
                      ELSE circuit_broken
                    END,
                    circuit_reason = CASE
                      WHEN ?6 = 1 AND session_healthy = 0 AND circuit_reason = 'CLI 需要重新授权登录' THEN NULL
+                     WHEN ?6 = 1 AND ?2 = 0 AND circuit_reason = '仍处于官方限流中，已熔断等待下次 Reset' THEN NULL
                      ELSE circuit_reason
                    END,
                    last_probe_at = ?7,

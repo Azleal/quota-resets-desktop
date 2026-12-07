@@ -121,10 +121,13 @@ export function AccountCard({
   const countdownLabel = account.supportsAutoWarmup
     ? formatCountdown(account.remainingSeconds)
     : t.fixedWeeklyBadge;
-  const statusText =
-    account.supportsAutoWarmup && countdownLabel !== "--"
-      ? `${t[STATUS_MSG_KEY[account.status]]} · ${countdownLabel}`
-      : t[STATUS_MSG_KEY[account.status]];
+  const showCountdownInBadge =
+    account.supportsAutoWarmup &&
+    countdownLabel !== "--" &&
+    !(account.status === "exhausted_waiting" && (account.remainingSeconds ?? 0) <= 0);
+  const statusText = showCountdownInBadge
+    ? `${t[STATUS_MSG_KEY[account.status]]} · ${countdownLabel}`
+    : t[STATUS_MSG_KEY[account.status]];
 
   const fallback5h = makeFallbackBucket("fallback-5h", "5h", account.remainingPercent);
   const fallbackWeekly = makeFallbackBucket("fallback-wk", "weekly", account.weeklyRemainingPercent);

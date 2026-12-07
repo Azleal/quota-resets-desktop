@@ -48,13 +48,13 @@ pub fn evaluate_account_window(account: &AccountProfile, now: DateTime<Utc>) -> 
     };
 
     let rem = (next_at - now).num_seconds();
+    if account.exhausted {
+        return WindowEval {
+            status: WindowStatus::ExhaustedWaiting,
+            remaining_seconds: Some(rem.max(0)),
+        };
+    }
     if rem <= 0 {
-        if account.exhausted && explicit_next.is_none() {
-            return WindowEval {
-                status: WindowStatus::ExhaustedWaiting,
-                remaining_seconds: None,
-            };
-        }
         return WindowEval {
             status: WindowStatus::ReadyIdle,
             remaining_seconds: Some(0),
@@ -62,11 +62,7 @@ pub fn evaluate_account_window(account: &AccountProfile, now: DateTime<Utc>) -> 
     }
 
     WindowEval {
-        status: if account.exhausted {
-            WindowStatus::ExhaustedWaiting
-        } else {
-            WindowStatus::ActiveCounting
-        },
+        status: WindowStatus::ActiveCounting,
         remaining_seconds: Some(rem),
     }
 }

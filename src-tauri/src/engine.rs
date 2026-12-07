@@ -226,7 +226,7 @@ impl DesktopEngine {
         for acc in accounts {
             let adapter = get_adapter(acc.provider_id);
             if !adapter.supports_auto_warmup()
-                || acc.circuit_broken
+                || (acc.circuit_broken && !acc.exhausted)
                 || matches!(acc.trigger_mode, crate::models::TriggerMode::Paused)
             {
                 continue;

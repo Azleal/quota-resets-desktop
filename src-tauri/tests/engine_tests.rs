@@ -271,13 +271,47 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
 
 #[test]
 fn vt_screen_keeps_scroll_and_reset_status_when_exhausted_without_next_reset() {
+    let now = Utc::now();
     let mut acc = make_account("zoe-ex", ProviderId::Agy);
     acc.exhausted = true;
     acc.next_reset_at = None;
     assert_eq!(
-        evaluate_account_window(&acc, Utc::now()).status,
+        evaluate_account_window(&acc, now).status,
         WindowStatus::ExhaustedWaiting
     );
+    // Even if estimated next_reset_at has elapsed, status must remain ExhaustedWaiting until /usage confirms recovery
+    acc.next_reset_at = Some((now - Duration::minutes(2)).to_rfc3339());
+    let past_eval = evaluate_account_window(&acc, now);
+    assert_eq!(past_eval.status, WindowStatus::ExhaustedWaiting);
+    assert_eq!(past_eval.remaining_seconds, Some(0));
+
+    // Verify rate-limit breaker clears once /usage probe confirms recovery (exhausted=false)
+    let db = DbHandle::open_in_memory().unwrap();
+    db.upsert_account(&acc).unwrap();
+    db.record_circuit_break(
+        "zoe-ex",
+        "仍处于官方限流中，已熔断等待下次 Reset",
+        true,
+        true,
+    )
+    .unwrap();
+    db.record_probe_result(
+        "zoe-ex",
+        false,
+        Some(100.0),
+        Some(100.0),
+        None,
+        true,
+        &now.to_rfc3339(),
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let recovered = db.list_accounts().unwrap().into_iter().find(|a| a.id == "zoe-ex").unwrap();
+    assert!(!recovered.exhausted);
+    assert!(!recovered.circuit_broken);
+    assert_eq!(recovered.circuit_reason, None);
 }
 
 #[test]

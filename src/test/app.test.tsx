@@ -951,7 +951,9 @@ describe("Quota Resets UI & Security", () => {
     expect(within(exhaustedContainer as HTMLElement).getByText("69.27%")).toBeInTheDocument();
     expect(within(exhaustedContainer as HTMLElement).getByText("0.49%")).toBeInTheDocument();
     expect(within(exhaustedContainer as HTMLElement).getByText(/已耗尽 · 等待 Reset/)).toBeInTheDocument();
-    expect(within(exhaustedContainer as HTMLElement).getByText(/已用光 · 等待 Reset/)).toBeInTheDocument();
+    expect(within(exhaustedContainer as HTMLElement).queryByText(/已用光 · 等待 Reset/)).not.toBeInTheDocument();
+    expect(within(exhaustedContainer as HTMLElement).getAllByText(/重置/).length).toBe(2);
+    expect(exhaustedContainer.querySelector(".quota-meter-sub.is-exhausted")).toHaveTextContent(/重置/);
     expect(exhaustedContainer.querySelectorAll(".quota-meter-cell.is-exhausted")).toHaveLength(1);
     expect(
       exhaustedContainer.querySelector(".quota-meter-cell.is-exhausted .quota-meter-fill"),

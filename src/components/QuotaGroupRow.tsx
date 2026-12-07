@@ -99,14 +99,12 @@ export function QuotaBucketMeter({
         <div className="quota-meter-sub">
           <span className="unstarted-badge">{t.unstartedWindow}</span>
         </div>
-      ) : depleted || countdown || shortReset ? (
+      ) : countdown || shortReset ? (
         <div
           className={`quota-meter-sub tabular ${depleted ? "is-exhausted" : ""}`}
           data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
         >
           <span className="ellipsis-line">
-            {depleted ? t.quotaDepletedWaiting : ""}
-            {depleted && (countdown || shortReset) ? " · " : ""}
             {countdown ?? ""}
             {countdown && shortReset ? " · " : ""}
             {shortReset ? `${t.resetsPrefix} ${shortReset}` : ""}
