@@ -3,7 +3,15 @@ import { listen } from "@tauri-apps/api/event";
 import { AccountModal } from "./components/AccountModal";
 import { AuthTerminalModal } from "./components/AuthTerminalModal";
 import { Sidebar, type NavTab } from "./components/Sidebar";
+import { UpdateModal } from "./components/UpdateModal";
 import { desktopApi, isTauriRuntime, type DesktopApi } from "./lib/tauri";
+import {
+  INITIAL_UPDATE_STATE,
+  RELEASES_PAGE_URL,
+  checkTauriAppUpdate,
+  relaunchTauriApp,
+  type AppUpdateState,
+} from "./lib/updater";
 import { AccountsPage } from "./pages/AccountsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
@@ -52,6 +60,9 @@ export function App({ api = desktopApi }: AppProps) {
   const [busyAccounts, setBusyAccounts] = useState<Record<string, "probing" | "triggering">>({});
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const [updateState, setUpdateState] = useState<AppUpdateState>(INITIAL_UPDATE_STATE);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -110,6 +121,97 @@ export function App({ api = desktopApi }: AppProps) {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime() && !api.checkAppUpdate) return;
+    if (!isTauriRuntime() && api !== desktopApi) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      const checker = api.checkAppUpdate ?? checkTauriAppUpdate;
+      void checker()
+        .then((info) => {
+          if (!active || !info) return;
+          setUpdateState({
+            ...INITIAL_UPDATE_STATE,
+            status: "available",
+            info,
+          });
+        })
+        .catch(() => undefined);
+    }, 4500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [api]);
+
+  async function handleCheckUpdate() {
+    setUpdateState((prev) => ({ ...prev, status: "checking", error: null }));
+    try {
+      const checker = api.checkAppUpdate ?? checkTauriAppUpdate;
+      const info = await checker();
+      if (!info) {
+        setUpdateState({
+          ...INITIAL_UPDATE_STATE,
+          status: "up_to_date",
+        });
+        return;
+      }
+      setUpdateBannerDismissed(null);
+      setUpdateState({
+        ...INITIAL_UPDATE_STATE,
+        status: "available",
+        info,
+      });
+      setUpdateModalOpen(true);
+    } catch (err) {
+      setUpdateState((prev) => ({
+        ...prev,
+        status: "error",
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }
+
+  async function handleDownloadAndInstall() {
+    const info = updateState.info;
+    if (!info) return;
+    setUpdateState((prev) => ({
+      ...prev,
+      status: "downloading",
+      progressPct: 0,
+      downloadedBytes: 0,
+      totalBytes: null,
+      error: null,
+    }));
+    try {
+      await info.downloadAndInstall((pct, downloadedBytes, totalBytes) => {
+        setUpdateState((prev) => ({
+          ...prev,
+          status: "downloading",
+          progressPct: pct,
+          downloadedBytes,
+          totalBytes,
+        }));
+      });
+      setUpdateState((prev) => ({
+        ...prev,
+        status: "ready_to_restart",
+        progressPct: 100,
+      }));
+    } catch (err) {
+      setUpdateState((prev) => ({
+        ...prev,
+        status: "error",
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }
+
+  async function handleRelaunchUpdate() {
+    const relaunch = api.relaunchApp ?? relaunchTauriApp;
+    await relaunch();
+  }
 
   if (!snapshot) {
     return <div className="loading-screen">{toast ?? "Loading Quota Resets Desktop..."}</div>;
@@ -262,6 +364,34 @@ export function App({ api = desktopApi }: AppProps) {
               ×
             </button>
           </div>
+        ) : updateState.status === "available" &&
+          updateState.info &&
+          !updateModalOpen &&
+          updateBannerDismissed !== updateState.info.version ? (
+          <div className="toast-banner toast-floating" role="status">
+            <span>
+              {locale === "zh"
+                ? `发现新版本 v${updateState.info.version}`
+                : `Update v${updateState.info.version} available`}
+            </span>
+            <div className="btn-row no-wrap">
+              <button
+                type="button"
+                className="primary-btn compact"
+                onClick={() => setUpdateModalOpen(true)}
+              >
+                {locale === "zh" ? "查看更新" : "View Update"}
+              </button>
+              <button
+                type="button"
+                className="toast-close-btn"
+                aria-label={locale === "zh" ? "关闭提示" : "Dismiss notification"}
+                onClick={() => setUpdateBannerDismissed(updateState.info?.version ?? null)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
         ) : null}
 
         {tab === "overview" ? (
@@ -336,12 +466,28 @@ export function App({ api = desktopApi }: AppProps) {
           <NotificationsPage
             snapshot={snapshot}
             locale={locale}
+            updateState={updateState}
             onUpdateSettings={handleUpdateSettings}
             onTestWebhook={(url) => api.testWebhook(url)}
             onOpenWebsite={() => void api.openExternalUrl("https://quota-resets.com")}
+            onOpenReleases={() => void api.openExternalUrl(RELEASES_PAGE_URL)}
+            onCheckUpdate={() => void handleCheckUpdate()}
+            onOpenUpdateModal={() => setUpdateModalOpen(true)}
+            onRelaunchUpdate={() => void handleRelaunchUpdate()}
           />
         ) : null}
       </main>
+
+      {updateModalOpen ? (
+        <UpdateModal
+          updateState={updateState}
+          locale={locale}
+          onDownloadInstall={() => void handleDownloadAndInstall()}
+          onRelaunch={() => void handleRelaunchUpdate()}
+          onOpenReleases={() => void api.openExternalUrl(RELEASES_PAGE_URL)}
+          onClose={() => setUpdateModalOpen(false)}
+        />
+      ) : null}
 
       {showAddModal ? (
         <AccountModal

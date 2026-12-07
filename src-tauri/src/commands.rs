@@ -28,11 +28,17 @@ pub struct ProbeActionResponse {
     pub auth_required: bool,
 }
 
-fn is_allowed_external_host(host: &str) -> bool {
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "quota-resets.com" | "www.quota-resets.com"
-    )
+fn is_allowed_external_url(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    if matches!(host.as_str(), "quota-resets.com" | "www.quota-resets.com") {
+        return true;
+    }
+    if host == "github.com" {
+        let path = url.path();
+        return path == "/Azleal/quota-resets-desktop/releases"
+            || path.starts_with("/Azleal/quota-resets-desktop/releases/");
+    }
+    false
 }
 
 #[tauri::command]
@@ -351,14 +357,15 @@ pub async fn test_webhook(
 #[tauri::command]
 pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "Invalid URL".to_string())?;
-    let host = parsed.host_str().unwrap_or_default();
     if parsed.scheme() != "https"
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.port().is_some()
-        || !is_allowed_external_host(host)
+        || !is_allowed_external_url(&parsed)
     {
-        return Err("Only https://quota-resets.com URLs are permitted.".to_string());
+        return Err(
+            "Only https://quota-resets.com or official release URLs are permitted.".to_string(),
+        );
     }
     app.opener()
         .open_url(parsed.as_str(), None::<&str>)

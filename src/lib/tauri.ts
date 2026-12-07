@@ -8,6 +8,7 @@ import type {
   StrategyTemplateRecord,
   TriggerMode,
 } from "../types";
+import type { AvailableUpdateInfo } from "./updater";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -25,7 +26,12 @@ export function normalizeSafeOfficialUrl(raw: string): string | null {
       return null;
     }
     const host = parsed.hostname.toLowerCase();
-    if (host !== "quota-resets.com" && host !== "www.quota-resets.com") {
+    const isWebsite = host === "quota-resets.com" || host === "www.quota-resets.com";
+    const isOfficialRelease =
+      host === "github.com" &&
+      (parsed.pathname === "/Azleal/quota-resets-desktop/releases" ||
+        parsed.pathname.startsWith("/Azleal/quota-resets-desktop/releases/"));
+    if (!isWebsite && !isOfficialRelease) {
       return null;
     }
     return parsed.href;
@@ -62,6 +68,8 @@ export interface DesktopApi {
   reorderAccounts(accountIds: string[]): Promise<DashboardSnapshot>;
   setAccountsPaused(accountIds: string[], paused: boolean): Promise<DashboardSnapshot>;
   openAuditLogDir(): Promise<void>;
+  checkAppUpdate?: () => Promise<AvailableUpdateInfo | null>;
+  relaunchApp?: () => Promise<void>;
 }
 
 export const desktopApi: DesktopApi = {
@@ -85,7 +93,9 @@ export const desktopApi: DesktopApi = {
   openExternalUrl: (url) => {
     const safe = normalizeSafeOfficialUrl(url);
     if (!safe) {
-      return Promise.reject(new Error("Only https://quota-resets.com URLs are permitted."));
+      return Promise.reject(
+        new Error("Only https://quota-resets.com or official release URLs are permitted."),
+      );
     }
     if (!isTauriRuntime()) {
       window.open(safe, "_blank", "noopener,noreferrer");

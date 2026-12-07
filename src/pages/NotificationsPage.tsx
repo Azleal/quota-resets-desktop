@@ -2,14 +2,20 @@ import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/tauri";
+import { INITIAL_UPDATE_STATE, type AppUpdateState } from "../lib/updater";
 import type { AppSettings, DashboardSnapshot } from "../types";
 
 export interface NotificationsPageProps {
   snapshot: DashboardSnapshot;
   locale: Locale;
+  updateState?: AppUpdateState;
   onUpdateSettings: (next: AppSettings) => Promise<void>;
   onTestWebhook: (url: string) => Promise<string>;
   onOpenWebsite: () => void;
+  onOpenReleases?: () => void;
+  onCheckUpdate?: () => void;
+  onOpenUpdateModal?: () => void;
+  onRelaunchUpdate?: () => void;
 }
 
 type SettingsSection = "alerts" | "preferences" | "about";
@@ -17,9 +23,14 @@ type SettingsSection = "alerts" | "preferences" | "about";
 export function NotificationsPage({
   snapshot,
   locale,
+  updateState = INITIAL_UPDATE_STATE,
   onUpdateSettings,
   onTestWebhook,
   onOpenWebsite,
+  onOpenReleases,
+  onCheckUpdate,
+  onOpenUpdateModal,
+  onRelaunchUpdate,
 }: NotificationsPageProps) {
   const t = MESSAGES[locale];
   const [section, setSection] = useState<SettingsSection>("alerts");
@@ -128,21 +139,64 @@ export function NotificationsPage({
           <div className="settings-pref-row">
             <div>
               <div className="settings-pref-title">Quota Resets Desktop</div>
-              <div className="hint-text">{t.appSubtitle}</div>
+              <div className="hint-text">
+                {updateState.status === "available" && updateState.info
+                  ? locale === "zh"
+                    ? `发现新版本 v${updateState.info.version}`
+                    : `Update available: v${updateState.info.version}`
+                  : updateState.status === "up_to_date"
+                    ? locale === "zh"
+                      ? `当前已是最新版本 (v${appVersion})`
+                      : `Up to date (v${appVersion})`
+                    : updateState.status === "error" && updateState.error
+                      ? updateState.error
+                      : t.appSubtitle}
+              </div>
             </div>
-            <span className="tier-badge tabular">v{appVersion}</span>
+            <div className="btn-row">
+              <span className="tier-badge tabular">v{appVersion}</span>
+              {updateState.status === "ready_to_restart" && onRelaunchUpdate ? (
+                <button type="button" className="primary-btn compact" onClick={onRelaunchUpdate}>
+                  {t.restartToUpdateBtn}
+                </button>
+              ) : updateState.status === "available" && onOpenUpdateModal ? (
+                <button type="button" className="primary-btn compact" onClick={onOpenUpdateModal}>
+                  {t.downloadAndUpdateBtn}
+                </button>
+              ) : onCheckUpdate ? (
+                <button
+                  type="button"
+                  className="pill-btn compact"
+                  disabled={updateState.status === "checking" || updateState.status === "downloading"}
+                  onClick={onCheckUpdate}
+                >
+                  {updateState.status === "checking"
+                    ? t.checkingUpdateBtn
+                    : updateState.status === "downloading"
+                      ? `${t.downloadingUpdateBtn} ${updateState.progressPct ?? 0}%`
+                      : t.checkUpdateBtn}
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <div className="settings-pref-row">
             <div>
               <div className="settings-pref-title">
-                {locale === "zh" ? "官方网站" : "Official Website"}
+                {locale === "zh" ? "官方网站与版本发布" : "Official Website & Releases"}
               </div>
               <div className="hint-text">https://quota-resets.com</div>
             </div>
-            <button type="button" className="pill-btn" onClick={onOpenWebsite}>
-              {t.openWebsite}
-            </button>
+            <div className="btn-row">
+              {onOpenReleases ? (
+                <button type="button" className="pill-btn compact" onClick={onOpenReleases}>
+                  {t.openReleasesBtn}
+                </button>
+              ) : null}
+              <button type="button" className="pill-btn compact" onClick={onOpenWebsite}>
+                {t.openWebsite}
+              </button>
+            </div>
           </div>
 
           <div className="settings-pref-foot">

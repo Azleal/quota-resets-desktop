@@ -443,6 +443,8 @@ function makeMockApi(): DesktopApi {
       return Promise.resolve(state);
     }),
     openAuditLogDir: vi.fn(() => Promise.resolve()),
+    checkAppUpdate: vi.fn(() => Promise.resolve(null)),
+    relaunchApp: vi.fn(() => Promise.resolve()),
   };
 }
 
@@ -451,6 +453,10 @@ describe("Quota Resets Desktop UI & Security", () => {
     expect(normalizeSafeOfficialUrl("https://quota-resets.com/providers/claude")).toBe(
       "https://quota-resets.com/providers/claude",
     );
+    expect(
+      normalizeSafeOfficialUrl("https://github.com/Azleal/quota-resets-desktop/releases"),
+    ).toBe("https://github.com/Azleal/quota-resets-desktop/releases");
+    expect(normalizeSafeOfficialUrl("https://github.com/other/repo/releases")).toBeNull();
     expect(normalizeSafeOfficialUrl("javascript:alert(1)")).toBeNull();
     expect(normalizeSafeOfficialUrl("https://evil.example/providers/claude")).toBeNull();
     await expect(desktopApi.openExternalUrl("javascript:alert(1)")).rejects.toThrow(
@@ -782,6 +788,33 @@ describe("Quota Resets Desktop UI & Security", () => {
     await waitFor(() => {
       expect(api.openExternalUrl).toHaveBeenCalledWith("https://quota-resets.com");
     });
+
+    // Update flow: Check for Updates -> up to date -> available update modal -> Download & Install -> Restart Now
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+    expect(await screen.findByText(/Up to date \(v0\.1\.0\)/)).toBeInTheDocument();
+
+    const downloadFn = vi.fn(async (onProgress?: (pct: number | null, d: number, t: number | null) => void) => {
+      onProgress?.(60, 6_000_000, 10_000_000);
+      onProgress?.(100, 10_000_000, 10_000_000);
+    });
+    (api.checkAppUpdate as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      version: "0.2.0",
+      currentVersion: "0.1.0",
+      date: "2026-12-07T12:00:00Z",
+      body: "Added cross-platform updater",
+      downloadAndInstall: downloadFn,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+    const updateDialog = await screen.findByRole("dialog", { name: "Software Update" });
+    expect(within(updateDialog).getByText("New Version Available: v0.2.0")).toBeInTheDocument();
+    expect(within(updateDialog).getByText("Added cross-platform updater")).toBeInTheDocument();
+    fireEvent.click(within(updateDialog).getByRole("button", { name: "Download & Install" }));
+    await waitFor(() => {
+      expect(downloadFn).toHaveBeenCalled();
+    });
+    fireEvent.click(await within(updateDialog).findByRole("button", { name: "Restart Now" }));
+    expect(api.relaunchApp).toHaveBeenCalled();
+    fireEvent.click(within(updateDialog).getByRole("button", { name: "Later" }));
 
     // Audit Logs tab displays minute-precision dates, log file path, Tokens column without %, category tabs, detail modal, and two-step clear confirmation
     fireEvent.click(screen.getByRole("button", { name: "Audit Logs" }));
