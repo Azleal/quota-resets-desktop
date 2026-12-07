@@ -55,6 +55,7 @@ export function OverviewPage({
     );
     return firstActive?.id ?? PROVIDER_META_LIST[0]!.id;
   });
+  const [isSelecting, setIsSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isReordering, setIsReordering] = useState(false);
   const [draftOrderIds, setDraftOrderIds] = useState<string[]>([]);
@@ -79,6 +80,7 @@ export function OverviewPage({
   function switchVendor(nextVendor: ProviderId) {
     setActiveVendor(nextVendor);
     setSelectedIds([]);
+    setIsSelecting(false);
     setIsReordering(false);
   }
 
@@ -102,6 +104,7 @@ export function OverviewPage({
     try {
       await onSetAccountsPaused(selectedVisibleIds, paused);
       setSelectedIds([]);
+      setIsSelecting(false);
     } finally {
       setBusyBatch(false);
     }
@@ -186,81 +189,112 @@ export function OverviewPage({
             );
           })}
         </div>
+
+        {visibleAccounts.length > 0 && !isSelecting && !isReordering ? (
+          <div className="btn-row">
+            <button
+              type="button"
+              className="pill-btn compact"
+              onClick={() => {
+                setSelectedIds([]);
+                setIsSelecting(true);
+              }}
+            >
+              {t.batchManageBtn}
+            </button>
+            <button
+              type="button"
+              className="pill-btn compact"
+              disabled={visibleAccounts.length < 2}
+              onClick={() => {
+                setDraftOrderIds(visibleAccounts.map((a) => a.id));
+                setIsReordering(true);
+              }}
+            >
+              {t.reorderBtn}
+            </button>
+          </div>
+        ) : null}
       </div>
 
-      {visibleAccounts.length > 0 ? (
+      {visibleAccounts.length > 0 && isSelecting ? (
         <div className="category-action-bar">
-          {isReordering ? (
-            <>
-              <span className="hint-text">{t.reorderHint}</span>
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="pill-btn compact"
-                  disabled={busyBatch}
-                  onClick={() => setIsReordering(false)}
-                >
-                  {t.cancelBtn}
-                </button>
-                <button
-                  type="button"
-                  className="primary-btn compact"
-                  disabled={busyBatch}
-                  onClick={() => void saveReorder()}
-                >
-                  {t.reorderDoneBtn}
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <label className="check-row category-select-all">
-                <input
-                  type="checkbox"
-                  checked={allVisibleSelected}
-                  onChange={toggleSelectAllInCategory}
-                />
-                <span>
-                  {t.selectAllInCategory}
-                  {selectedVisibleIds.length > 0
-                    ? locale === "zh"
-                      ? `（已选 ${selectedVisibleIds.length}）`
-                      : ` (${selectedVisibleIds.length} selected)`
-                    : ""}
-                </span>
-              </label>
+          <div className="btn-row">
+            <button
+              type="button"
+              className={`pill-btn compact ${allVisibleSelected ? "active" : ""}`}
+              onClick={toggleSelectAllInCategory}
+            >
+              {allVisibleSelected
+                ? locale === "zh"
+                  ? "取消全选"
+                  : "Deselect All"
+                : t.selectAllInCategory}
+            </button>
+            <span className="hint-text">
+              {selectedVisibleIds.length > 0
+                ? locale === "zh"
+                  ? `已选 ${selectedVisibleIds.length} 个 · 点击卡片可切换选中`
+                  : `${selectedVisibleIds.length} selected · click any item to toggle`
+                : locale === "zh"
+                  ? "点击下方任意账号卡片即可选中"
+                  : "Click any account item below to select"}
+            </span>
+          </div>
 
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="pill-btn compact"
-                  disabled={selectedVisibleIds.length === 0 || busyBatch}
-                  onClick={() => void runBatchPause(true)}
-                >
-                  {t.pauseSelectedBtn}
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn compact"
-                  disabled={selectedVisibleIds.length === 0 || busyBatch}
-                  onClick={() => void runBatchPause(false)}
-                >
-                  {t.resumeSelectedBtn}
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn compact"
-                  disabled={visibleAccounts.length < 2 || busyBatch}
-                  onClick={() => {
-                    setDraftOrderIds(visibleAccounts.map((a) => a.id));
-                    setIsReordering(true);
-                  }}
-                >
-                  {t.reorderBtn}
-                </button>
-              </div>
-            </>
-          )}
+          <div className="btn-row">
+            <button
+              type="button"
+              className="pill-btn compact"
+              disabled={selectedVisibleIds.length === 0 || busyBatch}
+              onClick={() => void runBatchPause(true)}
+            >
+              {t.pauseSelectedBtn}
+            </button>
+            <button
+              type="button"
+              className="pill-btn compact"
+              disabled={selectedVisibleIds.length === 0 || busyBatch}
+              onClick={() => void runBatchPause(false)}
+            >
+              {t.resumeSelectedBtn}
+            </button>
+            <button
+              type="button"
+              className="primary-btn compact"
+              disabled={busyBatch}
+              onClick={() => {
+                setSelectedIds([]);
+                setIsSelecting(false);
+              }}
+            >
+              {t.exitSelectBtn}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {visibleAccounts.length > 0 && isReordering ? (
+        <div className="category-action-bar">
+          <span className="hint-text">{t.reorderHint}</span>
+          <div className="btn-row">
+            <button
+              type="button"
+              className="pill-btn compact"
+              disabled={busyBatch}
+              onClick={() => setIsReordering(false)}
+            >
+              {t.cancelBtn}
+            </button>
+            <button
+              type="button"
+              className="primary-btn compact"
+              disabled={busyBatch}
+              onClick={() => void saveReorder()}
+            >
+              {t.reorderDoneBtn}
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -288,8 +322,10 @@ export function OverviewPage({
               locale={locale}
               theme={snapshot.settings.theme}
               busyAction={busyAccounts[acc.id] ?? null}
+              selectionMode={isSelecting}
               selected={selectedVisibleIds.includes(acc.id)}
               onToggleSelect={toggleSelect}
+              onResumeAccount={(id) => void onSetAccountsPaused([id], false)}
               onTriggerNow={onTriggerNow}
               onProbeUsage={onProbeUsage}
               onStartAuth={onStartAuth}

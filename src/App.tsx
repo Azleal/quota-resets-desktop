@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AccountModal } from "./components/AccountModal";
 import { AuthTerminalModal } from "./components/AuthTerminalModal";
@@ -51,6 +51,7 @@ export function App({ api = desktopApi }: AppProps) {
   const [authTarget, setAuthTarget] = useState<AccountView | null>(null);
   const [busyAccounts, setBusyAccounts] = useState<Record<string, "probing" | "triggering">>({});
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -102,6 +103,14 @@ export function App({ api = desktopApi }: AppProps) {
     document.documentElement.lang = snapshot.settings.locale === "zh" ? "zh-CN" : "en";
   }, [snapshot]);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   if (!snapshot) {
     return <div className="loading-screen">{toast ?? "Loading Quota Resets Desktop..."}</div>;
   }
@@ -110,7 +119,13 @@ export function App({ api = desktopApi }: AppProps) {
 
   function showToast(msg: string) {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 4000);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3600);
   }
 
   async function handleUpdateSettings(next: AppSettings) {
@@ -236,8 +251,16 @@ export function App({ api = desktopApi }: AppProps) {
 
       <main className="main-pane">
         {toast ? (
-          <div className="toast-banner" role="status">
-            {toast}
+          <div className="toast-banner toast-floating" role="status">
+            <span>{toast}</span>
+            <button
+              type="button"
+              className="toast-close-btn"
+              aria-label={locale === "zh" ? "关闭提示" : "Dismiss notification"}
+              onClick={() => setToast(null)}
+            >
+              ×
+            </button>
           </div>
         ) : null}
 

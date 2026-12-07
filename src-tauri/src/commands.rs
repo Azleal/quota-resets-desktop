@@ -40,6 +40,8 @@ pub fn get_dashboard(engine: State<'_, Arc<DesktopEngine>>) -> Result<DashboardS
     engine.build_dashboard_snapshot()
 }
 
+const ALIAS_MAX_CHARS: usize = 24;
+
 #[tauri::command]
 pub fn upsert_account(
     app: AppHandle,
@@ -48,6 +50,9 @@ pub fn upsert_account(
 ) -> Result<DashboardSnapshot, String> {
     if account.id.trim().is_empty() || account.alias.trim().is_empty() {
         return Err("Account id and alias are required.".to_string());
+    }
+    if account.alias.trim().chars().count() > ALIAS_MAX_CHARS {
+        return Err(format!("账号备注名称不能超过 {ALIAS_MAX_CHARS} 个字符"));
     }
     let _ = validate_profile_dir(&account.isolation_dir)?;
     if let Some(ws) = account.workspace_dir.as_deref() {
@@ -71,13 +76,22 @@ pub fn upsert_account(
     account.isolation_dir = resolved_iso;
     account.workspace_dir = resolved_ws;
     account.prompt_text = crate::providers::sanitized_prompt(&account.prompt_text);
+    let was_paused = account.trigger_mode == TriggerMode::Paused;
     if account.provider_id == ProviderId::Grok {
         account.template_id = Some("preset:notify_only".to_string());
-        account.trigger_mode = TriggerMode::Manual;
+        account.trigger_mode = if was_paused {
+            TriggerMode::Paused
+        } else {
+            TriggerMode::Manual
+        };
         account.template = StrategyTemplate::NotifyOnly;
     } else if let Some(tid) = account.template_id.clone() {
         if let Some(tpl) = engine.db.get_template_by_id(&tid)? {
-            account.trigger_mode = tpl.trigger_mode;
+            account.trigger_mode = if was_paused {
+                TriggerMode::Paused
+            } else {
+                tpl.trigger_mode
+            };
             account.template = tpl.base_template;
             account.active_start_hhmm = tpl.active_start_hhmm;
             account.active_end_hhmm = tpl.active_end_hhmm;
@@ -102,15 +116,17 @@ pub fn upsert_account(
     engine.db.upsert_account(&account)?;
     refresh_tray_menu(&app, &engine);
 
-    // 保存账号配置后立即后台探测一次真实 /usage，并在就绪时当场触发开窗，无需干等 60 秒轮询
-    let bg_engine = Arc::clone(&engine);
-    let bg_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = bg_engine
-            .probe_and_maybe_warmup(Some(&bg_app), &saved_id)
-            .await;
-        refresh_tray_menu(&bg_app, &bg_engine);
-    });
+    // 若账号未处于暂停态，保存后立即后台探测一次真实 /usage，并在就绪时当场触发开窗
+    if account.trigger_mode != TriggerMode::Paused {
+        let bg_engine = Arc::clone(&engine);
+        let bg_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = bg_engine
+                .probe_and_maybe_warmup(Some(&bg_app), &saved_id)
+                .await;
+            refresh_tray_menu(&bg_app, &bg_engine);
+        });
+    }
 
     engine.build_dashboard_snapshot()
 }

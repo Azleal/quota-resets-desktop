@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
 import type { AccountView } from "../types";
@@ -20,16 +20,45 @@ export function AccountReorderList({
   const t = MESSAGES[locale];
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevTopsRef = useRef<Map<string, number>>(new Map());
   const latestAccountsRef = useRef(accounts);
   latestAccountsRef.current = accounts;
   const onChangeRef = useRef(onChangeOrder);
   onChangeRef.current = onChangeOrder;
+
+  function captureTops() {
+    const map = new Map<string, number>();
+    rowRefs.current.forEach((el, id) => {
+      map.set(id, el.getBoundingClientRect().top);
+    });
+    prevTopsRef.current = map;
+  }
+
+  useLayoutEffect(() => {
+    const prevTops = prevTopsRef.current;
+    if (prevTops.size === 0) return;
+    prevTopsRef.current = new Map();
+
+    rowRefs.current.forEach((el, id) => {
+      const prevTop = prevTops.get(id);
+      if (prevTop === undefined) return;
+      const deltaY = prevTop - el.getBoundingClientRect().top;
+      if (Math.abs(deltaY) < 1) return;
+
+      el.style.transition = "none";
+      el.style.transform = `translateY(${deltaY}px)`;
+      void el.offsetHeight;
+      el.style.transition = "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+      el.style.transform = "";
+    });
+  }, [accounts]);
 
   function moveByStep(id: string, delta: -1 | 1) {
     const ids = accounts.map((a) => a.id);
     const idx = ids.indexOf(id);
     const nextIdx = idx + delta;
     if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length) return;
+    captureTops();
     const copy = [...ids];
     const [moved] = copy.splice(idx, 1);
     if (!moved) return;
@@ -53,6 +82,7 @@ export function AccountReorderList({
         const rect = el.getBoundingClientRect();
         const midY = rect.top + rect.height / 2;
         if ((fromIdx < i && e.clientY > midY) || (fromIdx > i && e.clientY < midY)) {
+          captureTops();
           const copy = currentList.map((a) => a.id);
           const [moved] = copy.splice(fromIdx, 1);
           if (!moved) return;

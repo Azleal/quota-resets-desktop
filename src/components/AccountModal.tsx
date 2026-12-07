@@ -99,12 +99,16 @@ export function AccountModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!alias.trim()) {
+    const trimmedAlias = alias.trim();
+    if (!trimmedAlias) {
       setError(locale === "zh" ? "请填写账号名称" : "Alias is required");
       return;
     }
-    const slug = alias
-      .trim()
+    if (trimmedAlias.length > 24) {
+      setError(t.aliasTooLongErr);
+      return;
+    }
+    const slug = trimmedAlias
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)/g, "");
@@ -115,7 +119,7 @@ export function AccountModal({
       await onSave({
         id,
         providerId,
-        alias: alias.trim(),
+        alias: trimmedAlias,
         isolationDir: initial?.isolationDir ?? "",
         workspaceDir: initial?.workspaceDir ?? null,
         accountEmail: initial?.accountEmail ?? null,
@@ -178,10 +182,14 @@ export function AccountModal({
             </div>
 
             <label className="field-label">
-              <span>{locale === "zh" ? "备注名称" : "Account Alias"}</span>
+              <div className="template-select-head">
+                <span>{locale === "zh" ? "备注名称" : "Account Alias"}</span>
+                <span className="table-sub-muted tabular">{alias.trim().length}/24</span>
+              </div>
               <input
                 className="field-input"
                 value={alias}
+                maxLength={24}
                 onChange={(e) => setAlias(e.target.value)}
                 placeholder={locale === "zh" ? "如 Codex 工作号 / AGY 账号2" : "e.g. Codex Work #2"}
               />

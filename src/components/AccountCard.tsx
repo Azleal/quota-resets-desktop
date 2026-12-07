@@ -15,8 +15,10 @@ export interface AccountCardProps {
   locale: Locale;
   theme: "dark" | "light";
   busyAction?: "probing" | "triggering" | null;
+  selectionMode?: boolean;
   selected?: boolean;
   onToggleSelect?: (accountId: string) => void;
+  onResumeAccount?: (accountId: string) => void;
   onTriggerNow: (accountId: string) => void;
   onProbeUsage: (accountId: string) => void;
   onStartAuth: (account: AccountView) => void;
@@ -43,8 +45,10 @@ export function AccountCard({
   locale,
   theme,
   busyAction = null,
+  selectionMode = false,
   selected = false,
   onToggleSelect,
+  onResumeAccount,
   onTriggerNow,
   onProbeUsage,
   onStartAuth,
@@ -111,29 +115,57 @@ export function AccountCard({
     ? `${t.triggerNowHint} (${t.lastWarmupShort}: ${fullWarmup ?? shortWarmup})`
     : t.triggerNowHint;
 
+  const isPaused = account.triggerMode === "paused";
+  const showWarnAlert =
+    Boolean(account.autoBlockReason) &&
+    !account.circuitBroken &&
+    !isPaused &&
+    account.template !== "notify_only";
+
   return (
-    <article className="account-card" style={{ ["--card-accent" as string]: accent }}>
+    <article
+      className={`account-card ${selectionMode ? "selectable" : ""} ${selected ? "selected" : ""}`}
+      style={{ ["--card-accent" as string]: accent }}
+      role={selectionMode ? "checkbox" : undefined}
+      aria-checked={selectionMode ? selected : undefined}
+      tabIndex={selectionMode ? 0 : undefined}
+      onClick={
+        selectionMode && onToggleSelect
+          ? (e) => {
+              e.stopPropagation();
+              onToggleSelect(account.id);
+            }
+          : undefined
+      }
+      onKeyDown={
+        selectionMode && onToggleSelect
+          ? (e) => {
+              if (e.key === " " || e.key === "Enter") {
+                e.preventDefault();
+                onToggleSelect(account.id);
+              }
+            }
+          : undefined
+      }
+    >
       <header className="card-head">
         <div className="card-identity">
-          {onToggleSelect ? (
-            <input
-              type="checkbox"
-              className="account-select-checkbox"
-              aria-label={
-                locale === "zh" ? `选择账号 ${account.alias}` : `Select ${account.alias}`
-              }
-              checked={selected}
-              onChange={() => onToggleSelect(account.id)}
-            />
+          {selectionMode ? (
+            <span
+              className={`card-select-pill ${selected ? "checked" : ""}`}
+              aria-hidden="true"
+            >
+              {selected ? "✓" : ""}
+            </span>
           ) : null}
-          {editingAlias ? (
+          {editingAlias && !selectionMode ? (
             <input
               type="text"
               className="inline-alias-input"
               aria-label={t.doubleClickRenameHint}
               value={aliasDraft}
               autoFocus
-              maxLength={48}
+              maxLength={24}
               onChange={(e) => setAliasDraft(e.target.value)}
               onBlur={commitAliasEdit}
               onKeyDown={(e) => {
@@ -150,9 +182,9 @@ export function AccountCard({
             />
           ) : (
             <span
-              className="card-name card-name-editable"
-              data-tooltip={t.doubleClickRenameHint}
-              onDoubleClick={startAliasEdit}
+              className={`card-name ${selectionMode ? "" : "card-name-editable"}`}
+              data-tooltip={selectionMode ? undefined : t.doubleClickRenameHint}
+              onDoubleClick={selectionMode ? undefined : startAliasEdit}
             >
               {account.alias}
             </span>
@@ -187,89 +219,100 @@ export function AccountCard({
             {statusText}
           </span>
 
-          <div className="card-actions-inline">
-            {account.supportsAutoWarmup &&
-            account.sessionHealthy &&
-            !account.circuitBroken &&
-            account.autoBlockReason !== null ? (
-              <button
-                type="button"
-                className="primary-btn compact"
-                disabled={isBusy}
-                data-tooltip={triggerTitle}
-                data-tooltip-align="right"
-                onClick={() => onTriggerNow(account.id)}
-              >
-                {busyAction === "triggering" ? (
-                  <span className="btn-inline-loading">
-                    <span className="spinner-dot" aria-hidden="true" />
-                    {t.triggeringLabel}
-                  </span>
-                ) : (
-                  <span className="btn-inline-loading">
-                    <IconBolt />
-                    {t.triggerNow}
-                  </span>
-                )}
-              </button>
-            ) : null}
+          {!selectionMode ? (
+            <div className="card-actions-inline">
+              {isPaused && onResumeAccount ? (
+                <button
+                  type="button"
+                  className="primary-btn compact"
+                  disabled={isBusy}
+                  onClick={() => onResumeAccount(account.id)}
+                >
+                  {t.resumeSelectedBtn}
+                </button>
+              ) : account.supportsAutoWarmup &&
+                account.sessionHealthy &&
+                !account.circuitBroken &&
+                account.autoBlockReason !== null ? (
+                <button
+                  type="button"
+                  className="primary-btn compact"
+                  disabled={isBusy}
+                  data-tooltip={triggerTitle}
+                  data-tooltip-align="right"
+                  onClick={() => onTriggerNow(account.id)}
+                >
+                  {busyAction === "triggering" ? (
+                    <span className="btn-inline-loading">
+                      <span className="spinner-dot" aria-hidden="true" />
+                      {t.triggeringLabel}
+                    </span>
+                  ) : (
+                    <span className="btn-inline-loading">
+                      <IconBolt />
+                      {t.triggerNow}
+                    </span>
+                  )}
+                </button>
+              ) : null}
 
-            {!account.sessionHealthy && account.supportsAuthShell ? (
-              <button
-                type="button"
-                className="primary-btn compact"
-                disabled={isBusy}
-                data-tooltip={t.reauthHint}
-                data-tooltip-align="right"
-                onClick={() => onStartAuth(account)}
-              >
-                <span className="btn-inline-loading">
+              {!account.sessionHealthy && account.supportsAuthShell ? (
+                <button
+                  type="button"
+                  className="primary-btn compact"
+                  disabled={isBusy}
+                  data-tooltip={t.reauthHint}
+                  data-tooltip-align="right"
+                  onClick={() => onStartAuth(account)}
+                >
+                  <span className="btn-inline-loading">
+                    <IconKey />
+                    {t.reauthRequiredBtn}
+                  </span>
+                </button>
+              ) : null}
+
+              {account.supportsAutoWarmup ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={isBusy}
+                  aria-label={`${account.alias} ${t.probeUsageBtn}`}
+                  data-tooltip={busyAction === "probing" ? t.probingLabel : probeTitle}
+                  data-tooltip-align="right"
+                  onClick={() => onProbeUsage(account.id)}
+                >
+                  <IconRefresh className={busyAction === "probing" ? "icon-spin" : undefined} />
+                </button>
+              ) : null}
+
+              {account.sessionHealthy && account.supportsAuthShell ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={isBusy}
+                  aria-label={`${account.alias} ${t.authLoginBtn}`}
+                  data-tooltip={t.authLoginHint}
+                  data-tooltip-align="right"
+                  onClick={() => onStartAuth(account)}
+                >
                   <IconKey />
-                  {t.reauthRequiredBtn}
-                </span>
-              </button>
-            ) : null}
+                </button>
+              ) : null}
 
-            {account.supportsAutoWarmup ? (
               <button
                 type="button"
                 className="icon-btn"
                 disabled={isBusy}
-                aria-label={`${account.alias} ${t.probeUsageBtn}`}
-                data-tooltip={busyAction === "probing" ? t.probingLabel : probeTitle}
+                aria-label={`${account.alias} ${t.editBtn}`}
+                data-tooltip={t.editBtnHint}
                 data-tooltip-align="right"
-                onClick={() => onProbeUsage(account.id)}
+                onClick={() => onEdit(account)}
               >
-                <IconRefresh className={busyAction === "probing" ? "icon-spin" : undefined} />
+                <IconSliders />
               </button>
-            ) : null}
-
-            {account.sessionHealthy && account.supportsAuthShell ? (
-              <button
-                type="button"
-                className="icon-btn"
-                disabled={isBusy}
-                aria-label={`${account.alias} ${t.authLoginBtn}`}
-                data-tooltip={t.authLoginHint}
-                data-tooltip-align="right"
-                onClick={() => onStartAuth(account)}
-              >
-                <IconKey />
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              className="icon-btn"
-              disabled={isBusy}
-              aria-label={`${account.alias} ${t.editBtn}`}
-              data-tooltip={t.editBtnHint}
-              data-tooltip-align="right"
-              onClick={() => onEdit(account)}
-            >
-              <IconSliders />
-            </button>
-          </div>
+            </div>
+          ) : null}
         </div>
       </header>
 
@@ -293,7 +336,7 @@ export function AccountCard({
         </div>
       ) : null}
 
-      {account.autoBlockReason && !account.circuitBroken ? (
+      {showWarnAlert ? (
         <div className="card-inline-alert warn">{account.autoBlockReason}</div>
       ) : null}
 

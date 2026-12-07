@@ -598,7 +598,9 @@ describe("Quota Resets Desktop UI & Security", () => {
         fireEvent.change(screen.getByLabelText("Active Start Hour"), { target: { value: "08" } });
         fireEvent.change(screen.getByLabelText("Active Start Minute"), { target: { value: "30" } });
       }
-      fireEvent.change(screen.getByPlaceholderText(/Codex Work/i), { target: { value: alias } });
+      const aliasInput = screen.getByPlaceholderText(/Codex Work/i);
+      expect(aliasInput).toHaveAttribute("maxLength", "24");
+      fireEvent.change(aliasInput, { target: { value: alias } });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
       expect(await screen.findByText(alias)).toBeInTheDocument();
     }
@@ -611,24 +613,31 @@ describe("Quota Resets Desktop UI & Security", () => {
     expect(upsertMock.mock.calls[callsBeforeAdd]![0].activeStartHhmm).toBe("08:30");
     expect(upsertMock.mock.calls[callsBeforeAdd + 1]![0].templateId).toBe("preset:always_rolling");
 
-    // Overview category multi/single-select pause & resume + simplified reorder mode
+    // Batch Select mode: whole card click selects item, Pause/Resume disabled until selected, paused cards show Resume (never Trigger Now) & suppress duplicate warn alert
+    fireEvent.click(screen.getByRole("button", { name: "Batch Select" }));
     expect(screen.getByRole("button", { name: "Pause" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
-    fireEvent.click(screen.getByLabelText("Select AGY Work"));
+    const agySelectableCard = screen.getByText("AGY Work").closest('[role="checkbox"]');
+    expect(agySelectableCard).not.toBeNull();
+    fireEvent.click(agySelectableCard!);
+    expect(agySelectableCard).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     await waitFor(() => {
       expect(api.setAccountsPaused).toHaveBeenCalledWith(["agy-work"], true);
     });
     expect(await screen.findByText("Paused")).toBeInTheDocument();
+    // Floating toast uses overlay class and doesn't push layout
+    expect(document.querySelector(".toast-banner.toast-floating")).toBeInTheDocument();
+    // Paused AGY Work shows direct Resume button instead of Trigger Now and suppresses redundant warn banner
+    const agyCard = screen.getByText("AGY Work").closest(".account-card")!;
+    expect(within(agyCard as HTMLElement).queryByRole("button", { name: "Trigger Now" })).not.toBeInTheDocument();
+    expect(within(agyCard as HTMLElement).getByRole("button", { name: "Resume" })).toBeInTheDocument();
+    expect(agyCard.querySelector(".card-inline-alert.warn")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByLabelText("Select all"));
-    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    fireEvent.click(within(agyCard as HTMLElement).getByRole("button", { name: "Resume" }));
     await waitFor(() => {
-      expect(api.setAccountsPaused).toHaveBeenCalledWith(
-        expect.arrayContaining(["agy-work"]),
-        false,
-      );
+      expect(api.setAccountsPaused).toHaveBeenCalledWith(["agy-work"], false);
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Reorder" }));

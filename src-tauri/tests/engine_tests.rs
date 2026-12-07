@@ -1159,15 +1159,23 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
     clear_db
         .set_accounts_paused(&["b1".to_string()], true)
         .unwrap();
+    let paused_b1 = clear_db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "b1")
+        .unwrap();
+    assert_eq!(paused_b1.trigger_mode, TriggerMode::Paused);
+    // Paused account scheduling returns Err("account_mode_manual_or_paused") cleanly without panicking
     assert_eq!(
-        clear_db
-            .list_accounts()
-            .unwrap()
-            .into_iter()
-            .find(|a| a.id == "b1")
-            .unwrap()
-            .trigger_mode,
-        TriggerMode::Paused
+        evaluate_auto_trigger(
+            &paused_b1,
+            TriggerMode::Auto,
+            Utc::now(),
+            &FixedOffset::east_opt(8 * 3600).unwrap(),
+            |_| false,
+        ),
+        AutoDecision::Skip("account_mode_manual_or_paused")
     );
     clear_db
         .set_accounts_paused(&["b1".to_string(), "b2".to_string()], false)
