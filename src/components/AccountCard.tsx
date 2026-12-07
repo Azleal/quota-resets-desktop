@@ -7,6 +7,7 @@ import {
   QuotaBucketMeter,
   QuotaGroupRow,
   formatFullTime,
+  formatPrimaryBucketLabel,
   formatShortTime,
 } from "./QuotaGroupRow";
 
@@ -44,20 +45,45 @@ function resolveWindowStartedAt(account: AccountView): string | null {
   if (!account.supportsAutoWarmup || account.windowDurationMinutes <= 0) {
     return null;
   }
-  const durMs = account.windowDurationMinutes * 60_000;
-  const groupResets = account.quotaGroups
-    .map((g) => (g.fiveHour?.resetAt ? Date.parse(g.fiveHour.resetAt) : Number.NaN))
+  const nowCeiling = Date.now() + 60_000;
+  const startedTimes = account.quotaGroups
+    .map((g) => {
+      const b = g.fiveHour;
+      if (!b || b.unstarted || !b.resetAt) return Number.NaN;
+      const resetMs = Date.parse(b.resetAt);
+      const mins = b.windowDurationMinutes ?? account.windowDurationMinutes;
+      if (!Number.isFinite(resetMs) || mins <= 0) return Number.NaN;
+      const startedMs = resetMs - mins * 60_000;
+      return startedMs <= nowCeiling ? startedMs : Number.NaN;
+    })
     .filter((ms) => Number.isFinite(ms));
-  if (groupResets.length > 0) {
-    return new Date(Math.min(...groupResets) - durMs).toISOString();
+  if (startedTimes.length > 0) {
+    return new Date(Math.min(...startedTimes)).toISOString();
   }
   if (!account.exhausted && account.nextResetAt) {
-    const resetMs = Date.parse(account.nextResetAt);
-    if (Number.isFinite(resetMs)) {
-      return new Date(resetMs - durMs).toISOString();
+    const allUnstarted =
+      account.quotaGroups.length > 0 &&
+      account.quotaGroups.every((g) => !g.fiveHour || g.fiveHour.unstarted);
+    if (!allUnstarted) {
+      const resetMs = Date.parse(account.nextResetAt);
+      const startedMs = Number.isFinite(resetMs)
+        ? resetMs - account.windowDurationMinutes * 60_000
+        : Number.NaN;
+      if (Number.isFinite(startedMs) && startedMs <= nowCeiling) {
+        return new Date(startedMs).toISOString();
+      }
     }
   }
-  return account.windowStartedAt;
+  if (account.lastWarmupAt) {
+    return account.lastWarmupAt;
+  }
+  if (account.windowStartedAt) {
+    const ms = Date.parse(account.windowStartedAt);
+    if (Number.isFinite(ms) && ms <= nowCeiling) {
+      return account.windowStartedAt;
+    }
+  }
+  return null;
 }
 
 export function AccountCard({
@@ -394,7 +420,7 @@ export function AccountCard({
               <div className="quota-group-name">{meta.displayName}</div>
             </div>
             <QuotaBucketMeter
-              label={t.remaining5hShort}
+              label={formatPrimaryBucketLabel(fallback5h, t.remaining5hShort, locale)}
               bucket={fallback5h}
               accent={accent}
               locale={locale}

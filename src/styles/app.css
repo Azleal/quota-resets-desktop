@@ -696,7 +696,7 @@ body {
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--muted);
-  width: 20px;
+  min-width: 24px;
   flex-shrink: 0;
 }
 

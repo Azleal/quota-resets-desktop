@@ -289,6 +289,99 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
     let next_reset_at = primary.and_then(extract_codex_reset_iso);
     let secondary_reset_at = secondary.and_then(extract_codex_reset_iso);
 
+    let primary_window_mins = primary
+        .and_then(extract_codex_window_duration_mins)
+        .unwrap_or(300);
+    let secondary_window_mins = secondary
+        .and_then(extract_codex_window_duration_mins)
+        .unwrap_or(10_080);
+    let now = Utc::now();
+    parse_codex_payload_with_now(
+        primary_rem,
+        secondary_rem,
+        next_reset_at,
+        secondary_reset_at,
+        primary_window_mins,
+        secondary_window_mins,
+        account_email,
+        plan_tier,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_codex_snapshot_at(
+    primary_rem: Option<f64>,
+    secondary_rem: Option<f64>,
+    next_reset_at: Option<String>,
+    secondary_reset_at: Option<String>,
+    primary_window_mins: u32,
+    secondary_window_mins: u32,
+    account_email: Option<String>,
+    plan_tier: Option<String>,
+    now: DateTime<Utc>,
+) -> ProbeOutcome {
+    parse_codex_payload_with_now(
+        primary_rem,
+        secondary_rem,
+        next_reset_at,
+        secondary_reset_at,
+        primary_window_mins,
+        secondary_window_mins,
+        account_email,
+        plan_tier,
+        now,
+    )
+}
+
+/// 判断 Codex 主限流池是否处于未开窗状态：
+/// OpenAI `account/rateLimits/read` 在 0% 已用时往往返回动态顺延的 `resetsAt ≈ now + windowDurationMins`；
+/// 若剩余时间贴近完整周期（±90s）且未消耗，同样识别为 `unstarted`。
+pub fn is_codex_bucket_unstarted(
+    remaining_percent: f64,
+    reset_at: Option<&str>,
+    window_mins: u32,
+    now: DateTime<Utc>,
+) -> bool {
+    if remaining_percent < 99.99 {
+        return false;
+    }
+    let Some(iso) = reset_at else {
+        return true;
+    };
+    let Some(reset_dt) = DateTime::parse_from_rfc3339(iso)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+    else {
+        return false;
+    };
+    let window_secs = i64::from(window_mins.max(1)) * 60;
+    let remaining_secs = (reset_dt - now).num_seconds();
+    (window_secs - 90..=window_secs + 90).contains(&remaining_secs)
+}
+
+fn format_window_summary_label(mins: u32) -> String {
+    if mins >= 28 * 1440 {
+        "30d".to_string()
+    } else if mins >= 1440 {
+        format!("{}d", (mins + 720) / 1440)
+    } else {
+        format!("{}h", (mins + 30) / 60)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_codex_payload_with_now(
+    primary_rem: Option<f64>,
+    secondary_rem: Option<f64>,
+    next_reset_at: Option<String>,
+    secondary_reset_at: Option<String>,
+    primary_window_mins: u32,
+    secondary_window_mins: u32,
+    account_email: Option<String>,
+    plan_tier: Option<String>,
+    now: DateTime<Utc>,
+) -> ProbeOutcome {
     let weekly_depleted = secondary_rem.is_some_and(|w| w <= WEEKLY_EXHAUSTED_PCT);
     let primary_depleted = primary_rem.is_some_and(|p| p <= FIVE_HOUR_EXHAUSTED_PCT);
     let exhausted = primary_depleted || weekly_depleted;
@@ -297,9 +390,17 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
     } else {
         next_reset_at.clone()
     };
+    let primary_tag = format_window_summary_label(primary_window_mins);
+    let primary_unstarted = primary_rem.is_some_and(|rem| {
+        is_codex_bucket_unstarted(rem, next_reset_at.as_deref(), primary_window_mins, now)
+    });
     let summary = match (primary_rem, secondary_rem) {
-        (Some(p), Some(s)) => format!("5h 剩余 {p:.2}% · 周剩余 {s:.2}%"),
-        (Some(p), None) => format!("5h 剩余 {p:.2}%"),
+        (Some(p), Some(s)) if primary_unstarted => {
+            format!("{primary_tag} 剩余 {p:.2}%(未开窗) · 周剩余 {s:.2}%")
+        }
+        (Some(p), Some(s)) => format!("{primary_tag} 剩余 {p:.2}% · 周剩余 {s:.2}%"),
+        (Some(p), None) if primary_unstarted => format!("{primary_tag} 剩余 {p:.2}%(未开窗)"),
+        (Some(p), None) => format!("{primary_tag} 剩余 {p:.2}%"),
         (None, Some(s)) => format!("周剩余 {s:.2}%"),
         (None, None) => "已读取 Codex rateLimits".to_string(),
     };
@@ -310,10 +411,11 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
         warmup_model: None,
         five_hour: primary_rem.map(|rem| QuotaBucketInfo {
             id: "codex-5h".to_string(),
-            label: "5h".to_string(),
+            label: primary_tag.clone(),
             remaining_percent: rem,
             reset_at: next_reset_at.clone(),
-            unstarted: rem >= 99.99 && next_reset_at.is_none(),
+            unstarted: primary_unstarted,
+            window_duration_minutes: Some(primary_window_mins),
         }),
         weekly: secondary_rem.map(|rem| QuotaBucketInfo {
             id: "codex-weekly".to_string(),
@@ -321,6 +423,7 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
             remaining_percent: rem,
             reset_at: secondary_reset_at,
             unstarted: false,
+            window_duration_minutes: Some(secondary_window_mins),
         }),
     };
 
@@ -334,6 +437,15 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
         quota_groups: vec![group],
         summary,
     }
+}
+
+fn extract_codex_window_duration_mins(window: &Value) -> Option<u32> {
+    window
+        .get("windowDurationMins")
+        .or_else(|| window.get("window_duration_mins"))
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)
 }
 
 fn extract_codex_window_remaining(window: &Value) -> Option<f64> {

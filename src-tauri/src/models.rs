@@ -80,6 +80,8 @@ pub struct QuotaBucketInfo {
     pub remaining_percent: f64,
     pub reset_at: Option<String>,
     pub unstarted: bool,
+    #[serde(default)]
+    pub window_duration_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

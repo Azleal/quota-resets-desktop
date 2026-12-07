@@ -1019,5 +1019,49 @@ describe("Quota Resets UI & Security", () => {
     expect(boundaryHealthyContainer.querySelectorAll(".quota-meter-cell.is-exhausted")).toHaveLength(
       0,
     );
+
+    // Codex ChatGPT Free 30-day pool displays 月 / 30d label and derives real window start time instead of future date
+    const nowMs = Date.now();
+    const reset30dIso = new Date(nowMs + 30 * 24 * 60 * 60_000).toISOString();
+    const { container: codexFreeContainer } = render(
+      <AccountCard
+        account={{
+          ...baseMain,
+          id: "codex-free-card",
+          alias: "Codex Free",
+          providerId: "codex",
+          planTier: "ChatGPT Free",
+          windowDurationMinutes: 43_200,
+          remainingPercent: 100.0,
+          weeklyRemainingPercent: null,
+          quotaGroups: [
+            {
+              groupName: "Codex Models",
+              modelsSummary: "GPT Codex Series",
+              warmupModel: null,
+              fiveHour: {
+                id: "codex-5h",
+                label: "30d",
+                remainingPercent: 100.0,
+                resetAt: reset30dIso,
+                unstarted: false,
+                windowDurationMinutes: 43_200,
+              },
+              weekly: null,
+            },
+          ],
+        }}
+        locale="zh"
+        theme="dark"
+        onTriggerNow={() => undefined}
+        onProbeUsage={() => undefined}
+        onStartAuth={() => undefined}
+        onEdit={() => undefined}
+        onRenameAlias={() => undefined}
+        onResetBreaker={() => undefined}
+      />,
+    );
+    expect(within(codexFreeContainer as HTMLElement).getByText("月")).toBeInTheDocument();
+    expect(within(codexFreeContainer as HTMLElement).queryByText("5h")).not.toBeInTheDocument();
   });
 });

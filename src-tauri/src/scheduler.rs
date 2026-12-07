@@ -30,6 +30,20 @@ pub fn evaluate_account_window(account: &AccountProfile, now: DateTime<Utc>) -> 
         };
     }
 
+    if !account.exhausted
+        && !account.quota_groups.is_empty()
+        && account
+            .quota_groups
+            .iter()
+            .filter_map(|g| g.five_hour.as_ref())
+            .all(|b| b.unstarted)
+    {
+        return WindowEval {
+            status: WindowStatus::ReadyIdle,
+            remaining_seconds: None,
+        };
+    }
+
     let explicit_next = parse_rfc3339_utc(account.next_reset_at.as_deref());
     let started = parse_rfc3339_utc(account.window_started_at.as_deref());
     let computed_next = explicit_next.or_else(|| {

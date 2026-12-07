@@ -351,12 +351,17 @@ impl DesktopEngine {
                     .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
 
                 let transitioned = prev_5h.map(|b| b.remaining_percent < 99.9).unwrap_or(false);
+                let group_cooldown = i64::from(
+                    curr_5h
+                        .window_duration_minutes
+                        .unwrap_or(fresh.window_duration_minutes),
+                )
+                .max(60);
                 if let Some(lock_at) = recent_group_lock {
                     let age = now - lock_at;
-                    // 刚在 2 分钟内激活过则跳过防止连发；
-                    // 若既非刚从消耗态恢复到 100%，CLI 也未明确标为未开窗 (unstarted)，才按完整周期冷却防抖
+                    // 若刚在 2 分钟内，或未发生消耗态回满跃迁且仍在当前周期内，禁止对 Codex 顺延窗口重复触发
                     if age < Duration::minutes(2)
-                        || (!transitioned && !curr_5h.unstarted && age < Duration::minutes(cooldown_mins))
+                        || (!transitioned && age < Duration::minutes(group_cooldown))
                     {
                         continue;
                     }

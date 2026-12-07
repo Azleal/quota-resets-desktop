@@ -121,8 +121,26 @@ export interface QuotaGroupRowProps {
   locale: Locale;
 }
 
+export function formatPrimaryBucketLabel(
+  bucket: QuotaBucketInfo | null,
+  defaultLabel: string,
+  locale: Locale,
+): string {
+  const mins = bucket?.windowDurationMinutes;
+  if (!mins || mins <= 0) return defaultLabel;
+  if (mins >= 28 * 1440) {
+    return locale === "zh" ? "月" : "30d";
+  }
+  if (mins >= 1440) {
+    return `${Math.round(mins / 1440)}d`;
+  }
+  if (mins === 300) return "5h";
+  return `${Math.max(1, Math.round(mins / 60))}h`;
+}
+
 export function QuotaGroupRow({ group, accent, locale }: QuotaGroupRowProps) {
   const t = MESSAGES[locale];
+  const primaryLabel = formatPrimaryBucketLabel(group.fiveHour, t.remaining5hShort, locale);
   const modelList = group.modelsSummary
     ? group.modelsSummary
         .split(",")
@@ -161,7 +179,7 @@ export function QuotaGroupRow({ group, accent, locale }: QuotaGroupRowProps) {
       </div>
 
       <QuotaBucketMeter
-        label={t.remaining5hShort}
+        label={primaryLabel}
         bucket={group.fiveHour}
         accent={accent}
         locale={locale}

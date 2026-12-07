@@ -14,7 +14,7 @@ use crate::providers::{
 };
 use crate::pty_auth::run_pty_slash_probe;
 use crate::scheduler::{
-    format_usage_summary, parse_rfc3339_utc, resolve_warmup_window_timestamps,
+    format_usage_summary, parse_rfc3339_utc, resolve_warmup_window_timestamps, slugify_group,
 };
 
 impl DesktopEngine {
@@ -291,7 +291,7 @@ impl DesktopEngine {
         let now = Utc::now();
         let now_iso = now.to_rfc3339();
 
-        match &outcome {
+        match &mut outcome {
             ProbeOutcome::UsageSnapshot {
                 exhausted,
                 remaining_percent,
@@ -302,6 +302,31 @@ impl DesktopEngine {
                 quota_groups,
                 summary,
             } => {
+                // 若当前分组已经在本周期内完成过预热激活，而上游（例如 Codex Free 整数百分比）仍回传 0% 已用与顺延 resetsAt，
+                // 不再将其反复标记为 unstarted，保持已开窗计数与真实开窗时间戳。
+                for group in quota_groups.iter_mut() {
+                    let Some(ref mut b) = group.five_hour else {
+                        continue;
+                    };
+                    if b.unstarted && b.reset_at.is_some() {
+                        let cooldown = i64::from(
+                            b.window_duration_minutes
+                                .unwrap_or(acc.window_duration_minutes),
+                        )
+                        .max(60);
+                        let prefix = format!("{}:{}:", acc.id, slugify_group(&group.group_name));
+                        let recent_lock = self
+                            .db
+                            .latest_lock_time_for_prefix(&prefix)
+                            .ok()
+                            .flatten()
+                            .and_then(|ts| parse_rfc3339_utc(Some(&ts)))
+                            .or_else(|| parse_rfc3339_utc(acc.last_warmup_at.as_deref()));
+                        if recent_lock.is_some_and(|t| (now - t) < chrono::Duration::minutes(cooldown)) {
+                            b.unstarted = false;
+                        }
+                    }
+                }
                 let future_reset = next_reset_at
                     .as_deref()
                     .filter(|raw| parse_rfc3339_utc(Some(raw)).map(|d| d > now).unwrap_or(false));

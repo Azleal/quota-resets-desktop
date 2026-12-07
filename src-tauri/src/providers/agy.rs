@@ -503,6 +503,7 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                         remaining_percent: pct,
                         reset_at: None,
                         unstarted: false,
+                        window_duration_minutes: Some(10_080),
                     });
                     b.remaining_percent = pct;
                     if is_bar {
@@ -519,6 +520,7 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                         remaining_percent: pct,
                         reset_at: None,
                         unstarted: pct >= 99.99,
+                        window_duration_minutes: Some(300),
                     });
                     b.remaining_percent = pct;
                     b.unstarted = pct >= 99.99 && b.reset_at.is_none();

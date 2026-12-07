@@ -18,6 +18,7 @@ export interface QuotaBucketInfo {
   remainingPercent: number;
   resetAt: string | null;
   unstarted: boolean;
+  windowDurationMinutes?: number | null;
 }
 
 export interface ModelQuotaGroup {

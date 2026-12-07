@@ -6,6 +6,7 @@ use quota_resets_desktop_lib::models::{
     StrategyTemplateRecord, TokenUsage, TriggerMode, WindowStatus,
 };
 use quota_resets_desktop_lib::notify::send_webhook_with_opts;
+use quota_resets_desktop_lib::providers::codex::is_codex_bucket_unstarted;
 use quota_resets_desktop_lib::providers::isolation::{
     ensure_account_isolation_paths, resolve_account_sandbox_dir, validate_profile_dir,
     LEAKY_HOST_AGENT_ENVS,
@@ -312,6 +313,47 @@ fn vt_screen_keeps_scroll_and_reset_status_when_exhausted_without_next_reset() {
     assert!(!recovered.exhausted);
     assert!(!recovered.circuit_broken);
     assert_eq!(recovered.circuit_reason, None);
+
+    // Codex unstarted 43200m group keeps window_started_at = None and status = ReadyIdle (self-healing future timestamps)
+    let mut codex_acc = make_account("codex-free-db", ProviderId::Codex);
+    codex_acc.window_started_at = Some((now + Duration::days(30)).to_rfc3339());
+    db.upsert_account(&codex_acc).unwrap();
+    let unstarted_30d_group = quota_resets_desktop_lib::models::ModelQuotaGroup {
+        group_name: "Codex Models".to_string(),
+        models_summary: "GPT Codex Series".to_string(),
+        warmup_model: None,
+        five_hour: Some(QuotaBucketInfo {
+            id: "codex-5h".to_string(),
+            label: "30d".to_string(),
+            remaining_percent: 100.0,
+            reset_at: Some((now + Duration::minutes(43_200)).to_rfc3339()),
+            unstarted: true,
+            window_duration_minutes: Some(43_200),
+        }),
+        weekly: None,
+    };
+    db.record_probe_result(
+        "codex-free-db",
+        false,
+        Some(100.0),
+        None,
+        Some(&(now + Duration::minutes(43_200)).to_rfc3339()),
+        true,
+        &now.to_rfc3339(),
+        None,
+        Some("ChatGPT Free"),
+        &[unstarted_30d_group],
+    )
+    .unwrap();
+    let stored_free = db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "codex-free-db")
+        .unwrap();
+    assert_eq!(stored_free.window_duration_minutes, 43_200);
+    assert_eq!(stored_free.window_started_at, None);
+    assert_eq!(evaluate_account_window(&stored_free, now).status, WindowStatus::ReadyIdle);
 }
 
 #[test]
@@ -406,6 +448,44 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
     );
     let codex_tokens = codex.parse_warmup_usage(codex_exec_ndjson);
     assert_eq!(codex_tokens.total_tokens, Some(31));
+
+    // Codex ChatGPT Free sliding resetsAt (now + 43200m / 30d) with usedPercent=0 must be flagged unstarted=true & 30d window
+    let now_ts = Utc::now().timestamp();
+    let free_reset_ts = now_ts + 43_200 * 60;
+    let codex_free_ndjson = format!(
+        "{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex/1.0"}}"#,
+        format_args!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"rateLimits":{{"primary":{{"usedPercent":0,"windowDurationMins":43200,"resetsAt":{free_reset_ts}}},"secondary":null,"planType":"free"}}}}}}"#
+        ),
+        r#"{"jsonrpc":"2.0","id":3,"result":{"account":{"type":"chatgpt","email":"free@openai.test","planType":"free"},"requiresOpenaiAuth":false}}"#
+    );
+    match codex.parse_probe_stdout(&codex_free_ndjson) {
+        ProbeOutcome::UsageSnapshot {
+            remaining_percent,
+            plan_tier,
+            quota_groups,
+            summary,
+            ..
+        } => {
+            assert_eq!(plan_tier.as_deref(), Some("ChatGPT Free"));
+            assert_eq!(remaining_percent, Some(100.0));
+            assert!(summary.contains("30d"));
+            let b = quota_groups[0].five_hour.as_ref().unwrap();
+            assert_eq!(b.window_duration_minutes, Some(43_200));
+            assert!(b.unstarted, "sliding now+30d resetsAt at 0% used must mark unstarted=true");
+            assert!(should_trigger_group_bucket(None, b, Utc::now()));
+        }
+        other => panic!("unexpected codex free probe: {other:?}"),
+    }
+    // Negative case: when reset_at already counted down away from now + windowDurationMins, do NOT mark unstarted
+    let active_countdown_iso = (Utc::now() + Duration::days(29) + Duration::hours(12)).to_rfc3339();
+    assert!(!is_codex_bucket_unstarted(
+        100.0,
+        Some(&active_countdown_iso),
+        43_200,
+        Utc::now()
+    ));
 
     // 3. Real AGY interactive TUI `/usage` screen (Account email + Gemini & Claude groups + transient startup text safety)
     let agy = get_adapter(ProviderId::Agy);
@@ -866,6 +946,7 @@ fn scheduler_and_probe_100pct_reset_detection_prevent_active_window_loops() {
         remaining_percent: 32.0,
         reset_at: Some(old_reset.clone()),
         unstarted: false,
+        ..Default::default()
     };
     let curr_recovered = QuotaBucketInfo {
         id: "0-5h".to_string(),
@@ -873,6 +954,7 @@ fn scheduler_and_probe_100pct_reset_detection_prevent_active_window_loops() {
         remaining_percent: 100.0,
         reset_at: Some(new_cycle_reset.clone()),
         unstarted: false,
+        ..Default::default()
     };
     assert!(should_trigger_group_bucket(
         Some(&prev_used),
@@ -886,6 +968,7 @@ fn scheduler_and_probe_100pct_reset_detection_prevent_active_window_loops() {
         remaining_percent: 99.0,
         reset_at: Some(new_cycle_reset.clone()),
         unstarted: false,
+        ..Default::default()
     };
     let curr_jitter = QuotaBucketInfo {
         id: "0-5h".to_string(),
@@ -893,6 +976,7 @@ fn scheduler_and_probe_100pct_reset_detection_prevent_active_window_loops() {
         remaining_percent: 99.9,
         reset_at: Some(new_cycle_reset),
         unstarted: false,
+        ..Default::default()
     };
     assert!(!should_trigger_group_bucket(
         Some(&prev_jitter),

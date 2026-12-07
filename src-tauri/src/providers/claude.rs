@@ -307,6 +307,7 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
             remaining_percent: rem,
             reset_at: next_reset_at.clone(),
             unstarted: rem >= 99.99 && next_reset_at.is_none(),
+            window_duration_minutes: Some(300),
         }),
         weekly: weekly_remaining.map(|rem| QuotaBucketInfo {
             id: "claude-weekly".to_string(),
@@ -314,6 +315,7 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
             remaining_percent: rem,
             reset_at: weekly_reset_at,
             unstarted: false,
+            window_duration_minutes: Some(10_080),
         }),
     };
 
