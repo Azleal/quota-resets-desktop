@@ -910,7 +910,7 @@ async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
     assert_eq!(r1.account_email, None);
     assert!(!r1.session_healthy);
 
-    // Token usage persistence & audit log pruning cap at 300
+    // Token usage persistence & lossless audit log retention beyond 300
     let usage = TokenUsage {
         input_tokens: Some(15),
         output_tokens: Some(4),
@@ -933,7 +933,7 @@ async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
         .unwrap();
     }
     let logs = db.list_logs(500).unwrap();
-    assert_eq!(logs.len(), 300);
+    assert!(logs.len() >= 310);
     assert_eq!(logs[0].total_tokens, Some(19));
     assert_eq!(logs[0].sent_prompt.as_deref(), Some("."));
 }
@@ -1091,4 +1091,51 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
     assert!(clear_db.delete_template("preset:always_rolling").is_err());
     clear_db.delete_account("c-bound").unwrap();
     clear_db.delete_template("custom:night").unwrap();
+
+    // Persistent JSONL audit log retains >300 entries across restarts and restores DB rows
+    let log_tmp = tempfile::tempdir().unwrap();
+    let db_path = log_tmp.path().join("desktop.db");
+    {
+        let file_db = DbHandle::open_file(&db_path).unwrap();
+        file_db
+            .append_log_record(&AuditLogRecord {
+                account_id: Some("acc-1"),
+                provider_id: ProviderId::Agy,
+                action: "warmup_sent",
+                outcome: "ok",
+                message: "initial historical warmup",
+                ..Default::default()
+            })
+            .unwrap();
+        for idx in 0..320 {
+            file_db
+                .append_log_record(&AuditLogRecord {
+                    account_id: Some("acc-1"),
+                    provider_id: ProviderId::Agy,
+                    action: "probe",
+                    outcome: "ok",
+                    message: &format!("probe-{idx}"),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+    }
+    let jsonl_path = log_tmp.path().join("logs").join("audit-logs.jsonl");
+    let jsonl_raw = std::fs::read_to_string(&jsonl_path).unwrap();
+    assert_eq!(jsonl_raw.lines().count(), 321);
+    assert!(jsonl_raw.contains("initial historical warmup"));
+
+    // Wipe oldest rows in SQLite manually and re-open DbHandle to verify startup hydration restores from JSONL
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn
+            .execute("DELETE FROM audit_logs WHERE action = 'warmup_sent'", [])
+            .unwrap();
+    }
+    let reopened = DbHandle::open_file(&db_path).unwrap();
+    let balanced = reopened.list_logs(500).unwrap();
+    assert!(
+        balanced.iter().any(|e| e.action == "warmup_sent" && e.message == "initial historical warmup"),
+        "expected warmup_sent restored from persistent JSONL log file"
+    );
 }

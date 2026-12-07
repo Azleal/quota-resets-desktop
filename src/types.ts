@@ -137,6 +137,7 @@ export interface DashboardSnapshot {
   templates: StrategyTemplateRecord[];
   pulses: PulseProviderState[];
   logs: AuditLogEntry[];
+  logFilePath: string | null;
   lastPulseSyncAt: string | null;
   lastPulseStatus: string | null;
 }

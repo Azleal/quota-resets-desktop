@@ -55,6 +55,7 @@ export interface DesktopApi {
     syncAccounts?: boolean,
   ): Promise<DashboardSnapshot>;
   deleteStrategyTemplate(templateId: string): Promise<DashboardSnapshot>;
+  openAuditLogDir(): Promise<void>;
 }
 
 export const desktopApi: DesktopApi = {
@@ -92,4 +93,5 @@ export const desktopApi: DesktopApi = {
     invoke<DashboardSnapshot>("upsert_strategy_template", { template, syncAccounts }),
   deleteStrategyTemplate: (templateId) =>
     invoke<DashboardSnapshot>("delete_strategy_template", { templateId }),
+  openAuditLogDir: () => invoke<void>("open_audit_log_dir"),
 };

@@ -9,9 +9,11 @@ export type LogCategory = "all" | "operations" | "probe";
 export interface LogsPageProps {
   logs: AuditLogEntry[];
   accounts?: AccountView[];
+  logFilePath?: string | null;
   locale: Locale;
   theme?: "dark" | "light";
   onClearLogs: (scope: LogCategory) => Promise<void> | void;
+  onOpenLogDir?: () => void;
 }
 
 interface ParsedPrompt {
@@ -77,9 +79,11 @@ function formatActionLabel(action: string, locale: Locale): string {
 export function LogsPage({
   logs,
   accounts = [],
+  logFilePath = null,
   locale,
   theme = "dark",
   onClearLogs,
+  onOpenLogDir,
 }: LogsPageProps) {
   const t = MESSAGES[locale];
   const [category, setCategory] = useState<LogCategory>("all");
@@ -168,11 +172,22 @@ export function LogsPage({
           <h1>{t.navLogs}</h1>
           <p className="hint-text">
             {locale === "zh"
-              ? "区分核心激活/授权操作与高频 /usage 探测；时间精确到分钟，点击任意行或「查看」展开完整消费与输出详情。"
-              : "Separate activation/auth events from frequent /usage probes; click any row or View to inspect full token cost and output."}
+              ? "区分核心激活/授权操作与高频 /usage 探测；时间精确到分钟，所有记录永久追加至本地日志文件。"
+              : "Separate activation/auth events from frequent /usage probes; all records persist append-only to your local log file."}
           </p>
+          {logFilePath ? (
+            <p className="hint-text tabular" style={{ marginTop: 4 }}>
+              {locale === "zh" ? "日志文件：" : "Log file: "}
+              <code>{logFilePath}</code>
+            </p>
+          ) : null}
         </div>
         <div className="btn-row">
+          {onOpenLogDir ? (
+            <button type="button" className="pill-btn" onClick={onOpenLogDir}>
+              {locale === "zh" ? "打开日志目录" : "Open Log Folder"}
+            </button>
+          ) : null}
           <button
             type="button"
             className="pill-btn danger"

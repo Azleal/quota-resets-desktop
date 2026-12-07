@@ -1,0 +1,236 @@
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+
+use rusqlite::{params, Connection};
+
+use crate::models::AuditLogEntry;
+
+pub fn append_entry(path: &Path, entry: &AuditLogEntry) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create audit log dir: {e}"))?;
+    }
+    let line = serde_json::to_string(entry).map_err(|e| format!("serialize audit log: {e}"))?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("open audit log file: {e}"))?;
+    writeln!(file, "{line}").map_err(|e| format!("write audit log file: {e}"))?;
+    Ok(())
+}
+
+pub fn read_entries(path: &Path) -> Result<Vec<AuditLogEntry>, String> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|e| format!("read audit log file: {e}"))?;
+    let reader = BufReader::new(file);
+    let mut entries = Vec::new();
+    for line in reader.lines() {
+        let Ok(raw) = line else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(item) = serde_json::from_str::<AuditLogEntry>(trimmed) {
+            entries.push(item);
+        }
+    }
+    Ok(entries)
+}
+
+pub fn write_all_entries(path: &Path, entries: &[AuditLogEntry]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create audit log dir: {e}"))?;
+    }
+    let tmp = path.with_extension("jsonl.tmp");
+    {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .map_err(|e| format!("create temp audit log file: {e}"))?;
+        for entry in entries {
+            let line = serde_json::to_string(entry).map_err(|e| format!("serialize log: {e}"))?;
+            writeln!(file, "{line}").map_err(|e| format!("write temp log: {e}"))?;
+        }
+        file.flush().map_err(|e| format!("flush temp log: {e}"))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| format!("replace audit log file: {e}"))?;
+    Ok(())
+}
+
+/// 启动时将历史 SQLite 与持久化 `audit-logs.jsonl` 日志文件对齐：
+/// - 若首次启用日志文件（文件不存在或为空），把库内已有历史导出至日志文件；
+/// - 若库内记录少于文件记录（例如曾被旧版本截断或换库），从日志文件补全回数据库，确保重启不丢历史。
+pub fn hydrate_and_sync(
+    conn: &Connection,
+    log_path: &Path,
+    db_rows_asc: Vec<AuditLogEntry>,
+) -> Result<(), String> {
+    if !log_path.exists() {
+        write_all_entries(log_path, &db_rows_asc)?;
+        return Ok(());
+    }
+
+    let file_rows = read_entries(log_path)?;
+    if file_rows.is_empty() && !db_rows_asc.is_empty() {
+        write_all_entries(log_path, &db_rows_asc)?;
+        return Ok(());
+    }
+
+    // 找出日志文件有但 SQLite 没有的早期/缺失记录并补插回库（避免重启丢失或旧版 LIMIT 300 清理过的记录在库中缺失）
+    let min_db_id = db_rows_asc.first().map(|r| r.id);
+    let max_file_id = file_rows.iter().map(|r| r.id).max().unwrap_or(0);
+
+    for entry in &file_rows {
+        let missing_in_db = min_db_id.map(|min_id| entry.id < min_id).unwrap_or(true);
+        if missing_in_db {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO audit_logs (
+                   id, created_at, account_id, provider_id, action, outcome, message,
+                   sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    entry.id,
+                    entry.created_at,
+                    entry.account_id,
+                    entry.provider_id,
+                    entry.action,
+                    entry.outcome,
+                    entry.message,
+                    entry.sent_prompt,
+                    entry.input_tokens.map(|v| v as i64),
+                    entry.output_tokens.map(|v| v as i64),
+                    entry.total_tokens.map(|v| v as i64),
+                    entry.cost_usd,
+                    entry.remaining_percent,
+                    entry.duration_ms,
+                ],
+            );
+        }
+    }
+
+    // 将库内新于日志文件最大 ID 的记录追加写入日志文件
+    for entry in &db_rows_asc {
+        if entry.id > max_file_id {
+            append_entry(log_path, entry)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn map_audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLogEntry> {
+    Ok(AuditLogEntry {
+        id: row.get(0)?,
+        created_at: row.get(1)?,
+        account_id: row.get(2)?,
+        provider_id: row.get(3)?,
+        action: row.get(4)?,
+        outcome: row.get(5)?,
+        message: row.get(6)?,
+        sent_prompt: row.get(7)?,
+        input_tokens: row.get::<_, Option<i64>>(8)?.and_then(|v| u64::try_from(v).ok()),
+        output_tokens: row.get::<_, Option<i64>>(9)?.and_then(|v| u64::try_from(v).ok()),
+        total_tokens: row.get::<_, Option<i64>>(10)?.and_then(|v| u64::try_from(v).ok()),
+        cost_usd: row.get(11)?,
+        remaining_percent: row.get(12)?,
+        duration_ms: row.get(13)?,
+    })
+}
+
+pub fn sync_on_startup(conn: &Connection, log_path: &Path) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, created_at, account_id, provider_id, action, outcome, message,
+                    sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
+             FROM audit_logs ORDER BY id ASC",
+        )
+        .map_err(|e| format!("prepare sync logs: {e}"))?;
+    let rows = stmt
+        .query_map([], map_audit_row)
+        .map_err(|e| format!("query sync logs: {e}"))?;
+    let mut list = Vec::new();
+    for item in rows {
+        list.push(item.map_err(|e| format!("read sync log: {e}"))?);
+    }
+    hydrate_and_sync(conn, log_path, list)
+}
+
+fn query_bucket(conn: &Connection, filter_sql: &str, limit: usize) -> Result<Vec<AuditLogEntry>, String> {
+    let sql = format!(
+        "SELECT id, created_at, account_id, provider_id, action, outcome, message,
+                sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
+         FROM audit_logs WHERE {filter_sql} ORDER BY id DESC LIMIT ?1"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("prepare logs: {e}"))?;
+    let rows = stmt
+        .query_map(params![limit as i64], map_audit_row)
+        .map_err(|e| format!("query logs: {e}"))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|e| format!("read log: {e}"))?);
+    }
+    Ok(out)
+}
+
+pub fn list_balanced_logs(conn: &Connection, limit: usize) -> Result<Vec<AuditLogEntry>, String> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let ops = query_bucket(conn, "action != 'probe'", limit)?;
+    let probes = query_bucket(conn, "action = 'probe'", limit)?;
+
+    let (ops_take, probes_take) = if ops.len() + probes.len() <= limit {
+        (ops.len(), probes.len())
+    } else {
+        let half = limit / 2;
+        if ops.len() <= half {
+            (ops.len(), (limit - ops.len()).min(probes.len()))
+        } else if probes.len() <= limit - half {
+            ((limit - probes.len()).min(ops.len()), probes.len())
+        } else {
+            (half, limit - half)
+        }
+    };
+
+    let mut out = Vec::with_capacity(ops_take + probes_take);
+    out.extend(ops.into_iter().take(ops_take));
+    out.extend(probes.into_iter().take(probes_take));
+    out.sort_by_key(|b| std::cmp::Reverse(b.id));
+    Ok(out)
+}
+
+pub fn clear_logs(conn: &Connection, log_path: Option<&Path>, scope: &str) -> Result<usize, String> {
+    let deleted = match scope {
+        "probe" => conn.execute("DELETE FROM audit_logs WHERE action = 'probe'", []),
+        "operations" => conn.execute("DELETE FROM audit_logs WHERE action != 'probe'", []),
+        _ => conn.execute("DELETE FROM audit_logs", []),
+    }
+    .map_err(|e| format!("clear logs: {e}"))?;
+    if let Some(lp) = log_path {
+        if scope == "all" {
+            write_all_entries(lp, &[])?;
+        } else if let Ok(existing) = read_entries(lp) {
+            let kept: Vec<AuditLogEntry> = existing
+                .into_iter()
+                .filter(|e| match scope {
+                    "probe" => e.action != "probe",
+                    "operations" => e.action == "probe",
+                    _ => false,
+                })
+                .collect();
+            write_all_entries(lp, &kept)?;
+        }
+    }
+    Ok(deleted)
+}

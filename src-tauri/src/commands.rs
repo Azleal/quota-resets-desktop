@@ -387,3 +387,20 @@ pub fn delete_strategy_template(
     let _ = app.emit("dashboard-updated", ());
     engine.build_dashboard_snapshot()
 }
+
+#[tauri::command]
+pub fn open_audit_log_dir(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+) -> Result<(), String> {
+    let Some(log_path) = engine.db.log_file_path() else {
+        return Err("日志文件路径尚未就绪".to_string());
+    };
+    let dir = log_path
+        .parent()
+        .ok_or_else(|| "无法解析日志目录".to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建日志目录失败: {e}"))?;
+    app.opener()
+        .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|e| format!("打开日志目录失败: {e}"))
+}

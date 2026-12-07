@@ -1,3 +1,4 @@
+pub mod audit_file;
 pub mod cli_runner;
 pub mod commands;
 pub mod db;
@@ -112,6 +113,7 @@ pub fn run() {
             commands::clear_audit_logs,
             commands::upsert_strategy_template,
             commands::delete_strategy_template,
+            commands::open_audit_log_dir,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Quota Resets Desktop");

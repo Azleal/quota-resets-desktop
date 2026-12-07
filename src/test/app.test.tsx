@@ -273,6 +273,7 @@ function makeSnapshot(): DashboardSnapshot {
         durationMs: 7200,
       },
     ],
+    logFilePath: "/tmp/logs/audit-logs.jsonl",
     lastPulseSyncAt: "2026-12-06T00:00:00.000Z",
     lastPulseStatus: "304 Not Modified",
   };
@@ -384,6 +385,7 @@ function makeMockApi(): DesktopApi {
       };
       return Promise.resolve(state);
     }),
+    openAuditLogDir: vi.fn(() => Promise.resolve()),
   };
 }
 
@@ -602,8 +604,11 @@ describe("Quota Resets Desktop UI & Security", () => {
       expect(api.openExternalUrl).toHaveBeenCalledWith("https://quota-resets.com");
     });
 
-    // Audit Logs tab displays minute-precision dates, Tokens column without %, category tabs, detail modal, and two-step clear confirmation
+    // Audit Logs tab displays minute-precision dates, log file path, Tokens column without %, category tabs, detail modal, and two-step clear confirmation
     fireEvent.click(screen.getByRole("button", { name: "Audit Logs" }));
+    expect(screen.getByText("/tmp/logs/audit-logs.jsonl")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Log Folder" }));
+    expect(api.openAuditLogDir).toHaveBeenCalled();
     expect(screen.getByText("Claude Primary")).toBeInTheDocument();
     expect(screen.getByText("16")).toBeInTheDocument();
     expect(screen.getByText(/Warmup · gemini-4-neon/)).toBeInTheDocument();

@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::audit_file;
 use crate::models::{
     AccountProfile, AppSettings, AuditLogEntry, ModelQuotaGroup, ProviderId, PulseProviderState,
     StrategyTemplate, StrategyTemplateRecord, TokenUsage, TriggerMode,
@@ -12,6 +13,7 @@ use crate::templates;
 
 pub struct DbHandle {
     conn: Mutex<Connection>,
+    log_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -33,14 +35,21 @@ impl DbHandle {
             std::fs::create_dir_all(parent).map_err(|e| format!("create db parent: {e}"))?;
         }
         let conn = Connection::open(path).map_err(|e| format!("open sqlite: {e}"))?;
+        let log_path = path.parent().map(|p| p.join("logs").join("audit-logs.jsonl"));
         let handle = Self {
             conn: Mutex::new(conn),
+            log_path,
         };
         handle.migrate()?;
         if let Some(app_data) = path.parent() {
             handle.backfill_missing_isolation(app_data)?;
         }
+        handle.sync_log_file_on_startup()?;
         Ok(handle)
+    }
+
+    pub fn log_file_path(&self) -> Option<PathBuf> {
+        self.log_path.clone()
     }
 
     /// 为历史未配置独立隔离目录或随机工作区的 CLI 账号自动补全唯一隔离路径；
@@ -113,6 +122,7 @@ impl DbHandle {
         let conn = Connection::open_in_memory().map_err(|e| format!("open memory sqlite: {e}"))?;
         let handle = Self {
             conn: Mutex::new(conn),
+            log_path: None,
         };
         handle.migrate()?;
         Ok(handle)
@@ -693,13 +703,14 @@ impl DbHandle {
     pub fn append_log_record(&self, rec: &AuditLogRecord<'_>) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let u = rec.usage;
+        let created_at = Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO audit_logs (
                created_at, account_id, provider_id, action, outcome, message,
                sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
-                Utc::now().to_rfc3339(),
+                created_at,
                 rec.account_id,
                 rec.provider_id.as_str(),
                 rec.action,
@@ -715,59 +726,45 @@ impl DbHandle {
             ],
         )
         .map_err(|e| format!("insert log: {e}"))?;
-        conn.execute(
-            "DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 300)",
-            [],
-        )
-        .map_err(|e| format!("prune logs: {e}"))?;
+        let row_id = conn.last_insert_rowid();
+        if let Some(ref lp) = self.log_path {
+            let entry = AuditLogEntry {
+                id: row_id,
+                created_at,
+                account_id: rec.account_id.map(ToString::to_string),
+                provider_id: rec.provider_id.as_str().to_string(),
+                action: rec.action.to_string(),
+                outcome: rec.outcome.to_string(),
+                message: rec.message.to_string(),
+                sent_prompt: rec.sent_prompt.map(ToString::to_string),
+                input_tokens: u.and_then(|x| x.input_tokens),
+                output_tokens: u.and_then(|x| x.output_tokens),
+                total_tokens: u.and_then(|x| x.total_tokens),
+                cost_usd: u.and_then(|x| x.cost_usd),
+                remaining_percent: rec.remaining_percent,
+                duration_ms: rec.duration_ms,
+            };
+            let _ = audit_file::append_entry(lp, &entry);
+        }
         Ok(())
+    }
+
+    fn sync_log_file_on_startup(&self) -> Result<(), String> {
+        let Some(ref lp) = self.log_path else {
+            return Ok(());
+        };
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        audit_file::sync_on_startup(&conn, lp)
     }
 
     pub fn list_logs(&self, limit: usize) -> Result<Vec<AuditLogEntry>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, created_at, account_id, provider_id, action, outcome, message,
-                        sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
-                 FROM audit_logs ORDER BY id DESC LIMIT ?1",
-            )
-            .map_err(|e| format!("prepare logs: {e}"))?;
-        let rows = stmt
-            .query_map(params![limit as i64], |row| {
-                Ok(AuditLogEntry {
-                    id: row.get(0)?,
-                    created_at: row.get(1)?,
-                    account_id: row.get(2)?,
-                    provider_id: row.get(3)?,
-                    action: row.get(4)?,
-                    outcome: row.get(5)?,
-                    message: row.get(6)?,
-                    sent_prompt: row.get(7)?,
-                    input_tokens: row.get::<_, Option<i64>>(8)?.and_then(|v| u64::try_from(v).ok()),
-                    output_tokens: row.get::<_, Option<i64>>(9)?.and_then(|v| u64::try_from(v).ok()),
-                    total_tokens: row.get::<_, Option<i64>>(10)?.and_then(|v| u64::try_from(v).ok()),
-                    cost_usd: row.get(11)?,
-                    remaining_percent: row.get(12)?,
-                    duration_ms: row.get(13)?,
-                })
-            })
-            .map_err(|e| format!("query logs: {e}"))?;
-        let mut out = Vec::new();
-        for item in rows {
-            out.push(item.map_err(|e| format!("read log: {e}"))?);
-        }
-        Ok(out)
+        audit_file::list_balanced_logs(&conn, limit)
     }
 
     pub fn clear_audit_logs(&self, scope: &str) -> Result<usize, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let deleted = match scope {
-            "probe" => conn.execute("DELETE FROM audit_logs WHERE action = 'probe'", []),
-            "operations" => conn.execute("DELETE FROM audit_logs WHERE action != 'probe'", []),
-            _ => conn.execute("DELETE FROM audit_logs", []),
-        }
-        .map_err(|e| format!("clear logs: {e}"))?;
-        Ok(deleted)
+        audit_file::clear_logs(&conn, self.log_path.as_deref(), scope)
     }
 
     pub fn list_templates(&self) -> Result<Vec<StrategyTemplateRecord>, String> {

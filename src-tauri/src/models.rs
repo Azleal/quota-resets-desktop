@@ -226,6 +226,7 @@ pub struct DashboardSnapshot {
     pub templates: Vec<StrategyTemplateRecord>,
     pub pulses: Vec<PulseProviderState>,
     pub logs: Vec<AuditLogEntry>,
+    pub log_file_path: Option<String>,
     pub last_pulse_sync_at: Option<String>,
     pub last_pulse_status: Option<String>,
 }

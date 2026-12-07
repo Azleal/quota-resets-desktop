@@ -32,6 +32,7 @@ const EMPTY_BROWSER_SNAPSHOT: DashboardSnapshot = {
   templates: [],
   pulses: [],
   logs: [],
+  logFilePath: null,
   lastPulseSyncAt: null,
   lastPulseStatus: null,
 };
@@ -268,9 +269,11 @@ export function App({ api = desktopApi }: AppProps) {
           <LogsPage
             logs={snapshot.logs}
             accounts={snapshot.accounts}
+            logFilePath={snapshot.logFilePath}
             locale={locale}
             theme={snapshot.settings.theme}
             onClearLogs={(scope) => api.clearAuditLogs(scope).then(setSnapshot)}
+            onOpenLogDir={() => void api.openAuditLogDir()}
           />
         ) : null}
 

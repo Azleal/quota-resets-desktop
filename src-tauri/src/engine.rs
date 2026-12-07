@@ -59,7 +59,11 @@ impl DesktopEngine {
         let accounts = self.db.list_accounts()?;
         let templates = self.db.list_templates()?;
         let pulses = self.db.list_pulses()?;
-        let logs = self.db.list_logs(100)?;
+        let logs = self.db.list_logs(500)?;
+        let log_file_path = self
+            .db
+            .log_file_path()
+            .map(|p| p.to_string_lossy().into_owned());
         let last_pulse_sync_at = self.db.get_kv("last_pulse_sync_at")?;
         let last_pulse_status = self.db.get_kv("last_pulse_status")?;
 
@@ -98,6 +102,7 @@ impl DesktopEngine {
             templates,
             pulses,
             logs,
+            log_file_path,
             last_pulse_sync_at,
             last_pulse_status,
         })

@@ -70,7 +70,7 @@ export function TemplatesPage({
           const bound = countBound(tpl.id);
           return (
             <article key={tpl.id} className="panel-card template-card">
-              <div className="template-card-head">
+              <div className="template-main">
                 <div className="template-title-row">
                   <strong>{tpl.name}</strong>
                   <span className={`tier-badge ${tpl.builtin ? "pending" : ""}`}>
@@ -83,54 +83,55 @@ export function TemplatesPage({
                         : "Custom"}
                   </span>
                 </div>
+                <p className="hint-text template-summary">
+                  {formatRuleSummary(tpl, locale)}
+                </p>
+              </div>
+
+              <div className="template-right">
                 <span className="status-pill tabular">
                   {locale === "zh" ? `${bound} 个账号` : `${bound} linked`}
                 </span>
-              </div>
-
-              <p className="hint-text template-summary">
-                {formatRuleSummary(tpl, locale)}
-              </p>
-
-              <div className="btn-row template-card-actions">
-                <button
-                  type="button"
-                  className="pill-btn compact"
-                  onClick={() =>
-                    setModalTarget({
-                      tpl: { ...tpl, builtin: true },
-                      key: Date.now(),
-                    })
-                  }
-                >
-                  {locale === "zh" ? "复制新建" : "Duplicate"}
-                </button>
-                {!tpl.builtin ? (
-                  <>
-                    <button
-                      type="button"
-                      className="pill-btn compact"
-                      onClick={() => setModalTarget({ tpl, key: Date.now() })}
-                    >
-                      {locale === "zh" ? "编辑" : "Edit"}
-                    </button>
-                    <button
-                      type="button"
-                      className="pill-btn compact danger"
-                      disabled={bound > 0}
-                      data-tooltip={
-                        bound > 0
-                          ? locale === "zh"
-                            ? `仍有 ${bound} 个账号正在使用此模板`
-                            : `${bound} accounts still use this template`
-                          : undefined
-                      }
-                      onClick={() => void handleDelete(tpl)}
-                    >
-                      {t.deleteBtn}
-                    </button>
-                  </>
-                ) : null}
+                <div className="btn-row no-wrap">
+                  <button
+                    type="button"
+                    className="pill-btn compact"
+                    onClick={() =>
+                      setModalTarget({
+                        tpl: { ...tpl, builtin: true },
+                        key: Date.now(),
+                      })
+                    }
+                  >
+                    {locale === "zh" ? "复制新建" : "Duplicate"}
+                  </button>
+                  {!tpl.builtin ? (
+                    <>
+                      <button
+                        type="button"
+                        className="pill-btn compact"
+                        onClick={() => setModalTarget({ tpl, key: Date.now() })}
+                      >
+                        {locale === "zh" ? "编辑" : "Edit"}
+                      </button>
+                      <button
+                        type="button"
+                        className="pill-btn compact danger"
+                        disabled={bound > 0}
+                        data-tooltip={
+                          bound > 0
+                            ? locale === "zh"
+                              ? `仍有 ${bound} 个账号正在使用此模板`
+                              : `${bound} accounts still use this template`
+                            : undefined
+                        }
+                        onClick={() => void handleDelete(tpl)}
+                      >
+                        {t.deleteBtn}
+                      </button>
+                    </>
+                  ) : null}
+                </div>
               </div>
             </article>
           );
