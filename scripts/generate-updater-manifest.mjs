@@ -133,7 +133,7 @@ export function buildUpdaterManifest({
     const files = walkFiles(dir);
     for (const file of files) {
       const base = path.basename(file);
-      if (base.endsWith(".sig")) continue;
+      if (base.endsWith(".sig") || base.startsWith("linuxdeploy")) continue;
       const isInstaller =
         base.endsWith(".dmg") ||
         base.endsWith(".app.tar.gz") ||

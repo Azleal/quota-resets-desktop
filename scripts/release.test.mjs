@@ -30,6 +30,10 @@ function createMinimalFixtures(tmp) {
     fs.writeFileSync(path.join(dir, name), "binary");
     fs.writeFileSync(path.join(dir, `${name}.sig`), `sig-${name}`);
   }
+  fs.writeFileSync(
+    path.join(stageDir, "bundle-linux-x86_64", "linuxdeploy-07333c6-x86_64.AppImage"),
+    "helper-binary",
+  );
   return { stageDir, changelogPath };
 }
 
@@ -79,6 +83,7 @@ describe("release & updater manifest scripts", () => {
       expect(manifest.platforms["windows-x86_64-nsis"].url).toContain("-setup.exe");
       expect(manifest.platforms["windows-x86_64-msi"].url).toContain(".msi");
       expect(manifest.notes).toContain("首个桌面端版本");
+      expect(fs.existsSync(path.join(outDir, "linuxdeploy-07333c6-x86_64.AppImage"))).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
