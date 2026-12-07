@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { MESSAGES, formatCountdown, type Locale } from "../lib/i18n";
 import type { ModelQuotaGroup, QuotaBucketInfo } from "../types";
 
@@ -10,6 +11,7 @@ export function formatShortTime(iso: string | null, locale: Locale, withDate = t
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
+    hourCycle: "h23",
   }).format(new Date(ms));
 }
 
@@ -21,14 +23,16 @@ export function formatFullTime(iso: string | null, locale: Locale): string | nul
     dateStyle: "short",
     timeStyle: "medium",
     hour12: false,
+    hourCycle: "h23",
   }).format(new Date(ms));
 }
 
-function formatFutureCountdown(iso: string | null): string | null {
+function formatFutureCountdown(iso: string | null, nowMs = Date.now()): string | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
-  const diffSec = Math.max(0, Math.floor((ms - Date.now()) / 1000));
+  const diffSec = Math.floor((ms - nowMs) / 1000);
+  if (diffSec <= 0) return null;
   return formatCountdown(diffSec);
 }
 
@@ -56,6 +60,7 @@ interface QuotaBucketMeterProps {
   isWeekly?: boolean;
   accent: string;
   locale: Locale;
+  nowMs?: number;
 }
 
 export function QuotaBucketMeter({
@@ -64,11 +69,14 @@ export function QuotaBucketMeter({
   isWeekly = false,
   accent,
   locale,
+  nowMs = Date.now(),
 }: QuotaBucketMeterProps) {
   const t = MESSAGES[locale];
-  const countdown = bucket ? formatFutureCountdown(bucket.resetAt) : null;
-  const shortReset = bucket ? formatShortTime(bucket.resetAt, locale, true) : null;
-  const fullReset = bucket ? formatFullTime(bucket.resetAt, locale) : null;
+  const resetMs = bucket?.resetAt ? Date.parse(bucket.resetAt) : Number.NaN;
+  const hasFutureReset = Number.isFinite(resetMs) && resetMs > nowMs;
+  const countdown = bucket && hasFutureReset ? formatFutureCountdown(bucket.resetAt, nowMs) : null;
+  const shortReset = bucket && hasFutureReset ? formatShortTime(bucket.resetAt, locale, true) : null;
+  const fullReset = bucket && hasFutureReset ? formatFullTime(bucket.resetAt, locale) : null;
   const depleted = isBucketDepleted(bucket, isWeekly);
   const fillColor = depleted ? "var(--danger)" : accent;
 
@@ -119,6 +127,7 @@ export interface QuotaGroupRowProps {
   group: ModelQuotaGroup;
   accent: string;
   locale: Locale;
+  nowMs?: number;
 }
 
 export function formatPrimaryBucketLabel(
@@ -138,9 +147,13 @@ export function formatPrimaryBucketLabel(
   return `${Math.max(1, Math.round(mins / 60))}h`;
 }
 
-export function QuotaGroupRow({ group, accent, locale }: QuotaGroupRowProps) {
+export function QuotaGroupRow({ group, accent, locale, nowMs = Date.now() }: QuotaGroupRowProps) {
   const t = MESSAGES[locale];
   const primaryLabel = formatPrimaryBucketLabel(group.fiveHour, t.remaining5hShort, locale);
+  const badgeRef = useRef<HTMLSpanElement | null>(null);
+  const tooltipRef = useRef<HTMLSpanElement | null>(null);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const [tooltipStyle, setTooltipStyle] = useState<CSSProperties | undefined>(undefined);
   const modelList = group.modelsSummary
     ? group.modelsSummary
         .split(",")
@@ -150,19 +163,83 @@ export function QuotaGroupRow({ group, accent, locale }: QuotaGroupRowProps) {
   const leadModel = modelList[0] ? compactModelLabel(modelList[0], group.groupName) : null;
   const extraCount = Math.max(0, modelList.length - 1);
 
+  const updateModelTooltipPosition = useCallback(() => {
+    if (typeof window === "undefined" || !badgeRef.current) return;
+    const rect = badgeRef.current.getBoundingClientRect();
+    const tipBox = tooltipRef.current?.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const maxW = Math.max(tipBox?.width ?? 0, 280);
+    const tipHeight = Math.min(tipBox?.height || 180, 220);
+    const margin = 8;
+    const left = Math.max(margin, Math.min(rect.left, vw - maxW - margin));
+    const openUp = rect.bottom + tipHeight + 6 > vh - margin && rect.top > tipHeight + margin;
+    setTooltipStyle(
+      openUp
+        ? {
+            position: "fixed",
+            left: `${Math.round(left)}px`,
+            bottom: `${Math.round(vh - rect.top + 6)}px`,
+            top: "auto",
+            right: "auto",
+          }
+        : {
+            position: "fixed",
+            left: `${Math.round(left)}px`,
+            top: `${Math.round(rect.bottom + 6)}px`,
+            bottom: "auto",
+            right: "auto",
+          },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!tooltipOpen) return;
+    updateModelTooltipPosition();
+  }, [tooltipOpen, updateModelTooltipPosition]);
+
+  useEffect(() => {
+    if (!tooltipOpen) return;
+    const close = () => setTooltipOpen(false);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [tooltipOpen]);
+
   return (
     <div className="quota-row">
       <div className="quota-row-group">
         <span className="quota-group-name">{group.groupName}</span>
         {leadModel ? (
           <span
+            ref={badgeRef}
             className="model-overflow-badge"
             tabIndex={0}
             aria-label={`${group.groupName} (${leadModel}${extraCount > 0 ? ` +${extraCount}` : ""})`}
+            onMouseEnter={() => {
+              setTooltipOpen(true);
+              updateModelTooltipPosition();
+            }}
+            onMouseLeave={() => setTooltipOpen(false)}
+            onFocus={() => {
+              setTooltipOpen(true);
+              updateModelTooltipPosition();
+            }}
+            onBlur={() => setTooltipOpen(false)}
           >
             <span className="model-lead-text">{leadModel}</span>
             {extraCount > 0 ? <span className="model-extra-count">+{extraCount}</span> : null}
-            <span className="model-tooltip" role="tooltip">
+            <span
+              ref={tooltipRef}
+              className={`model-tooltip ${tooltipOpen ? "open" : ""}`}
+              role="tooltip"
+              style={tooltipStyle}
+            >
               {modelList.map((m) => (
                 <span key={m} className="model-tooltip-item">
                   {m}
@@ -183,6 +260,7 @@ export function QuotaGroupRow({ group, accent, locale }: QuotaGroupRowProps) {
         bucket={group.fiveHour}
         accent={accent}
         locale={locale}
+        nowMs={nowMs}
       />
       <QuotaBucketMeter
         label={t.remainingWeeklyShort}
@@ -190,6 +268,7 @@ export function QuotaGroupRow({ group, accent, locale }: QuotaGroupRowProps) {
         isWeekly
         accent={accent}
         locale={locale}
+        nowMs={nowMs}
       />
     </div>
   );

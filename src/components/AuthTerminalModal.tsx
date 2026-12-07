@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -25,6 +25,31 @@ interface AuthExitPayload {
   exitCode: number | null;
 }
 
+const MAX_PTY_WRITE_BYTES = 2048;
+
+function splitUtf8Chunks(input: string, maxBytes: number): string[] {
+  const encoder = new TextEncoder();
+  if (encoder.encode(input).length <= maxBytes) {
+    return [input];
+  }
+  const chunks: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const ch of input) {
+    const chBytes = encoder.encode(ch).length;
+    if (currentBytes + chBytes > maxBytes && current.length > 0) {
+      chunks.push(current);
+      current = ch;
+      currentBytes = chBytes;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
 export function AuthTerminalModal({
   account,
   locale,
@@ -33,15 +58,51 @@ export function AuthTerminalModal({
   onClose,
 }: AuthTerminalModalProps) {
   const t = MESSAGES[locale];
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [sessionInfo, setSessionInfo] = useState<AuthSessionInfo | null>(null);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [ptyClosed, setPtyClosed] = useState(false);
+  const ptyClosedRef = useRef(false);
+  const [sessionNonce, setSessionNonce] = useState(0);
+  const writeChainRef = useRef<Promise<void>>(Promise.resolve());
+  const closeInFlightRef = useRef<Promise<void> | null>(null);
+
+  function markPtyClosed(closedFlag: boolean) {
+    ptyClosedRef.current = closedFlag;
+    setPtyClosed(closedFlag);
+  }
+
+  const closePtyOnce = useCallback((): Promise<void> => {
+    if (closeInFlightRef.current) {
+      return closeInFlightRef.current;
+    }
+    if (ptyClosedRef.current) {
+      return Promise.resolve();
+    }
+    markPtyClosed(true);
+    const pending = api
+      .closeAuthSession(account.id)
+      .catch(() => undefined)
+      .finally(() => {
+        if (closeInFlightRef.current === pending) {
+          closeInFlightRef.current = null;
+        }
+      });
+    closeInFlightRef.current = pending;
+    return pending;
+  }, [account.id, api]);
 
   useEffect(() => {
     let closed = false;
     let sessionStarted = false;
+    markPtyClosed(false);
+    setSessionInfo(null);
+    setStatusText(null);
+    writeChainRef.current = Promise.resolve();
     let term: Terminal | null = null;
     let fitAddon: FitAddon | null = null;
     let resizeObserver: ResizeObserver | null = null;
@@ -69,8 +130,21 @@ export function AuthTerminalModal({
         term.loadAddon(fitAddon);
         term.open(hostRef.current);
         fitAddon.fit();
+        term.focus();
         term.onData((data) => {
-          void api.writeAuthInput(account.id, data).catch(() => undefined);
+          writeChainRef.current = writeChainRef.current.then(async () => {
+            if (closed || ptyClosedRef.current) return;
+            try {
+              for (const chunk of splitUtf8Chunks(data, MAX_PTY_WRITE_BYTES)) {
+                if (closed || ptyClosedRef.current) return;
+                await api.writeAuthInput(account.id, chunk);
+              }
+            } catch (err) {
+              if (!closed && !ptyClosedRef.current) {
+                setError(err instanceof Error ? err.message : String(err));
+              }
+            }
+          });
         });
       } catch {
         term = null;
@@ -108,6 +182,7 @@ export function AuthTerminalModal({
       } catch {
         // ignore font loading quirks in test envs
       }
+      if (closed) return;
       await new Promise<void>((resolve) => {
         if (typeof requestAnimationFrame === "function") {
           requestAnimationFrame(() => resolve());
@@ -115,6 +190,7 @@ export function AuthTerminalModal({
           resolve();
         }
       });
+      if (closed) return;
       try {
         fitAddon?.fit();
       } catch {
@@ -122,38 +198,47 @@ export function AuthTerminalModal({
       }
       const { cols, rows } = getDims();
 
-      // 必须先绑定事件监听器再拉起 PTY，避免错过初始屏幕输出或在快速卸载时泄漏监听器
-      if (isTauriRuntime()) {
-        const [uOut, uExit] = await Promise.all([
-          listen<AuthOutputPayload>("auth-pty-output", (ev) => {
-            if (!closed && ev.payload.accountId === account.id) {
-              term?.write(ev.payload.data);
-            }
-          }),
-          listen<AuthExitPayload>("auth-pty-exit", (ev) => {
-            if (!closed && ev.payload.accountId === account.id) {
-              setStatusText(
-                locale === "zh"
-                  ? `登录进程已退出 (code=${ev.payload.exitCode ?? "?"})，请点击「${t.authFinishBtn}」刷新额度状态。`
-                  : `Auth process exited (code=${ev.payload.exitCode ?? "?"}). Click "${t.authFinishBtn}" to verify.`,
-              );
-            }
-          }),
-        ]);
-        if (closed) {
-          uOut();
-          uExit();
-          return;
-        }
-        unlistenOut = uOut;
-        unlistenExit = uExit;
-      }
-
       try {
+        if (closeInFlightRef.current) {
+          await closeInFlightRef.current.catch(() => undefined);
+          if (closed) return;
+        }
+        // 必须先绑定事件监听器再拉起 PTY，避免错过初始屏幕输出或在快速卸载时泄漏监听器
+        if (isTauriRuntime()) {
+          const results = await Promise.allSettled([
+            listen<AuthOutputPayload>("auth-pty-output", (ev) => {
+              if (!closed && ev.payload.accountId === account.id) {
+                term?.write(ev.payload.data);
+              }
+            }),
+            listen<AuthExitPayload>("auth-pty-exit", (ev) => {
+              if (!closed && ev.payload.accountId === account.id) {
+                markPtyClosed(true);
+                const curLoc = localeRef.current;
+                setStatusText(
+                  curLoc === "zh"
+                    ? `登录进程已退出 (code=${ev.payload.exitCode ?? "?"})，请点击「${MESSAGES[curLoc].authFinishBtn}」刷新额度状态。`
+                    : `Auth process exited (code=${ev.payload.exitCode ?? "?"}). Click "${MESSAGES[curLoc].authFinishBtn}" to verify.`,
+                );
+              }
+            }),
+          ]);
+          const rejected = results.find((r) => r.status === "rejected");
+          if (rejected || closed) {
+            for (const r of results) {
+              if (r.status === "fulfilled") r.value();
+            }
+            if (rejected && rejected.status === "rejected") throw rejected.reason;
+            return;
+          }
+          if (results[0]?.status === "fulfilled") unlistenOut = results[0].value;
+          if (results[1]?.status === "fulfilled") unlistenExit = results[1].value;
+        }
+
         const info = await api.startAuthSession(account.id, cols, rows);
         sessionStarted = true;
         if (closed) {
-          void api.closeAuthSession(account.id).catch(() => undefined);
+          void closePtyOnce();
           return;
         }
         setSessionInfo(info);
@@ -168,6 +253,7 @@ export function AuthTerminalModal({
         }, 80);
       } catch (err) {
         if (!closed) {
+          markPtyClosed(true);
           setError(err instanceof Error ? err.message : String(err));
         }
       }
@@ -182,21 +268,22 @@ export function AuthTerminalModal({
       unlistenExit?.();
       term?.dispose();
       if (sessionStarted) {
-        void api.closeAuthSession(account.id).catch(() => undefined);
+        void closePtyOnce();
       }
     };
-  }, [account.id, api, locale, t.authFinishBtn]);
+  }, [account.id, api, closePtyOnce, sessionNonce]);
 
   async function handleVerify() {
     setVerifying(true);
     setError(null);
     try {
-      await api.closeAuthSession(account.id).catch(() => undefined);
+      await closePtyOnce();
       const res = await api.probeAccountUsage(account.id);
       onVerified(res.dashboard, res.summary);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(`${msg} — ${t.authClosedRetryHint}`);
     } finally {
       setVerifying(false);
     }
@@ -219,7 +306,7 @@ export function AuthTerminalModal({
               )}
             </p>
           </div>
-          <span className="status-pill status-unknown">Auth-Only PTY</span>
+          <span className="status-pill status-unknown">{t.authPtyBadge}</span>
         </div>
 
         <p className="hint-text" style={{ marginBottom: 10 }}>
@@ -254,12 +341,24 @@ export function AuthTerminalModal({
             className="pill-btn"
             disabled={verifying}
             onClick={() => {
-              void api.closeAuthSession(account.id).catch(() => undefined);
+              void closePtyOnce();
               onClose();
             }}
           >
             {t.cancelBtn}
           </button>
+          {ptyClosed && !verifying ? (
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() => {
+                setError(null);
+                setSessionNonce((n) => n + 1);
+              }}
+            >
+              {t.authReconnectBtn}
+            </button>
+          ) : null}
           <button
             type="button"
             className="primary-btn"

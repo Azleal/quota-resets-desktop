@@ -7,7 +7,6 @@ export interface ProviderUiMeta {
   accentDark: string;
   accentLight: string;
   isolationVarLabel: string;
-  suggestedIsolationPrefix: string;
   supportsAutoWarmup: boolean;
   detailUrl: string;
 }
@@ -20,7 +19,6 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     accentDark: "#a78bfa",
     accentLight: "#7c3aed",
     isolationVarLabel: "Isolated HOME / Workspace",
-    suggestedIsolationPrefix: "~/.quota-resets-desktop/profiles/agy/",
     supportsAutoWarmup: true,
     detailUrl: "https://quota-resets.com/providers/agy",
   },
@@ -31,7 +29,6 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     accentDark: "#fafafa",
     accentLight: "#0f0f0f",
     isolationVarLabel: "CODEX_HOME",
-    suggestedIsolationPrefix: "~/.quota-resets-desktop/profiles/codex/",
     supportsAutoWarmup: true,
     detailUrl: "https://quota-resets.com/providers/codex",
   },
@@ -41,8 +38,7 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     vendorName: "xAI",
     accentDark: "#a1a1aa",
     accentLight: "#52525b",
-    isolationVarLabel: "仅官网 Reset 提醒",
-    suggestedIsolationPrefix: "",
+    isolationVarLabel: "Official Reset Notice Only",
     supportsAutoWarmup: false,
     detailUrl: "https://quota-resets.com/providers/grok",
   },
@@ -53,7 +49,6 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     accentDark: "#e08b6d",
     accentLight: "#d97757",
     isolationVarLabel: "CLAUDE_CONFIG_DIR",
-    suggestedIsolationPrefix: "~/.quota-resets-desktop/profiles/claude/",
     supportsAutoWarmup: true,
     detailUrl: "https://quota-resets.com/providers/claude",
   },

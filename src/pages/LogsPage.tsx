@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ProviderIcon } from "../components/ProviderIcon";
-import { MESSAGES, type Locale } from "../lib/i18n";
+import { MESSAGES, localizeOutcome, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
 import type { AccountView, AuditLogEntry, ProviderId } from "../types";
 
@@ -151,6 +151,8 @@ export function LogsPage({
     try {
       await onClearLogs(confirmClearScope);
       setConfirmClearScope(null);
+    } catch {
+      setConfirmClearScope(null);
     } finally {
       setClearing(false);
     }
@@ -263,7 +265,9 @@ export function LogsPage({
                   const tokenText = formatConsumedTokens(entry);
                   const tokenDetail =
                     entry.inputTokens !== null || entry.outputTokens !== null
-                      ? `in: ${entry.inputTokens ?? 0} / out: ${entry.outputTokens ?? 0} / total: ${tokenText}`
+                      ? locale === "zh"
+                        ? `输入: ${entry.inputTokens ?? 0} / 输出: ${entry.outputTokens ?? 0} / 总计: ${tokenText}`
+                        : `in: ${entry.inputTokens ?? 0} / out: ${entry.outputTokens ?? 0} / total: ${tokenText}`
                       : tokenText;
                   const summary = parsed.prompt
                     ? `${parsed.prompt} — ${entry.message}`
@@ -306,7 +310,7 @@ export function LogsPage({
                       </td>
                       <td>
                         <span className={`log-outcome-pill outcome-${entry.outcome}`}>
-                          {entry.outcome}
+                          {localizeOutcome(entry.outcome, locale)}
                         </span>
                       </td>
                       <td data-tooltip={summary} data-tooltip-pos="bottom">
@@ -432,7 +436,8 @@ export function LogsPage({
               <div className="log-detail-item">
                 <span className="log-detail-label">{locale === "zh" ? "动作 / 结果" : "Action / Outcome"}</span>
                 <span className="tabular">
-                  {formatActionLabel(selected.action, locale)} · {selected.outcome}
+                  {formatActionLabel(selected.action, locale)} ·{" "}
+                  {localizeOutcome(selected.outcome, locale)}
                   {selected.durationMs !== null ? ` (${selected.durationMs}ms)` : ""}
                 </span>
               </div>
@@ -454,7 +459,7 @@ export function LogsPage({
                   {selected.totalTokens ?? "--"} tok ·{" "}
                   {selected.costUsd !== null ? `$${selected.costUsd.toFixed(4)}` : "--"} ·{" "}
                   {selected.remainingPercent !== null
-                    ? `${selected.remainingPercent.toFixed(1)}%`
+                    ? `${selected.remainingPercent.toFixed(2)}%`
                     : "--"}
                 </span>
               </div>

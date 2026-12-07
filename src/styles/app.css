@@ -651,6 +651,9 @@ body {
   z-index: 30;
   min-width: 210px;
   max-width: 280px;
+  max-height: 220px;
+  overflow-y: auto;
+  pointer-events: none;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -662,8 +665,7 @@ body {
   font-weight: 500;
 }
 
-.model-overflow-badge:hover .model-tooltip,
-.model-overflow-badge:focus-visible .model-tooltip {
+.model-tooltip.open {
   display: flex;
 }
 
@@ -886,6 +888,7 @@ body {
   width: min(580px, 100%);
   max-height: 90vh;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
@@ -1873,6 +1876,45 @@ select.field-input.time-select {
   font-size: 0.9rem;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+[data-floating-tooltips="true"] [data-tooltip]::after {
+  display: none;
+}
+
+.floating-tooltip {
+  position: fixed;
+  z-index: 120;
+  width: max-content;
+  max-width: 280px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 0.71rem;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: normal;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+.update-progress-fill.indeterminate {
+  animation: updateIndeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes updateIndeterminate {
+  0% {
+    transform: translateX(-20%);
+  }
+  50% {
+    transform: translateX(115%);
+  }
+  100% {
+    transform: translateX(-20%);
+  }
 }
 
 .reorder-email {

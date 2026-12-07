@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { MESSAGES, type Locale } from "../lib/i18n";
+import { isValidHhmm, parseValidHhmmList, resolveTemplateDisplayName } from "../lib/templateUtils";
 import type { StrategyTemplate, StrategyTemplateRecord, TriggerMode } from "../types";
 import { CustomSelect } from "./CustomSelect";
 import { TimeSelectPair } from "./TimeSelectPair";
@@ -29,11 +30,11 @@ export function TemplateModal({
   const isEditing = mode === "edit" && Boolean(initial);
   const isBuiltinEdit = Boolean(isEditing && initial?.builtin);
 
-  const [name, setName] = useState(
-    mode === "duplicate" && initial
-      ? `${initial.name} (${locale === "zh" ? "自定义" : "Custom"})`
-      : initial?.name ?? "",
-  );
+  const [name, setName] = useState(() => {
+    if (!initial) return "";
+    const resolved = resolveTemplateDisplayName(initial.id, [initial], locale);
+    return mode === "duplicate" ? `${resolved} (${locale === "zh" ? "自定义" : "Custom"})` : resolved;
+  });
   const [baseTemplate, setBaseTemplate] = useState<StrategyTemplate>(
     initial?.baseTemplate === "notify_only"
       ? "notify_only"
@@ -65,21 +66,34 @@ export function TemplateModal({
       setError(locale === "zh" ? "请输入模板名称" : "Template name is required");
       return;
     }
-    const scheduledTimes = scheduledRaw
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => /^\d{2}:\d{2}$/.test(s));
-
-    if (baseTemplate === "scheduled_times" && scheduledTimes.length === 0) {
-      setError(
-        locale === "zh"
-          ? "固定时刻模板至少需要一个有效的 HH:MM 时刻（如 08:00）"
-          : "Scheduled template requires at least one valid HH:MM time",
-      );
-      return;
+    if (baseTemplate !== "notify_only" && baseTemplate !== "scheduled_times") {
+      if (!isValidHhmm(activeStart) || !isValidHhmm(activeEnd)) {
+        setError(t.invalidHhmmErr);
+        return;
+      }
+    }
+    let scheduledTimes: string[] = [];
+    if (baseTemplate === "scheduled_times") {
+      const parsedSlots = parseValidHhmmList(scheduledRaw);
+      if (parsedSlots.invalid.length > 0) {
+        setError(t.invalidHhmmErr);
+        return;
+      }
+      scheduledTimes = parsedSlots.valid;
+      if (scheduledTimes.length === 0) {
+        setError(
+          locale === "zh"
+            ? "固定时刻模板至少需要一个有效的 HH:MM 时刻（如 08:00）"
+            : "Scheduled template requires at least one valid HH:MM time",
+        );
+        return;
+      }
     }
 
-    const id = isEditing && initial ? initial.id : `custom:${Date.now().toString(36)}`;
+    const id =
+      isEditing && initial
+        ? initial.id
+        : `custom:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const resolvedBase: StrategyTemplate =
       baseTemplate === "always_rolling" &&
       (isBuiltinEdit && initial?.baseTemplate === "workday_prewarm"

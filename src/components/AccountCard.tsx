@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { MESSAGES, formatCountdown, type Locale } from "../lib/i18n";
+import { resolveLiveRemainingSeconds } from "../lib/countdown";
+import { MESSAGES, formatCountdown, localizeBackendText, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
 import type { AccountView, QuotaBucketInfo, WindowStatus } from "../types";
 import { IconBolt, IconKey, IconRefresh, IconSliders } from "./CardActionIcons";
@@ -15,6 +16,7 @@ export interface AccountCardProps {
   account: AccountView;
   locale: Locale;
   theme: "dark" | "light";
+  nowMs?: number;
   busyAction?: "probing" | "triggering" | null;
   selectionMode?: boolean;
   selected?: boolean;
@@ -41,11 +43,11 @@ function makeFallbackBucket(id: string, label: string, pct: number | null): Quot
   return { id, label, remainingPercent: pct, resetAt: null, unstarted: false };
 }
 
-function resolveWindowStartedAt(account: AccountView): string | null {
+function resolveWindowStartedAt(account: AccountView, nowMs: number): string | null {
   if (!account.supportsAutoWarmup || account.windowDurationMinutes <= 0) {
     return null;
   }
-  const nowCeiling = Date.now() + 60_000;
+  const nowCeiling = nowMs + 60_000;
   const startedTimes = account.quotaGroups
     .map((g) => {
       const b = g.fiveHour;
@@ -90,6 +92,7 @@ export function AccountCard({
   account,
   locale,
   theme,
+  nowMs = Date.now(),
   busyAction = null,
   selectionMode = false,
   selected = false,
@@ -129,12 +132,16 @@ export function AccountCard({
     }
   }
 
-  const windowStartIso = resolveWindowStartedAt(account);
+  const windowStartIso = resolveWindowStartedAt(account, nowMs);
   const shortProbe = formatShortTime(account.lastProbeAt, locale, false);
   const fullProbe = formatFullTime(account.lastProbeAt, locale);
   const shortWarmup = formatShortTime(windowStartIso, locale, false);
   const fullWarmup = formatFullTime(windowStartIso, locale);
-  const fullReset = formatFullTime(account.nextResetAt, locale);
+  const nextResetMs = account.nextResetAt ? Date.parse(account.nextResetAt) : Number.NaN;
+  const fullReset =
+    account.status !== "ready_idle" && Number.isFinite(nextResetMs) && nextResetMs > nowMs
+      ? formatFullTime(account.nextResetAt, locale)
+      : null;
 
   const wsLeaf = account.workspaceDir?.split(/[/\\]/).filter(Boolean).pop();
   const profileHint = [
@@ -144,16 +151,23 @@ export function AccountCard({
     .filter(Boolean)
     .join(": ");
 
+  const liveRemaining = resolveLiveRemainingSeconds(account, nowMs);
   const countdownLabel = account.supportsAutoWarmup
-    ? formatCountdown(account.remainingSeconds)
+    ? formatCountdown(liveRemaining)
     : t.fixedWeeklyBadge;
   const showCountdownInBadge =
     account.supportsAutoWarmup &&
-    countdownLabel !== "--" &&
-    !(account.status === "exhausted_waiting" && (account.remainingSeconds ?? 0) <= 0);
+    account.status !== "ready_idle" &&
+    liveRemaining !== null &&
+    liveRemaining > 0 &&
+    countdownLabel !== "--";
   const statusText = showCountdownInBadge
     ? `${t[STATUS_MSG_KEY[account.status]]} · ${countdownLabel}`
     : t[STATUS_MSG_KEY[account.status]];
+
+  const localizedTier = localizeBackendText(account.planTier, locale);
+  const localizedCircuitReason = localizeBackendText(account.circuitReason, locale);
+  const localizedBlockReason = localizeBackendText(account.autoBlockReason, locale);
 
   const fallback5h = makeFallbackBucket("fallback-5h", "5h", account.remainingPercent);
   const fallbackWeekly = makeFallbackBucket("fallback-wk", "weekly", account.weeklyRemainingPercent);
@@ -240,8 +254,8 @@ export function AccountCard({
               {account.alias}
             </span>
           )}
-          {account.planTier ? (
-            <span className="tier-badge">{account.planTier}</span>
+          {localizedTier ? (
+            <span className="tier-badge">{localizedTier}</span>
           ) : (
             <span
               className="tier-badge pending"
@@ -386,7 +400,7 @@ export function AccountCard({
 
       {account.circuitBroken ? (
         <div className="card-inline-alert danger" role="alert">
-          <span>{account.circuitReason ?? "Circuit breaker active"}</span>
+          <span>{localizedCircuitReason ?? t.defaultCircuitReason}</span>
           <button
             type="button"
             className="pill-btn compact"
@@ -398,8 +412,8 @@ export function AccountCard({
         </div>
       ) : null}
 
-      {showWarnAlert ? (
-        <div className="card-inline-alert warn">{account.autoBlockReason}</div>
+      {showWarnAlert && localizedBlockReason ? (
+        <div className="card-inline-alert warn">{localizedBlockReason}</div>
       ) : null}
 
       {account.quotaGroups.length > 0 ? (
@@ -410,6 +424,7 @@ export function AccountCard({
               group={group}
               accent={accent}
               locale={locale}
+              nowMs={nowMs}
             />
           ))}
         </div>
@@ -424,6 +439,7 @@ export function AccountCard({
               bucket={fallback5h}
               accent={accent}
               locale={locale}
+              nowMs={nowMs}
             />
             <QuotaBucketMeter
               label={t.remainingWeeklyShort}
@@ -431,6 +447,7 @@ export function AccountCard({
               isWeekly
               accent={accent}
               locale={locale}
+              nowMs={nowMs}
             />
           </div>
         </div>

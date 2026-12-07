@@ -1,5 +1,26 @@
-import type { Locale } from "./i18n";
+import { MESSAGES, type Locale } from "./i18n";
 import type { StrategyTemplate, StrategyTemplateRecord, TriggerMode } from "../types";
+
+const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+export function isValidHhmm(value: string): boolean {
+  return HHMM_RE.test(value.trim());
+}
+
+export function parseValidHhmmList(raw: string): { valid: string[]; invalid: string[] } {
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (isValidHhmm(trimmed)) {
+      valid.push(trimmed);
+    } else {
+      invalid.push(trimmed);
+    }
+  }
+  return { valid, invalid };
+}
 
 export function formatRuleSummary(
   rule: {
@@ -48,12 +69,21 @@ export function formatRuleSummary(
     : `Auto rolling · ${windowLabel} · ${dayStr} · Prompt "${rule.promptText || "."}"`;
 }
 
+const BUILTIN_NAME_KEY: Record<string, keyof (typeof MESSAGES)["zh"]> = {
+  "preset:workday_prewarm": "tplWorkday",
+  "preset:always_rolling": "tplAlways",
+  "preset:scheduled_times": "tplScheduled",
+  "preset:notify_only": "tplNotifyOnly",
+};
+
 export function resolveTemplateDisplayName(
   templateId: string | null,
   templates: StrategyTemplateRecord[],
   locale: Locale,
 ): string {
   if (templateId) {
+    const builtinKey = BUILTIN_NAME_KEY[templateId];
+    if (builtinKey) return MESSAGES[locale][builtinKey];
     const matched = templates.find((t) => t.id === templateId);
     if (matched) return matched.name;
   }

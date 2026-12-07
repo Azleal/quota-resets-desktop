@@ -59,15 +59,29 @@ export function AccountsPage({
               </tr>
             </thead>
             <tbody>
-              {accounts.map((acc) => {
-                const meta = PROVIDER_META_MAP[acc.providerId];
-                const accent = theme === "light" ? meta.accentLight : meta.accentDark;
-                const wsLeaf =
-                  acc.workspaceDir?.split(/[/\\]/).filter(Boolean).pop() ??
-                  acc.isolationDir.split(/[/\\]/).filter(Boolean).pop();
-                const fullWorkspace = acc.workspaceDir ?? acc.isolationDir;
-                const tplName = resolveTemplateDisplayName(acc.templateId, templates, locale);
-                const tplText = `${tplName} (${acc.activeStartHhmm}–${acc.activeEndHhmm})`;
+              {accounts.length === 0 ? (
+                <tr>
+                  <td colSpan={6}>
+                    <p className="hint-text" style={{ margin: "12px 0" }}>
+                      {t.emptyAccountsHint}
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                accounts.map((acc) => {
+                  const meta = PROVIDER_META_MAP[acc.providerId];
+                  const accent = theme === "light" ? meta.accentLight : meta.accentDark;
+                  const wsLeaf =
+                    acc.workspaceDir?.split(/[/\\]/).filter(Boolean).pop() ??
+                    acc.isolationDir.split(/[/\\]/).filter(Boolean).pop();
+                  const fullWorkspace = acc.workspaceDir ?? acc.isolationDir;
+                  const tplName = resolveTemplateDisplayName(acc.templateId, templates, locale);
+                  const tplText =
+                    acc.template === "notify_only" || acc.triggerMode === "manual"
+                      ? tplName
+                      : acc.template === "scheduled_times" || acc.triggerMode === "scheduled"
+                        ? `${tplName} (${acc.scheduledTimes.join(", ") || "--"})`
+                        : `${tplName} (${acc.activeStartHhmm}–${acc.activeEndHhmm})`;
 
                 return (
                   <tr key={acc.id}>
@@ -115,8 +129,9 @@ export function AccountsPage({
                       </div>
                     </td>
                   </tr>
-                );
-              })}
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

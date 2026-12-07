@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AccountCard } from "../components/AccountCard";
 import { AccountReorderList } from "../components/AccountReorderList";
 import { ProviderIcon } from "../components/ProviderIcon";
+import { useNowTick } from "../lib/countdown";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_LIST, PROVIDER_META_MAP } from "../lib/providers";
 import type { AccountView, DashboardSnapshot, ProviderId, TriggerMode } from "../types";
@@ -64,6 +65,7 @@ export function OverviewPage({
 
   const activeMeta = PROVIDER_META_MAP[activeVendor];
   const visibleAccounts = snapshot.accounts.filter((a) => a.providerId === activeVendor);
+  const nowMs = useNowTick(visibleAccounts.length > 0 && !isReordering);
   const visibleIdSet = new Set(visibleAccounts.map((a) => a.id));
   const selectedVisibleIds = selectedIds.filter((id) => visibleIdSet.has(id));
   const allVisibleSelected =
@@ -169,7 +171,7 @@ export function OverviewPage({
       </header>
 
       <div className="overview-toolbar">
-        <div className="vendor-tabs" role="tablist" aria-label="Vendors">
+        <div className="vendor-tabs" role="tablist" aria-label={t.vendorsTablistLabel}>
           {PROVIDER_META_LIST.map((p) => {
             const count = snapshot.accounts.filter((a) => a.providerId === p.id).length;
             const accent = snapshot.settings.theme === "light" ? p.accentLight : p.accentDark;
@@ -323,6 +325,7 @@ export function OverviewPage({
                 account={acc}
                 locale={locale}
                 theme={snapshot.settings.theme}
+                nowMs={nowMs}
                 busyAction={busyAccounts[acc.id] ?? null}
                 selectionMode={isSelecting}
                 selected={selectedVisibleIds.includes(acc.id)}

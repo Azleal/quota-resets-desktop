@@ -1,4 +1,4 @@
-import { MESSAGES, type Locale } from "../lib/i18n";
+import { MESSAGES, formatBytes, type Locale } from "../lib/i18n";
 import type { AppUpdateState } from "../lib/updater";
 
 export interface UpdateModalProps {
@@ -8,10 +8,6 @@ export interface UpdateModalProps {
   onRelaunch: () => void;
   onOpenReleases: () => void;
   onClose: () => void;
-}
-
-function formatBytesMb(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function UpdateModal({
@@ -28,7 +24,10 @@ export function UpdateModal({
 
   const isDownloading = updateState.status === "downloading";
   const isReady = updateState.status === "ready_to_restart";
-  const pct = updateState.progressPct ?? 0;
+  const hasKnownTotal = Boolean(
+    updateState.totalBytes && updateState.totalBytes > 0 && updateState.progressPct !== null,
+  );
+  const pct = hasKnownTotal ? Math.min(100, Math.max(0, updateState.progressPct ?? 0)) : null;
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t.updateModalTitle}>
@@ -64,18 +63,29 @@ export function UpdateModal({
                   ? locale === "zh"
                     ? "安装包校验完成，重启即可生效"
                     : "Update verified and ready to install"
-                  : locale === "zh"
-                    ? `正在下载更新包... ${pct}%`
-                    : `Downloading update... ${pct}%`}
+                  : pct !== null
+                    ? locale === "zh"
+                      ? `正在下载更新包... ${pct}%`
+                      : `Downloading update... ${pct}%`
+                    : locale === "zh"
+                      ? `正在下载更新包... (${formatBytes(updateState.downloadedBytes)})`
+                      : `Downloading update... (${formatBytes(updateState.downloadedBytes)})`}
               </span>
               {updateState.totalBytes ? (
                 <span className="table-sub-muted tabular">
-                  {formatBytesMb(updateState.downloadedBytes)} / {formatBytesMb(updateState.totalBytes)}
+                  {formatBytes(updateState.downloadedBytes)} / {formatBytes(updateState.totalBytes)}
+                </span>
+              ) : isDownloading && updateState.downloadedBytes > 0 ? (
+                <span className="table-sub-muted tabular">
+                  {formatBytes(updateState.downloadedBytes)}
                 </span>
               ) : null}
             </div>
             <div className="update-progress-track" aria-hidden="true">
-              <div className="update-progress-fill" style={{ width: `${isReady ? 100 : pct}%` }} />
+              <div
+                className={`update-progress-fill ${!isReady && pct === null ? "indeterminate" : ""}`}
+                style={{ width: isReady ? "100%" : pct !== null ? `${pct}%` : "42%" }}
+              />
             </div>
           </div>
         ) : null}

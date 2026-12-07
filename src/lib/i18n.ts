@@ -53,6 +53,16 @@ const ZH = {
   emailPending: "待登录读取",
   tierPending: "待识别",
   tierPendingHint: "完成授权探测后自动识别订阅档位",
+  grokResetOnlyLabel: "仅官网 Reset 提醒",
+  loadingDashboard: "正在加载 Quota Resets...",
+  defaultCircuitReason: "已触发异常熔断保护",
+  vendorsTablistLabel: "厂商分类",
+  authPtyBadge: "独立授权终端",
+  authReconnectBtn: "重新连接终端",
+  authClosedRetryHint: "授权终端已关闭且探测未通过，请点击“重新连接终端”重新登录。",
+  keepPausedLabel: "保持账号暂停状态（不自动触发）",
+  invalidHhmmErr: "定时触发点格式无效，请使用 00:00–23:59 (HH:MM)",
+  invalidProbeIntervalErr: "探测间隔必须为 30–3600 的整数秒",
   accountEmailLabel: "登录账号",
   workspaceLabel: "工作区",
   tierUnknownLabel: "隔离环境",
@@ -151,6 +161,16 @@ const EN: Record<MsgKey, string> = {
   emailPending: "Pending login",
   tierPending: "Auto",
   tierPendingHint: "Plan tier is detected automatically after login & /usage probe",
+  grokResetOnlyLabel: "Official Reset Notice Only",
+  loadingDashboard: "Loading Quota Resets...",
+  defaultCircuitReason: "Circuit breaker active",
+  vendorsTablistLabel: "Vendors",
+  authPtyBadge: "Auth-Only PTY",
+  authReconnectBtn: "Reconnect PTY",
+  authClosedRetryHint: "Auth terminal closed and verification failed. Click Reconnect PTY to sign in again.",
+  keepPausedLabel: "Keep account paused (skip auto warmup)",
+  invalidHhmmErr: "Invalid scheduled time slot; use 00:00–23:59 (HH:MM)",
+  invalidProbeIntervalErr: "Probe interval must be an integer between 30 and 3600 seconds",
   accountEmailLabel: "Account",
   workspaceLabel: "Workspace",
   tierUnknownLabel: "Isolated Profile",
@@ -198,7 +218,8 @@ export const MESSAGES: Record<Locale, Record<MsgKey, string>> = { zh: ZH, en: EN
 
 export function formatCountdown(seconds: number | null): string {
   if (seconds === null || seconds < 0) return "--";
-  if (seconds === 0) return "0m";
+  if (seconds === 0) return "0s";
+  if (seconds < 60) return `${seconds}s`;
   const mins = Math.floor(seconds / 60);
   const h = Math.floor(mins / 60);
   const m = mins % 60;
@@ -206,4 +227,77 @@ export function formatCountdown(seconds: number | null): string {
   if (d > 0) return `${d}d ${h % 24}h ${m}m`;
   if (h > 0) return `${h}h ${m}m`;
   return `${m}m`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function localizeOutcome(outcome: string, locale: Locale): string {
+  if (locale === "en") {
+    switch (outcome) {
+      case "ok":
+        return "OK";
+      case "warn":
+        return "Warn";
+      case "error":
+        return "Error";
+      case "skipped":
+        return "Skipped";
+      default:
+        return outcome;
+    }
+  }
+  switch (outcome) {
+    case "ok":
+      return "成功";
+    case "warn":
+      return "警告";
+    case "error":
+      return "失败";
+    case "skipped":
+      return "已跳过";
+    default:
+      return outcome;
+  }
+}
+
+export function localizeBackendText(text: string | null, locale: Locale): string | null {
+  if (!text || locale === "zh") return text;
+  if (text === "策略限制：仅工作日激活（当前周末休眠中）") {
+    return "Policy: weekdays only (paused on weekend)";
+  }
+  const activeHoursMatch = /^策略限制：当前不在活跃时段\s+(.+)$/.exec(text);
+  if (activeHoursMatch) {
+    return `Policy: outside active hours ${activeHoursMatch[1]}`;
+  }
+  if (text === "定时模式：等待下一个 HH:MM 触发点") {
+    return "Scheduled mode: waiting for next HH:MM slot";
+  }
+  if (text === "全局处于手动或暂停模式") {
+    return "Global mode is manual or paused";
+  }
+  if (text === "当前账号处于手动/暂停模式") {
+    return "Account mode is manual or paused";
+  }
+  if (text === "CLI 需要重新授权登录") {
+    return "CLI requires re-authentication";
+  }
+  if (text === "仍处于官方限流中，已熔断等待下次 Reset") {
+    return "Official rate limit active; circuit broken until next reset";
+  }
+  const tierMatch = /^(\d+)\s*个模型分档池$/.exec(text);
+  if (tierMatch) {
+    return `${tierMatch[1]} Model Tiers`;
+  }
+  const execErrMatch = /^CLI 执行异常，已熔断停机:\s*(.+)$/.exec(text);
+  if (execErrMatch) {
+    return `CLI error; circuit breaker tripped: ${execErrMatch[1]}`;
+  }
+  if (text === "测试通知已发送成功") {
+    return "Webhook test notification sent";
+  }
+  return text;
 }

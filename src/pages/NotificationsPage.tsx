@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { MESSAGES, type Locale } from "../lib/i18n";
+import { MESSAGES, formatBytes, localizeBackendText, type Locale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { INITIAL_UPDATE_STATE, type AppUpdateState } from "../lib/updater";
 import type { AppSettings, DashboardSnapshot } from "../types";
@@ -35,18 +35,23 @@ export function NotificationsPage({
   const t = MESSAGES[locale];
   const [section, setSection] = useState<SettingsSection>("alerts");
   const [appVersion, setAppVersion] = useState("0.1.0");
-  const [probeIntervalSeconds, setProbeIntervalSeconds] = useState(
-    snapshot.settings.probeIntervalSeconds,
+  const [probeIntervalInput, setProbeIntervalInput] = useState(
+    String(snapshot.settings.probeIntervalSeconds),
   );
   const [osNotifications, setOsNotifications] = useState(snapshot.settings.osNotifications);
   const [webhookUrl, setWebhookUrl] = useState(snapshot.settings.webhookUrl);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [prefError, setPrefError] = useState<string | null>(null);
 
   useEffect(() => {
-    setProbeIntervalSeconds(snapshot.settings.probeIntervalSeconds);
+    setProbeIntervalInput(String(snapshot.settings.probeIntervalSeconds));
     setOsNotifications(snapshot.settings.osNotifications);
     setWebhookUrl(snapshot.settings.webhookUrl);
-  }, [snapshot.settings]);
+  }, [
+    snapshot.settings.probeIntervalSeconds,
+    snapshot.settings.osNotifications,
+    snapshot.settings.webhookUrl,
+  ]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -59,10 +64,19 @@ export function NotificationsPage({
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    const parsedInterval = Number(probeIntervalInput.trim());
+    if (
+      !Number.isInteger(parsedInterval) ||
+      parsedInterval < 30 ||
+      parsedInterval > 3600
+    ) {
+      setFeedback(t.invalidProbeIntervalErr);
+      return;
+    }
     try {
       await onUpdateSettings({
         ...snapshot.settings,
-        probeIntervalSeconds,
+        probeIntervalSeconds: parsedInterval,
         osNotifications,
         webhookUrl,
       });
@@ -75,17 +89,30 @@ export function NotificationsPage({
   async function handleTest() {
     try {
       const res = await onTestWebhook(webhookUrl);
-      setFeedback(res);
+      setFeedback(localizeBackendText(res, locale) ?? res);
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback(localizeBackendText(msg, locale) ?? msg);
+    }
+  }
+
+  async function handleQuickPreference(patch: Partial<AppSettings>) {
+    setPrefError(null);
+    try {
+      await onUpdateSettings({
+        ...snapshot.settings,
+        ...patch,
+      });
+    } catch (err) {
+      setPrefError(err instanceof Error ? err.message : String(err));
     }
   }
 
   const subtitleText =
     section === "alerts"
       ? locale === "zh"
-        ? "额度实时数据由本地官方 CLI `/usage` 探针直接获取；官网公告仅在后台低频（每 15 分钟）内置兜底。"
-        : "Quotas are probed directly via local official CLI `/usage`; official reset notices run silently as a low-frequency fallback."
+        ? "额度实时数据由本地官方 CLI /usage 探针直接获取；官网公告仅在后台低频（每 15 分钟）内置兜底。"
+        : "Quotas are probed directly via local official CLI /usage; official reset notices run silently as a low-frequency fallback."
       : section === "preferences"
         ? locale === "zh"
           ? "调整界面主题与显示语言。"
@@ -173,7 +200,9 @@ export function NotificationsPage({
                   {updateState.status === "checking"
                     ? t.checkingUpdateBtn
                     : updateState.status === "downloading"
-                      ? `${t.downloadingUpdateBtn} ${updateState.progressPct ?? 0}%`
+                      ? updateState.totalBytes && updateState.progressPct !== null
+                        ? `${t.downloadingUpdateBtn} ${updateState.progressPct}%`
+                        : `${t.downloadingUpdateBtn} (${formatBytes(updateState.downloadedBytes)})`
                       : t.checkUpdateBtn}
                 </button>
               ) : null}
@@ -205,6 +234,11 @@ export function NotificationsPage({
         </div>
       ) : section === "preferences" ? (
         <div className="panel-card settings-pref-card">
+          {prefError ? (
+            <div className="error-box" role="alert" style={{ marginBottom: 12 }}>
+              {prefError}
+            </div>
+          ) : null}
           <div className="settings-pref-row">
             <div>
               <div className="settings-pref-title">
@@ -220,12 +254,7 @@ export function NotificationsPage({
                   key={themeVal}
                   type="button"
                   className={`pill-btn ${snapshot.settings.theme === themeVal ? "active" : ""}`}
-                  onClick={() =>
-                    void onUpdateSettings({
-                      ...snapshot.settings,
-                      theme: themeVal,
-                    })
-                  }
+                  onClick={() => void handleQuickPreference({ theme: themeVal })}
                 >
                   {themeVal === "dark"
                     ? locale === "zh"
@@ -259,12 +288,7 @@ export function NotificationsPage({
                   key={locVal}
                   type="button"
                   className={`pill-btn ${snapshot.settings.locale === locVal ? "active" : ""}`}
-                  onClick={() =>
-                    void onUpdateSettings({
-                      ...snapshot.settings,
-                      locale: locVal,
-                    })
-                  }
+                  onClick={() => void handleQuickPreference({ locale: locVal })}
                 >
                   {label}
                 </button>
@@ -273,12 +297,12 @@ export function NotificationsPage({
           </div>
         </div>
       ) : (
-        <form className="panel-card" onSubmit={handleSave}>
+        <form className="panel-card" noValidate onSubmit={(e) => void handleSave(e)}>
           <div className="form-grid">
             <label className="field-label">
               <span>
                 {locale === "zh"
-                  ? "本地 CLI `/usage` 探测间隔（秒，30–3600）"
+                  ? "本地 CLI /usage 探测间隔（秒，30–3600）"
                   : "Local CLI /usage Probe Interval (sec, 30–3600)"}
               </span>
               <input
@@ -286,8 +310,8 @@ export function NotificationsPage({
                 min={30}
                 max={3600}
                 className="field-input"
-                value={probeIntervalSeconds}
-                onChange={(e) => setProbeIntervalSeconds(Number(e.target.value) || 60)}
+                value={probeIntervalInput}
+                onChange={(e) => setProbeIntervalInput(e.target.value)}
               />
             </label>
             <label className="field-label">
@@ -296,7 +320,11 @@ export function NotificationsPage({
                 className="field-input"
                 value={webhookUrl}
                 onChange={(e) => setWebhookUrl(e.target.value)}
-                placeholder="https://api.day.app/<key>/ 或 Slack/Discord Webhook"
+                placeholder={
+                  locale === "zh"
+                    ? "https://api.day.app/<key>/ 或 Slack/Discord Webhook"
+                    : "https://api.day.app/<key>/ or Slack/Discord Webhook"
+                }
               />
             </label>
           </div>

@@ -3,7 +3,7 @@ import { ProviderIcon } from "../components/ProviderIcon";
 import { TemplateModal, type TemplateModalMode } from "../components/TemplateModal";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
-import { formatRuleSummary } from "../lib/templateUtils";
+import { formatRuleSummary, resolveTemplateDisplayName } from "../lib/templateUtils";
 import type { AccountView, StrategyTemplateRecord } from "../types";
 
 export interface TemplatesPageProps {
@@ -110,7 +110,7 @@ export function TemplatesPage({
             <article key={tpl.id} className="panel-card template-card">
               <div className="template-main">
                 <div className="template-title-row">
-                  <strong>{tpl.name}</strong>
+                  <strong>{resolveTemplateDisplayName(tpl.id, templates, locale)}</strong>
                   <span className={`tier-badge ${tpl.builtin ? "pending" : ""}`}>
                     {tpl.builtin
                       ? locale === "zh"
@@ -206,7 +206,9 @@ export function TemplatesPage({
           <div className="modal-card modal-spacious log-detail-modal">
             <div className="modal-head-row">
               <div>
-                <h2 style={{ margin: 0 }}>{detailTarget.name}</h2>
+                <h2 style={{ margin: 0 }}>
+                  {resolveTemplateDisplayName(detailTarget.id, templates, locale)}
+                </h2>
                 <p className="hint-text" style={{ marginTop: 4 }}>
                   {detailTarget.builtin
                     ? locale === "zh"
