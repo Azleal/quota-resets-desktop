@@ -599,12 +599,31 @@ impl DbHandle {
             && !exhausted
             && next_reset_at.is_none()
             && remaining_percent.map(|p| p >= 99.9).unwrap_or(false);
+        let window_duration_minutes: u32 = conn
+            .query_row(
+                "SELECT window_duration_minutes FROM accounts WHERE id = ?1",
+                params![account_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None)
+            .unwrap_or(300);
+        let derived_window_started = next_reset_at.and_then(|iso| {
+            if window_duration_minutes == 0 {
+                return None;
+            }
+            chrono::DateTime::parse_from_rfc3339(iso).ok().map(|dt| {
+                (dt.with_timezone(&Utc) - chrono::Duration::minutes(i64::from(window_duration_minutes)))
+                    .to_rfc3339()
+            })
+        });
         let rows = conn
             .execute(
                 "UPDATE accounts SET
                    exhausted = ?2,
                    remaining_percent = COALESCE(?3, remaining_percent),
                    weekly_remaining_percent = COALESCE(?4, weekly_remaining_percent),
+                   window_started_at = CASE WHEN ?11 = 1 THEN NULL ELSE COALESCE(?12, window_started_at) END,
                    next_reset_at = CASE WHEN ?11 = 1 THEN NULL ELSE COALESCE(?5, next_reset_at) END,
                    session_healthy = ?6,
                    circuit_broken = CASE
@@ -632,6 +651,7 @@ impl DbHandle {
                     plan_tier,
                     groups_json,
                     if clear_stale_reset { 1_i64 } else { 0_i64 },
+                    derived_window_started,
                 ],
             )
             .map_err(|e| format!("record probe result: {e}"))?;

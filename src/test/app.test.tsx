@@ -558,6 +558,15 @@ describe("Quota Resets Desktop UI & Security", () => {
     expect(screen.getByLabelText("Claude and GPT models (Claude Opus 5.5 +1)")).toBeInTheDocument();
     expect(screen.getByText("Unstarted · Ready")).toBeInTheDocument();
 
+    // AGY Work has quotaGroups[0].fiveHour.resetAt="2026-12-06T20:00:00.000Z" (windowStartedAt=null, lastWarmupAt=null):
+    // footer Warmup displays real derived window start time (resetAt - 5h = 15:00Z) rather than "--" or click time
+    const expectedDerivedStart = new Intl.DateTimeFormat("en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(Date.parse("2026-12-06T20:00:00.000Z") - 300 * 60_000));
+    expect(screen.getByText(`Warmup ${expectedDerivedStart}`)).toBeInTheDocument();
+
     const triggerBtns = screen.getAllByRole("button", { name: "Trigger Now" });
     expect(triggerBtns).toHaveLength(1);
     fireEvent.click(triggerBtns[0]!);

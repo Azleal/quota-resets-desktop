@@ -20,8 +20,9 @@ use crate::pulse::{
 };
 use crate::scheduler::{
     evaluate_account_window, evaluate_auto_trigger, format_policy_block_reason,
-    format_usage_summary, is_auto_policy_permitted, parse_rfc3339_utc, should_trigger_after_probe,
-    should_trigger_group_bucket, slugify_group, AutoDecision,
+    format_usage_summary, is_auto_policy_permitted, parse_rfc3339_utc,
+    resolve_warmup_window_timestamps, should_trigger_after_probe, should_trigger_group_bucket,
+    slugify_group, AutoDecision,
 };
 
 const AUTH_FAIL_STREAK_THRESHOLD: u32 = 3;
@@ -478,12 +479,7 @@ impl DesktopEngine {
             Ok((Some(0), stdout, _stderr)) => {
                 let usage = adapter.parse_warmup_usage(&stdout);
                 let now = Utc::now();
-                let started_iso = now.to_rfc3339();
-                let next_iso = if acc.window_duration_minutes > 0 {
-                    Some((now + Duration::minutes(i64::from(acc.window_duration_minutes))).to_rfc3339())
-                } else {
-                    None
-                };
+                let (started_iso, next_iso) = resolve_warmup_window_timestamps(acc, now);
                 self.db
                     .record_warmup_success(&acc.id, &started_iso, next_iso.as_deref())?;
 

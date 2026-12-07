@@ -40,6 +40,26 @@ function makeFallbackBucket(id: string, label: string, pct: number | null): Quot
   return { id, label, remainingPercent: pct, resetAt: null, unstarted: false };
 }
 
+function resolveWindowStartedAt(account: AccountView): string | null {
+  if (!account.supportsAutoWarmup || account.windowDurationMinutes <= 0) {
+    return null;
+  }
+  const durMs = account.windowDurationMinutes * 60_000;
+  if (account.nextResetAt) {
+    const resetMs = Date.parse(account.nextResetAt);
+    if (Number.isFinite(resetMs)) {
+      return new Date(resetMs - durMs).toISOString();
+    }
+  }
+  const groupResets = account.quotaGroups
+    .map((g) => (g.fiveHour?.resetAt ? Date.parse(g.fiveHour.resetAt) : Number.NaN))
+    .filter((ms) => Number.isFinite(ms));
+  if (groupResets.length > 0) {
+    return new Date(Math.min(...groupResets) - durMs).toISOString();
+  }
+  return account.windowStartedAt;
+}
+
 export function AccountCard({
   account,
   locale,
@@ -83,10 +103,11 @@ export function AccountCard({
     }
   }
 
+  const windowStartIso = resolveWindowStartedAt(account);
   const shortProbe = formatShortTime(account.lastProbeAt, locale, false);
   const fullProbe = formatFullTime(account.lastProbeAt, locale);
-  const shortWarmup = formatShortTime(account.lastWarmupAt, locale, false);
-  const fullWarmup = formatFullTime(account.lastWarmupAt, locale);
+  const shortWarmup = formatShortTime(windowStartIso, locale, false);
+  const fullWarmup = formatFullTime(windowStartIso, locale);
   const fullReset = formatFullTime(account.nextResetAt, locale);
 
   const wsLeaf = account.workspaceDir?.split(/[/\\]/).filter(Boolean).pop();
@@ -378,7 +399,13 @@ export function AccountCard({
           {t.lastProbeShort} {shortProbe ?? "--"}
         </span>
         <span aria-hidden="true">·</span>
-        <span data-tooltip={fullWarmup ?? undefined}>
+        <span
+          data-tooltip={
+            fullWarmup
+              ? `${locale === "zh" ? "窗口开始时间" : "Window started"}: ${fullWarmup}`
+              : undefined
+          }
+        >
           {t.lastWarmupShort} {shortWarmup ?? "--"}
         </span>
       </footer>

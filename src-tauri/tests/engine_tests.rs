@@ -20,8 +20,8 @@ use quota_resets_desktop_lib::pulse::{
     sanitize_detail_url, validate_feed_url, PulseSyncOutcome,
 };
 use quota_resets_desktop_lib::scheduler::{
-    evaluate_account_window, evaluate_auto_trigger, should_trigger_after_probe,
-    should_trigger_group_bucket, AutoDecision,
+    evaluate_account_window, evaluate_auto_trigger, resolve_warmup_window_timestamps,
+    should_trigger_after_probe, should_trigger_group_bucket, AutoDecision,
 };
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -813,6 +813,65 @@ async fn live_failure_breaker_unlock_and_token_audit_logs_behave_safely() {
         .find(|a| a.id == "claude-test")
         .unwrap();
     assert_eq!(refreshed.remaining_percent, None);
+
+    // Probe with active future next_reset_at derives real window_started_at = next_reset_at - 5h,
+    // and manual trigger on an already-active cycle preserves real window_started_at instead of overwriting with click time
+    let future_reset = Utc::now() + Duration::hours(4);
+    let expected_start = future_reset - Duration::minutes(300);
+    db.record_probe_result(
+        "claude-test",
+        false,
+        Some(80.0),
+        None,
+        Some(&future_reset.to_rfc3339()),
+        true,
+        &Utc::now().to_rfc3339(),
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let probed_active = db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "claude-test")
+        .unwrap();
+    let parsed_start = chrono::DateTime::parse_from_rfc3339(
+        probed_active.window_started_at.as_deref().unwrap(),
+    )
+    .unwrap()
+    .with_timezone(&Utc);
+    assert!((parsed_start - expected_start).num_seconds().abs() <= 1);
+    let (resolved_start, resolved_next) = resolve_warmup_window_timestamps(&probed_active, Utc::now());
+    let resolved_start_dt = chrono::DateTime::parse_from_rfc3339(&resolved_start)
+        .unwrap()
+        .with_timezone(&Utc);
+    assert!((resolved_start_dt - expected_start).num_seconds().abs() <= 1);
+    assert!(resolved_next.is_some());
+
+    // Probe reporting 100% reset with no future reset clears stale window_started_at too
+    db.record_probe_result(
+        "claude-test",
+        false,
+        Some(100.0),
+        None,
+        None,
+        true,
+        &Utc::now().to_rfc3339(),
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let cleared_reset_acc = db
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == "claude-test")
+        .unwrap();
+    assert_eq!(cleared_reset_acc.window_started_at, None);
+    assert_eq!(cleared_reset_acc.next_reset_at, None);
 
     // Auth circuit breaker auto-clears once probe confirms session_healthy == true
     db.record_circuit_break("claude-test", "CLI 需要重新授权登录", false, false)

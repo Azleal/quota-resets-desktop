@@ -308,3 +308,22 @@ pub fn format_usage_summary(usage: &TokenUsage) -> String {
     }
     parts.join(" · ")
 }
+
+/// 若账号当前仍处于有效活跃周期内（`next_reset_at > now`），保留服务端已开启的真实窗口起止时间；
+/// 仅在未开窗或旧窗口已过期时，按本次触发时刻推导新的周期起止时间。
+pub fn resolve_warmup_window_timestamps(
+    acc: &AccountProfile,
+    now: DateTime<Utc>,
+) -> (String, Option<String>) {
+    if acc.window_duration_minutes == 0 {
+        return (now.to_rfc3339(), None);
+    }
+    let dur = Duration::minutes(i64::from(acc.window_duration_minutes));
+    if let Some(existing_next) = parse_rfc3339_utc(acc.next_reset_at.as_deref()) {
+        if existing_next > now {
+            let real_start = (existing_next - dur).to_rfc3339();
+            return (real_start, Some(existing_next.to_rfc3339()));
+        }
+    }
+    (now.to_rfc3339(), Some((now + dur).to_rfc3339()))
+}
