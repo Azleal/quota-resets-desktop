@@ -157,6 +157,14 @@ export function NotificationsPage({
           onClick={() => setSection("about")}
         >
           {t.navSettingsAbout}
+          {updateState.info &&
+          (updateState.status === "available" ||
+            updateState.status === "downloading" ||
+            updateState.status === "ready_to_restart") ? (
+            <span className="tab-update-badge" aria-label={t.upgradeBtnLabel}>
+              v{updateState.info.version}
+            </span>
+          ) : null}
         </button>
       </div>
 
@@ -167,16 +175,17 @@ export function NotificationsPage({
             <div>
               <div className="settings-pref-title">{t.appName}</div>
               <div className="hint-text">
-                {updateState.status === "available" && updateState.info
+                {updateState.info &&
+                (updateState.status === "available" ||
+                  updateState.status === "downloading" ||
+                  updateState.status === "ready_to_restart")
                   ? locale === "zh"
                     ? `发现新版本 v${updateState.info.version}`
                     : `Update available: v${updateState.info.version}`
-                  : updateState.status === "up_to_date"
-                    ? locale === "zh"
-                      ? `当前已是最新版本 (v${appVersion})`
-                      : `Up to date (v${appVersion})`
-                    : updateState.status === "error" && updateState.error
-                      ? updateState.error
+                    : updateState.status === "up_to_date"
+                      ? locale === "zh"
+                        ? `当前已是最新版本 (v${appVersion})`
+                        : `Up to date (v${appVersion})`
                       : t.appSubtitle}
               </div>
             </div>
@@ -186,7 +195,9 @@ export function NotificationsPage({
                 <button type="button" className="primary-btn compact" onClick={onRelaunchUpdate}>
                   {t.restartToUpdateBtn}
                 </button>
-              ) : updateState.status === "available" && onOpenUpdateModal ? (
+              ) : (updateState.status === "available" ||
+                  (updateState.status === "error" && updateState.info)) &&
+                onOpenUpdateModal ? (
                 <button type="button" className="primary-btn compact" onClick={onOpenUpdateModal}>
                   {t.downloadAndUpdateBtn}
                 </button>
@@ -208,6 +219,79 @@ export function NotificationsPage({
               ) : null}
             </div>
           </div>
+
+          {updateState.error && !updateState.info ? (
+            <div className="error-box" role="alert" style={{ margin: "10px 0" }}>
+              {updateState.error}
+            </div>
+          ) : null}
+
+          {updateState.info &&
+          (updateState.status === "available" ||
+            updateState.status === "downloading" ||
+            updateState.status === "ready_to_restart" ||
+            updateState.status === "error") ? (
+            <div className="about-update-card" role="region" aria-label={t.updateDetailsLabel}>
+              <div className="about-update-head">
+                <div>
+                  <div className="settings-pref-title">
+                    {t.newVersionPrefix}: v{updateState.info.version}
+                  </div>
+                  <div className="hint-text tabular">
+                    {locale === "zh"
+                      ? `当前 v${updateState.info.currentVersion}${updateState.info.date ? ` · 发布于 ${updateState.info.date.slice(0, 10)}` : ""}`
+                      : `Current v${updateState.info.currentVersion}${updateState.info.date ? ` · Released ${updateState.info.date.slice(0, 10)}` : ""}`}
+                  </div>
+                </div>
+                <span className="tier-badge tabular">v{updateState.info.version}</span>
+              </div>
+              {updateState.info.body ? (
+                <div className="log-detail-block" style={{ marginTop: 10 }}>
+                  <div className="log-detail-label">{t.updateDetailsLabel}</div>
+                  <pre className="log-detail-pre update-notes-pre">{updateState.info.body}</pre>
+                </div>
+              ) : null}
+              {updateState.error ? (
+                <div className="error-box" role="alert" style={{ marginTop: 10 }}>
+                  {updateState.error}
+                </div>
+              ) : null}
+              {updateState.status === "downloading" || updateState.status === "ready_to_restart" ? (
+                <div className="update-progress-wrap" style={{ marginTop: 10 }}>
+                  <div className="template-select-head">
+                    <span className="hint-text">
+                      {updateState.status === "ready_to_restart"
+                        ? locale === "zh"
+                          ? "安装包校验完成，重启即可生效"
+                          : "Update verified and ready to install"
+                        : updateState.totalBytes && updateState.progressPct !== null
+                          ? `${t.downloadingUpdateBtn} ${updateState.progressPct}%`
+                          : `${t.downloadingUpdateBtn} (${formatBytes(updateState.downloadedBytes)})`}
+                    </span>
+                    {updateState.totalBytes ? (
+                      <span className="table-sub-muted tabular">
+                        {formatBytes(updateState.downloadedBytes)} /{" "}
+                        {formatBytes(updateState.totalBytes)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="update-progress-track" aria-hidden="true">
+                    <div
+                      className={`update-progress-fill ${updateState.status === "downloading" && !(updateState.totalBytes && updateState.progressPct !== null) ? "indeterminate" : ""}`}
+                      style={{
+                        width:
+                          updateState.status === "ready_to_restart"
+                            ? "100%"
+                            : updateState.totalBytes && updateState.progressPct !== null
+                              ? `${updateState.progressPct}%`
+                              : "42%",
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="settings-pref-row">
             <div>

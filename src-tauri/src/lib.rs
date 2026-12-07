@@ -52,6 +52,7 @@ pub fn run() {
             app.manage(Arc::clone(&engine));
             app.manage(Arc::clone(&pty_mgr));
 
+            tray::setup_app_menu(app.handle(), &engine)?;
             tray::setup_tray(app.handle(), &engine)?;
 
             let app_handle = app.handle().clone();

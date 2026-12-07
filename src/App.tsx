@@ -70,6 +70,8 @@ export function App({ api = desktopApi }: AppProps) {
     }, 3600);
   }
 
+  const activeLocale = snapshot?.settings.locale ?? "en";
+
   const {
     updateState,
     updateModalOpen,
@@ -79,7 +81,7 @@ export function App({ api = desktopApi }: AppProps) {
     handleCheckUpdate,
     handleDownloadAndInstall,
     handleRelaunchUpdate,
-  } = useAppUpdater(api, showToast);
+  } = useAppUpdater(api, activeLocale, showToast);
 
   function commitSnapshot(next: DashboardSnapshot) {
     snapshotEpochRef.current += 1;
@@ -323,6 +325,14 @@ export function App({ api = desktopApi }: AppProps) {
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         locale={locale}
         theme={snapshot.settings.theme}
+        updateState={updateState}
+        onOpenUpdate={() => {
+          if (updateState.status === "ready_to_restart") {
+            void handleRelaunchUpdate();
+            return;
+          }
+          setUpdateModalOpen(true);
+        }}
         onToggleLocale={() =>
           void runGuardedAction(() =>
             handleUpdateSettings({

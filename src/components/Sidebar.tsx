@@ -1,10 +1,12 @@
 import { MESSAGES, type Locale } from "../lib/i18n";
+import type { AppUpdateState } from "../lib/updater";
 import {
   IconChevron,
   IconDashboard,
   IconGear,
   IconList,
   IconSliders,
+  IconUpgrade,
   IconUsers,
 } from "./CardActionIcons";
 
@@ -17,17 +19,19 @@ export interface SidebarProps {
   onToggleCollapse: () => void;
   locale: Locale;
   theme: "dark" | "light";
+  updateState?: AppUpdateState;
+  onOpenUpdate?: () => void;
   onToggleLocale: () => void;
   onToggleTheme: () => void;
   onOpenWebsite: () => void;
 }
 
 const NAV_ITEMS = [
-  { id: "overview", labelKey: "navOverview", icon: IconDashboard, bottom: false },
-  { id: "accounts", labelKey: "navAccounts", icon: IconUsers, bottom: false },
-  { id: "templates", labelKey: "navTemplates", icon: IconSliders, bottom: false },
-  { id: "logs", labelKey: "navLogs", icon: IconList, bottom: false },
-  { id: "settings", labelKey: "navSettings", icon: IconGear, bottom: true },
+  { id: "overview", labelKey: "navOverview", icon: IconDashboard },
+  { id: "accounts", labelKey: "navAccounts", icon: IconUsers },
+  { id: "templates", labelKey: "navTemplates", icon: IconSliders },
+  { id: "logs", labelKey: "navLogs", icon: IconList },
+  { id: "settings", labelKey: "navSettings", icon: IconGear },
 ] as const;
 
 export function Sidebar({
@@ -37,11 +41,23 @@ export function Sidebar({
   onToggleCollapse,
   locale,
   theme,
+  updateState,
+  onOpenUpdate,
   onToggleLocale,
   onToggleTheme,
   onOpenWebsite,
 }: SidebarProps) {
   const t = MESSAGES[locale];
+  const hasUpgrade = Boolean(
+    updateState?.info &&
+      (updateState.status === "available" ||
+        updateState.status === "downloading" ||
+        updateState.status === "ready_to_restart" ||
+        updateState.status === "error"),
+  );
+  const upgradeTooltip = updateState?.info
+    ? `${t.newVersionPrefix} v${updateState.info.version} · ${t.upgradeBadgeTooltip}`
+    : t.upgradeBadgeTooltip;
 
   return (
     <aside
@@ -53,9 +69,34 @@ export function Sidebar({
           <span className="brand-dot" aria-hidden="true" />
           {!collapsed ? (
             <div className="brand-text">
-              <div className="brand-name">{t.appName}</div>
+              <div className="brand-title-row">
+                <div className="brand-name">{t.appName}</div>
+                {hasUpgrade && onOpenUpdate ? (
+                  <button
+                    type="button"
+                    className="brand-upgrade-btn"
+                    aria-label={upgradeTooltip}
+                    data-tooltip={upgradeTooltip}
+                    data-tooltip-pos="bottom"
+                    onClick={onOpenUpdate}
+                  >
+                    <IconUpgrade size={14} />
+                  </button>
+                ) : null}
+              </div>
               <div className="brand-sub">{t.appSubtitle}</div>
             </div>
+          ) : hasUpgrade && onOpenUpdate ? (
+            <button
+              type="button"
+              className="brand-upgrade-btn"
+              aria-label={upgradeTooltip}
+              data-tooltip={upgradeTooltip}
+              data-tooltip-align="left"
+              onClick={onOpenUpdate}
+            >
+              <IconUpgrade size={14} />
+            </button>
           ) : null}
         </div>
         <button
@@ -72,13 +113,13 @@ export function Sidebar({
       </div>
 
       <nav className="sidebar-nav">
-        {NAV_ITEMS.map(({ id, labelKey, icon: Icon, bottom }) => {
+        {NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
           const label = t[labelKey];
           return (
             <button
               key={id}
               type="button"
-              className={`nav-item ${bottom ? "nav-item-bottom" : ""} ${activeTab === id ? "active" : ""}`}
+              className={`nav-item ${activeTab === id ? "active" : ""}`}
               aria-current={activeTab === id ? "page" : undefined}
               aria-label={label}
               data-tooltip={collapsed ? label : undefined}

@@ -104,6 +104,11 @@ const ZH = {
   downloadingUpdateBtn: "下载中...",
   restartToUpdateBtn: "立即重启生效",
   openReleasesBtn: "GitHub Releases ↗",
+  upgradeBadgeTooltip: "发现新版本，点击即可升级",
+  upgradeBtnLabel: "有新版本可升级",
+  newVersionPrefix: "发现新版本",
+  updateDetailsLabel: "升级版本信息",
+  upToDateToast: "当前已是最新版本",
 } as const;
 
 export type MsgKey = keyof typeof ZH;
@@ -212,6 +217,11 @@ const EN: Record<MsgKey, string> = {
   downloadingUpdateBtn: "Downloading...",
   restartToUpdateBtn: "Restart Now",
   openReleasesBtn: "GitHub Releases ↗",
+  upgradeBadgeTooltip: "Update available — click to upgrade",
+  upgradeBtnLabel: "Upgrade available",
+  newVersionPrefix: "New Version Available",
+  updateDetailsLabel: "Update Details",
+  upToDateToast: "Already on the latest version",
 };
 
 export const MESSAGES: Record<Locale, Record<MsgKey, string>> = { zh: ZH, en: EN };

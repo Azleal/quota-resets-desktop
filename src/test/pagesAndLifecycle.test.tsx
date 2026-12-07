@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { useAppUpdater } from "../lib/useAppUpdater";
 import { NotificationsPage } from "../pages/NotificationsPage";
 import { makeMockApi, makeSnapshot } from "./fixtures";
 
@@ -18,9 +19,12 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Global Active" }));
     expect(await screen.findByText("Settings DB locked")).toBeInTheDocument();
 
-    // Settings navigation is last in sidebar
+    // Settings navigation sits directly below Audit Logs (consecutive flow, no bottom push class)
     const navButtons = Array.from(document.querySelectorAll(".sidebar-nav > .nav-item"));
+    expect(navButtons[navButtons.length - 2]).toHaveTextContent("Audit Logs");
     expect(navButtons[navButtons.length - 1]).toHaveTextContent("Settings");
+    expect(navButtons[navButtons.length - 1]).not.toHaveClass("nav-item-bottom");
+    expect(document.querySelector(".brand-upgrade-btn")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const probeInput = screen.getByLabelText(/Local CLI \/usage Probe Interval/i);
@@ -63,6 +67,13 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
       expect(api.openExternalUrl).toHaveBeenCalledWith("https://quota-resets.com");
     });
 
+    (api.checkAppUpdate as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error("Release feed unreachable"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+    expect(await within(screen.getByRole("main")).findAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Release feed unreachable");
+
     fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
     expect(await screen.findByText(/Up to date \(v0\.1\.0\)/)).toBeInTheDocument();
 
@@ -82,10 +93,53 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
     const updateDialog = await screen.findByRole("dialog", { name: "Software Update" });
     expect(within(updateDialog).getByText("New Version Available: v0.2.0")).toBeInTheDocument();
-    fireEvent.click(within(updateDialog).getByRole("button", { name: "Download & Install" }));
-    fireEvent.click(await within(updateDialog).findByRole("button", { name: "Restart Now" }));
-    expect(api.relaunchApp).toHaveBeenCalled();
+
+    // Closing modal preserves upgrade icon next to Quota Resets + version details inside About tab
     fireEvent.click(within(updateDialog).getByRole("button", { name: "Later" }));
+    const upgradeBtn = document.querySelector<HTMLButtonElement>(".brand-upgrade-btn");
+    expect(upgradeBtn).toBeInTheDocument();
+
+    const aboutRegion = screen.getByRole("region", { name: "Update Details" });
+    expect(within(aboutRegion).getByText(/Released 2026-12-07/)).toBeInTheDocument();
+    expect(within(aboutRegion).getByText("Added cross-platform updater")).toBeInTheDocument();
+
+    // Clicking sidebar upgrade icon re-opens upgrade flow directly
+    fireEvent.click(upgradeBtn!);
+    const reopenedDialog = await screen.findByRole("dialog", { name: "Software Update" });
+
+    // Error during download keeps About card error alert (without duplicate) + retry Download & Install button
+    downloadFn.mockRejectedValueOnce(new Error("Download checksum mismatch"));
+    fireEvent.click(within(reopenedDialog).getByRole("button", { name: "Download & Install" }));
+    expect(await within(reopenedDialog).findByRole("alert")).toHaveTextContent(
+      "Download checksum mismatch",
+    );
+    fireEvent.click(within(reopenedDialog).getByRole("button", { name: "Later" }));
+    expect(within(aboutRegion).getByRole("alert")).toHaveTextContent("Download checksum mismatch");
+    expect(within(screen.getByRole("main")).getAllByText("Download checksum mismatch")).toHaveLength(1);
+
+    // Retry with deferred download so we also test menu check / re-entrancy while downloading
+    let finishDeferredDownload!: () => void;
+    downloadFn.mockImplementationOnce(
+      async (onProgress?: (pct: number | null, d: number, t: number | null) => void) => {
+        onProgress?.(50, 5_000_000, 10_000_000);
+        await new Promise<void>((resolve) => {
+          finishDeferredDownload = resolve;
+        });
+      },
+    );
+    fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Download & Install" }));
+    const retryDialog = await screen.findByRole("dialog", { name: "Software Update" });
+    fireEvent.click(within(retryDialog).getByRole("button", { name: "Download & Install" }));
+    expect(await within(retryDialog).findByText("Downloading update... 50%")).toBeInTheDocument();
+
+    finishDeferredDownload();
+    fireEvent.click(await within(retryDialog).findByRole("button", { name: "Restart Now" }));
+    expect(api.relaunchApp).toHaveBeenCalled();
+
+    // Clicking sidebar upgrade icon while ready_to_restart invokes relaunch directly without losing state
+    fireEvent.click(upgradeBtn!);
+    expect(api.relaunchApp).toHaveBeenCalledTimes(2);
+    fireEvent.click(within(retryDialog).getByRole("button", { name: "Later" }));
 
     // Audit Logs: localized outcome, two-decimal remainingPct, category tabs, two-step clear
     fireEvent.click(screen.getByRole("button", { name: "Audit Logs" }));
@@ -147,5 +201,55 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
       );
     });
     expect(intervalInput.value).toBe("120");
+  });
+
+  it("prevents synchronous re-entrant checks and preserves active downloading state on menu update check", async () => {
+    const api = makeMockApi();
+    let finishDownload!: () => void;
+    (api.checkAppUpdate as ReturnType<typeof vi.fn>).mockResolvedValue({
+      version: "0.2.0",
+      currentVersion: "0.1.0",
+      downloadAndInstall: vi.fn(
+        async (onProgress?: (pct: number | null, d: number, t: number | null) => void) => {
+          onProgress?.(40, 4_000_000, 10_000_000);
+          await new Promise<void>((resolve) => {
+            finishDownload = resolve;
+          });
+        },
+      ),
+    });
+
+    const { result } = renderHook(() => useAppUpdater(api, "en", vi.fn()));
+
+    // Synchronous duplicate check invocations trigger only once
+    await act(async () => {
+      const p1 = result.current.handleCheckUpdate(true);
+      const p2 = result.current.handleCheckUpdate(true);
+      await Promise.all([p1, p2]);
+    });
+    expect(api.checkAppUpdate).toHaveBeenCalledTimes(1);
+    expect(result.current.updateState.status).toBe("available");
+
+    // Start download -> close modal -> menu check re-opens modal without clearing downloading progress
+    let dlPromise!: Promise<void>;
+    act(() => {
+      dlPromise = result.current.handleDownloadAndInstall();
+    });
+    expect(result.current.updateState.status).toBe("downloading");
+    act(() => {
+      result.current.setUpdateModalOpen(false);
+    });
+    await act(async () => {
+      await result.current.handleCheckUpdate(true);
+    });
+    expect(api.checkAppUpdate).toHaveBeenCalledTimes(1);
+    expect(result.current.updateState.status).toBe("downloading");
+    expect(result.current.updateModalOpen).toBe(true);
+
+    await act(async () => {
+      finishDownload();
+      await dlPromise;
+    });
+    expect(result.current.updateState.status).toBe("ready_to_restart");
   });
 });

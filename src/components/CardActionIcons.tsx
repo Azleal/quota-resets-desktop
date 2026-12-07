@@ -160,3 +160,23 @@ export function IconChevron({
     </svg>
   );
 }
+
+export function IconUpgrade({ size = 14, className }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 10.8V5.2M5.5 7.6L8 5.1l2.5 2.5" />
+    </svg>
+  );
+}
