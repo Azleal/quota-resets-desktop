@@ -1,28 +1,31 @@
-# Changelog
+# 更新日志（Changelog）
 
-All notable changes to **Quota Resets** are documented in this file.
-
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+本文件记录 **Quota Resets** 各正式版本的变更内容，**仅在发布 `v*` Tag 时更新两个版本之间的变更**。
 
 ## [0.1.0] - 2026-12-07
 
-First public release of **Quota Resets** — cross-platform desktop client built with **Tauri v2**, **Rust**, and **React / TypeScript**.
+**Quota Resets** 首个公开版本（基于 **Tauri v2 + Rust + React/TypeScript** 构建的跨平台桌面客户端）。
 
-### Added
+### 新增功能
 
-- **Multi-Account Physical Isolation (Zero Credential Custody)**:
-  - Isolated runtime profiles and workspaces per account via vendor-native boundaries (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, isolated Antigravity profile/AppData directories).
-  - Supports **Claude Code**, **OpenAI Codex**, **Google Antigravity (AGY)**, and **xAI Grok** (notify-only), with interactive in-app PTY terminal (`xterm.js`) for isolated CLI OAuth sign-in.
-- **Accurate Quota Probing & Window Tracking**:
-  - Interactive VT100/CSI terminal screen buffer (`VtScreen`) for reliable `/usage` TUI parsing without ANSI incremental redraw glitches.
-  - Preserves two-decimal quota precision across 5-hour and weekly buckets, detects unstarted windows, auto-fills account email and plan tier, and immediately refreshes balances after manual or scheduled activations.
-  - Marks depleted weekly quotas (`<= 0.50%`) cleanly and retains `Exhausted · Waiting Reset` countdowns until `/usage` confirms recovery.
-- **Strategy Templates & Automated Guardrails**:
-  - Editable built-in strategy templates (`Workday Prewarm`, `Always Rolling`, `Scheduled Times`, `Notify Only`) plus custom templates with reset-to-default and linked-account sync.
-  - SQLite-backed per-cycle idempotency locks, empty sandbox execution, lowest-cost warmup model defaults, and fail-closed auth/rate-limit circuit breakers.
-- **Desktop Dashboard, Tray & Persistence**:
-  - Vendor-tabbed overview with official brand marks, category batch pause/resume, smooth drag-and-drop account reordering, system tray quick mode switcher, dark/light theme, and EN/ZH UI.
-  - Dual SQLite + persistent JSONL audit log (`audit-logs.jsonl`) with token usage and cost summaries, native OS notifications, and SSRF-guarded webhook alerts.
-- **Signed Auto-Updater & 6-Target Release Pipeline**:
-  - Signed updates via Tauri Updater + Minisign with silent startup checks, non-blocking update banner, progress modal, restart-to-apply, and GitHub Releases fallback.
-  - Cross-platform builds for macOS (`aarch64`, `x86_64`, `universal`), Windows (`x86_64`, `i686`), and Linux (`x86_64`).
+- **多账号物理隔离与免密托管**
+  - 支持 **Google Antigravity (AGY)**、**OpenAI Codex**、**xAI Grok**（仅到期通知）与 **Claude Code**，同一厂商可并行管理多个独立账号槽位。
+  - 通过官方环境变量与独立隔离目录（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、独立 AGY Profile / Workspace）物理隔离登录状态，软件本体不读取、解析或存储任何 Token、Cookie 或私钥。
+  - 内置独立隔离 `xterm.js` PTY 终端，用于唤起官方 CLI 完成账号登录与会话验证。
+
+- **实时 `/usage` 额度探测与精准周期管理**
+  - 内置 VT100/CSI 虚拟终端屏幕缓冲（`VtScreen`），消除交互式 TUI 局部光标重绘造成的百分比跳变与残帧误差。
+  - 全链路保留 **两位小数** 额度百分比精度，自动识别账号邮箱、订阅档位与多模型组（5h / 周额度），支持未开窗检测、窗口真实起止时间推算，并在手动或自动激活后立即复探刷新列表百分比。
+  - 当周额度 `<= 0.50%` 或 5h 额度用尽时自动标红展示并持续保持「已耗尽 · 等待 Reset」状态与后台 `/usage` 探测，直至服务端确认额度真正恢复。
+
+- **策略模板与安全护栏**
+  - 内置 4 套可编辑且支持恢复默认的策略模板（`全天候滚动（推荐）`、`工作时段预热`、`每日固定时刻触发`、`仅通知不发消息`），支持自定义模板并一键同步绑定账号。
+  - 配备空白沙盒目录执行、低开销预热模型锁定、SQLite 单周期幂等锁以及鉴权失败 / 限流 Fail-Closed 自动熔断。
+
+- **总览看板、系统托盘与持久化日志**
+  - 分厂商 Tab 总览看板（支持批量暂停/恢复与平滑拖拽排序）、菜单栏/系统托盘模式快速切换、浅色/深色主题与中英文双语切换。
+  - 数据库与本地 JSONL 文件（`audit-logs.jsonl`）双写审计日志，支持分类过滤、明细查看、Token 统计、系统原生通知及 SSRF 防护的自定义 Webhook。
+
+- **签名自动更新与六平台构建发布**
+  - 集成基于 GitHub Releases 与 Minisign 签名的自动更新机制（启动静默检查、顶部非阻塞提示、设置 → 关于手动检查与下载进度重启安装）。
+  - 支持 **macOS**（Apple Silicon / Intel / Universal）、**Windows**（64 位 / 32 位）与 **Linux 桌面版** 自动构建发布。

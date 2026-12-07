@@ -29,7 +29,7 @@ const BUILTIN_PRESETS: &[BuiltinPreset] = &[
     },
     BuiltinPreset {
         id: "preset:workday_prewarm",
-        name: "工作时段预热（07:30–21:30）",
+        name: "工作时段预热",
         base: StrategyTemplate::WorkdayPrewarm,
         mode: TriggerMode::Auto,
         start: "07:30",
@@ -147,6 +147,15 @@ pub fn migrate_and_seed_templates(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("seed template {}: {e}", p.id))?;
     }
+
+    // 清理早期内置“工作时段预热”名称里写死的默认时段后缀，避免用户修改起止时间后名称仍误导展示
+    let _ = conn.execute(
+        "UPDATE strategy_templates
+            SET name = '工作时段预热'
+          WHERE id = 'preset:workday_prewarm'
+            AND name IN ('工作时段预热（07:30–21:30）', '工作日早间预热（07:30–21:30）')",
+        [],
+    );
 
     let backfilled: Option<String> = conn
         .query_row(

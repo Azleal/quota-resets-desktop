@@ -498,8 +498,20 @@ describe("Quota Resets UI & Security", () => {
     const api = makeMockApi();
     render(<App api={api} />);
 
-    // Initial vendor tab opens Claude Code (first vendor with configured accounts) without an "All Vendors" tab
+    // Initial vendor tab opens Google Antigravity (first active vendor in PROVIDER_META_LIST) without "All Vendors"
+    expect(await screen.findByText("AGY Work")).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /All Vendors/i })).not.toBeInTheDocument();
+    const vendorTabs = screen.getAllByRole("tab");
+    expect(vendorTabs.map((tab) => tab.textContent?.replace(/\d+$/, "").trim())).toEqual([
+      "Google Antigravity",
+      "OpenAI Codex",
+      "xAI Grok",
+      "Claude Code",
+    ]);
+    expect(screen.queryByText("Claude Main")).not.toBeInTheDocument();
+
+    // Switch to Claude Code tab to verify card details, inline rename, PTY auth & breaker
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
     expect(await screen.findByText("Claude Main")).toBeInTheDocument();
     expect(screen.getAllByText(/alice@example\.com/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Claude Max").length).toBeGreaterThanOrEqual(1);

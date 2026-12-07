@@ -14,15 +14,15 @@ export interface ProviderUiMeta {
 
 export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
   {
-    id: "claude",
-    displayName: "Claude Code",
-    vendorName: "Anthropic",
-    accentDark: "#e08b6d",
-    accentLight: "#d97757",
-    isolationVarLabel: "CLAUDE_CONFIG_DIR",
-    suggestedIsolationPrefix: "~/.quota-resets-desktop/profiles/claude/",
+    id: "agy",
+    displayName: "Google Antigravity",
+    vendorName: "Google DeepMind",
+    accentDark: "#a78bfa",
+    accentLight: "#7c3aed",
+    isolationVarLabel: "Isolated HOME / Workspace",
+    suggestedIsolationPrefix: "~/.quota-resets-desktop/profiles/agy/",
     supportsAutoWarmup: true,
-    detailUrl: "https://quota-resets.com/providers/claude",
+    detailUrl: "https://quota-resets.com/providers/agy",
   },
   {
     id: "codex",
@@ -36,17 +36,6 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     detailUrl: "https://quota-resets.com/providers/codex",
   },
   {
-    id: "agy",
-    displayName: "Google Antigravity",
-    vendorName: "Google DeepMind",
-    accentDark: "#a78bfa",
-    accentLight: "#7c3aed",
-    isolationVarLabel: "Isolated HOME / Workspace",
-    suggestedIsolationPrefix: "~/.quota-resets-desktop/profiles/agy/",
-    supportsAutoWarmup: true,
-    detailUrl: "https://quota-resets.com/providers/agy",
-  },
-  {
     id: "grok",
     displayName: "xAI Grok",
     vendorName: "xAI",
@@ -57,11 +46,19 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     supportsAutoWarmup: false,
     detailUrl: "https://quota-resets.com/providers/grok",
   },
+  {
+    id: "claude",
+    displayName: "Claude Code",
+    vendorName: "Anthropic",
+    accentDark: "#e08b6d",
+    accentLight: "#d97757",
+    isolationVarLabel: "CLAUDE_CONFIG_DIR",
+    suggestedIsolationPrefix: "~/.quota-resets-desktop/profiles/claude/",
+    supportsAutoWarmup: true,
+    detailUrl: "https://quota-resets.com/providers/claude",
+  },
 ];
 
-export const PROVIDER_META_MAP: Record<ProviderId, ProviderUiMeta> = {
-  claude: PROVIDER_META_LIST[0]!,
-  codex: PROVIDER_META_LIST[1]!,
-  agy: PROVIDER_META_LIST[2]!,
-  grok: PROVIDER_META_LIST[3]!,
-};
+export const PROVIDER_META_MAP: Record<ProviderId, ProviderUiMeta> = Object.fromEntries(
+  PROVIDER_META_LIST.map((meta) => [meta.id, meta]),
+) as Record<ProviderId, ProviderUiMeta>;

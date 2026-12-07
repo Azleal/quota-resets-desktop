@@ -20,3 +20,4 @@
 - **文件行数上限**：`.rs` / `.ts` / `.js` <= 800 行（建议 <= 500）；`.tsx` <= 600 行（建议 <= 400）。
 - **多厂商差异化适配器模式**：每个厂商实现统一的 `ProviderAdapter` trait（`claude`、`codex`、`agy`、`grok` 等），严禁把多厂商差异硬编码成巨型 `if-else`；例如 `grok` 属于固定周池自动重置，强制配置为只通知不发唤醒消息。
 - **静态门禁与测试**：每次变更须通过 `tsc --noEmit`、`eslint .`、`pnpm test`、`cargo test` 与 `cargo check`。
+- **更新日志维护**：`CHANGELOG.md` 统一使用中文编写，仅在准备发布 `v*` Tag 时补充相邻两个版本之间的变更，日常提交不零散改动。

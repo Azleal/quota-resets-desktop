@@ -28,6 +28,45 @@ Website & official global reset tracker: [https://quota-resets.com](https://quot
 - **Signed Releases & Auto-Updater**:
   - Prebuilt installers and signed updater bundles for **macOS** (Apple Silicon, Intel, Universal), **Windows** (`x64`, `x86`), and **Linux** (`x86_64` AppImage/deb/rpm) via [GitHub Releases](https://github.com/Azleal/quota-resets-desktop/releases).
 
+## Usage
+
+### 1. Install & Prepare Official CLIs
+
+- Download the installer for your OS from [GitHub Releases](https://github.com/Azleal/quota-resets-desktop/releases) (or build locally from source under [Development](#development)).
+- Make sure the official CLI for the vendors you plan to manage is installed and available on your `PATH` (for example `claude`, `codex`, or `agy`).
+- **xAI Grok** does not rely on a local CLI warmup command; it operates in **Notify Only** mode via official reset schedules from `quota-resets.com`.
+
+### 2. Add & Authenticate Isolated Accounts
+
+1. Open **Overview** (or **Accounts**) and click **+ Add Account**.
+2. Choose a vendor (**Google Antigravity**, **OpenAI Codex**, **xAI Grok**, or **Claude Code**), enter a short alias (up to 24 chars), and select a strategy template.
+   - Each account automatically receives its own isolated profile directory and clean sandbox working directory — existing credentials outside the app are never read or overwritten.
+3. Click the **Key (Auth Login)** button on the account card to open the built-in isolated terminal and complete OAuth sign-in, then click **Verify & Finish**.
+   - Once verified, the app runs `/usage` inside that isolated environment to detect your account email, plan tier, and per-model quota buckets.
+
+### 3. Configure Strategy Templates
+
+Go to **Strategy Templates** to inspect, edit, duplicate, or create scheduling strategies:
+
+- **Always Rolling**: Triggers immediately whenever a rolling window expires (`ready_idle`) or resets to full capacity (`100.00%`).
+- **Workday Pre-warm**: Restricts auto-activation to your configured active hours and weekdays (default `07:30–21:30`; editable anytime, with one-click **Reset Default**).
+- **Scheduled Times**: Triggers once per configured daily `HH:MM` checkpoint.
+- **Notify Only**: Probes usage and sends reset alerts without automatically sending prompts.
+
+When saving edits to a template, keep **Sync bound accounts** enabled to push updated schedules immediately to every linked account (paused accounts remain paused).
+
+### 4. Monitor Quotas, Manual Trigger & Batch Control
+
+- **Vendor Tabs (`Google Antigravity` · `OpenAI Codex` · `xAI Grok` · `Claude Code`)**: View real-time 5-hour & weekly remaining percentages (two-decimal precision), estimated reset countdowns, and window start times.
+- **Manual Activation / Refresh**: Click **Refresh** on a card to probe `/usage` on demand, or **Trigger Now** when outside automatic policy windows; quota balances automatically re-probe and update right after activation.
+- **Depleted Quotas**: When weekly remaining quota falls to `<= 0.50%` (or 5h quota is depleted), the meter turns red and keeps **Exhausted · Waiting Reset** while read-only `/usage` probes keep checking until recovery.
+- **Batch Manage & Reorder**: Use **Batch Select** to click cards and batch **Pause** / **Resume** accounts, or click **Reorder** to drag cards into your preferred order.
+
+### 5. Audit Logs, Notifications & Auto-Updates
+
+- **Audit Logs**: View every `/usage` probe, warmup trigger, auth event, token count, and cost record; logs persist across restarts in SQLite + `audit-logs.jsonl` (clickable **Open Log Folder**).
+- **Settings**: Configure probe intervals (`30–3600s`), OS desktop notifications, optional webhooks (`https://`), EN/ZH language, dark/light theme, and **About → Check for Updates** for signed in-app upgrades.
+
 ## Development
 
 ### Prerequisites

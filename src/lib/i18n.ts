@@ -73,7 +73,7 @@ const ZH = {
   zeroCustodyNote:
     "安全承诺：软件仅记录账号别名与隔离目录路径，由本地官方 CLI 自行维护授权与会话刷新，绝不读取或存储您的私钥、Cookie 或明文 Token。",
   noLogsYet: "暂无执行日志。",
-  tplWorkday: "工作日早间预热（07:30–21:30）",
+  tplWorkday: "工作时段预热",
   tplAlways: "全天候即刻滚动（推荐）",
   tplScheduled: "每日固定时刻触发",
   tplNotifyOnly: "仅通知不发消息",
@@ -171,7 +171,7 @@ const EN: Record<MsgKey, string> = {
   zeroCustodyNote:
     "Zero Credential Custody: Only aliases and isolated directory paths are stored. Official CLIs handle OAuth & sessions locally without exposing private keys or cookies.",
   noLogsYet: "No audit logs recorded yet.",
-  tplWorkday: "Workday Pre-warm (07:30–21:30)",
+  tplWorkday: "Workday Pre-warm",
   tplAlways: "Always Rolling (24/7 Recommended)",
   tplScheduled: "Fixed Daily Times",
   tplNotifyOnly: "Notify Only",

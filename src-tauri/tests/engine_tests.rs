@@ -1369,9 +1369,34 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
         .into_iter()
         .find(|t| t.id == "preset:workday_prewarm")
         .unwrap();
+    assert_eq!(restored_workday.name, "工作时段预热");
     assert!(!restored_workday.modified);
     assert_eq!(restored_workday.active_start_hhmm, "07:30");
     assert_eq!(restored_workday.active_end_hhmm, "21:30");
+
+    // Existing DB still holding legacy hardcoded range in preset name automatically drops "(07:30–21:30)" on open
+    {
+        let legacy_tmp = tempfile::tempdir().unwrap();
+        let legacy_path = legacy_tmp.path().join("legacy-tpl.db");
+        let _ = DbHandle::open_file(&legacy_path).unwrap();
+        let raw_conn = rusqlite::Connection::open(&legacy_path).unwrap();
+        raw_conn
+            .execute(
+                "UPDATE strategy_templates SET name = '工作时段预热（07:30–21:30）' WHERE id = 'preset:workday_prewarm'",
+                [],
+            )
+            .unwrap();
+        drop(raw_conn);
+        let migrated_db = DbHandle::open_file(&legacy_path).unwrap();
+        let migrated_workday = migrated_db
+            .list_templates()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == "preset:workday_prewarm")
+            .unwrap();
+        assert_eq!(migrated_workday.name, "工作时段预热");
+        assert!(!migrated_workday.modified);
+    }
     let accounts_after_reset = clear_db.list_accounts().unwrap();
     let b1_after = accounts_after_reset.iter().find(|a| a.id == "b1").unwrap();
     let b2_after = accounts_after_reset.iter().find(|a| a.id == "b2").unwrap();
