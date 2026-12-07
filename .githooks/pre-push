@@ -1,0 +1,12 @@
+#!/bin/sh
+# Git pre-push hook: 推送前执行全仓工程门禁、TS/Lint/Vitest 与 Cargo Clippy/Test 套件
+set -e
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+echo "🚀 [pre-push] 执行全仓工程门禁与前后端测试验证..."
+
+python3 "$REPO_ROOT/tools/check_invariants.py" --with-desktop
+
+if [ -d "$REPO_ROOT/tests" ]; then
+    (cd "$REPO_ROOT" && python3 -m unittest discover -s tests -p "test_*.py")
+fi
