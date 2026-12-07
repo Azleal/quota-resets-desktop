@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::cli_runner::resolve_cli_program;
+use crate::cli_runner::{kill_process_tree, resolve_cli_program};
 use crate::models::AccountProfile;
 use crate::providers::isolation::LEAKY_HOST_AGENT_ENVS;
 use crate::providers::{get_adapter, CliInvocation};
@@ -41,6 +41,8 @@ struct AuthPtySession {
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    pid: Option<u32>,
+    exit_signal: Arc<(Mutex<bool>, Condvar)>,
 }
 
 /// 严格限定的官方 CLI 登录/重新授权 PTY 管理器（不提供通用 Shell，仅拉起厂商登录子命令）。
@@ -166,10 +168,14 @@ impl AuthPtyManager {
             .take_writer()
             .map_err(|e| format!("take pty writer failed: {e}"))?;
 
+        let child_pid = child.process_id();
+        let exit_signal = Arc::new((Mutex::new(false), Condvar::new()));
         let session = Arc::new(AuthPtySession {
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
             killer: Mutex::new(killer),
+            pid: child_pid,
+            exit_signal: Arc::clone(&exit_signal),
         });
 
         {
@@ -229,6 +235,13 @@ impl AuthPtyManager {
             if exit_code.is_none() {
                 let _ = child.kill();
                 exit_code = child.wait().ok().map(|s| s.exit_code() as i32);
+            }
+            {
+                let (lock, cvar) = &*exit_signal;
+                if let Ok(mut done) = lock.lock() {
+                    *done = true;
+                    cvar.notify_all();
+                }
             }
 
             if let Ok(mut map) = sessions_ref.lock() {
@@ -310,8 +323,15 @@ impl AuthPtyManager {
             map.remove(account_id)
         };
         if let Some(session) = removed {
+            kill_process_tree(session.pid);
             if let Ok(mut killer) = session.killer.lock() {
                 let _ = killer.kill();
+            }
+            let (lock, cvar) = &*session.exit_signal;
+            if let Ok(guard) = lock.lock() {
+                if !*guard {
+                    let _ = cvar.wait_timeout(guard, Duration::from_millis(600));
+                }
             }
         }
         Ok(())
@@ -325,6 +345,7 @@ impl AuthPtyManager {
             map.drain().map(|(_, s)| s).collect()
         };
         for session in drained {
+            kill_process_tree(session.pid);
             if let Ok(mut killer) = session.killer.lock() {
                 let _ = killer.kill();
             }
@@ -638,6 +659,8 @@ pub fn run_pty_slash_probe(
         std::thread::sleep(Duration::from_millis(120));
     }
 
+    let probe_pid = child.process_id();
+    kill_process_tree(probe_pid);
     let _ = child.kill();
     let exit_code = child.wait().ok().map(|s| s.exit_code() as i32);
     let out_screen = settled_screen.unwrap_or_else(|| {

@@ -68,7 +68,10 @@ pub fn run() {
 
                 loop {
                     tokio::time::sleep(Duration::from_secs(15)).await;
-                    let settings = loop_engine.db.get_settings().unwrap_or_default();
+                    let Ok(settings) = loop_engine.db.get_settings() else {
+                        // Fail-Closed: 读取配置失败时跳过本轮自动调度/探测，绝不静默回退为 Auto
+                        continue;
+                    };
 
                     if last_sched.elapsed().as_secs() >= 30 {
                         let _ = loop_engine.run_scheduler_tick(&app_handle).await;

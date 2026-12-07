@@ -30,14 +30,12 @@ pub fn evaluate_account_window(account: &AccountProfile, now: DateTime<Utc>) -> 
         };
     }
 
-    if !account.exhausted
-        && !account.quota_groups.is_empty()
-        && account
-            .quota_groups
-            .iter()
-            .filter_map(|g| g.five_hour.as_ref())
-            .all(|b| b.unstarted)
-    {
+    let mut five_hours = account
+        .quota_groups
+        .iter()
+        .filter_map(|g| g.five_hour.as_ref())
+        .peekable();
+    if !account.exhausted && five_hours.peek().is_some() && five_hours.all(|b| b.unstarted) {
         return WindowEval {
             status: WindowStatus::ReadyIdle,
             remaining_seconds: None,
@@ -45,7 +43,8 @@ pub fn evaluate_account_window(account: &AccountProfile, now: DateTime<Utc>) -> 
     }
 
     let explicit_next = parse_rfc3339_utc(account.next_reset_at.as_deref());
-    let started = parse_rfc3339_utc(account.window_started_at.as_deref());
+    let started = parse_rfc3339_utc(account.window_started_at.as_deref())
+        .filter(|s| *s <= now + Duration::minutes(1));
     let computed_next = explicit_next.or_else(|| {
         started.map(|s| s + Duration::minutes(i64::from(account.window_duration_minutes)))
     });
@@ -68,9 +67,9 @@ pub fn evaluate_account_window(account: &AccountProfile, now: DateTime<Utc>) -> 
             remaining_seconds: Some(rem.max(0)),
         };
     }
+    let grace = Duration::seconds(UNSTARTED_RESET_GRACE_SECS);
     if rem <= 0
-        || (rem <= UNSTARTED_RESET_GRACE_SECS
-            && account.remaining_percent.is_some_and(|p| p >= 99.99))
+        || (next_at <= now + grace && account.remaining_percent.is_some_and(|p| p >= 99.99))
     {
         return WindowEval {
             status: WindowStatus::ReadyIdle,
@@ -115,14 +114,18 @@ pub fn is_within_hhmm_range(now_time: NaiveTime, start_raw: &str, end_raw: &str)
 }
 
 pub fn matching_scheduled_slot(account: &AccountProfile, local_dt: NaiveDateTime) -> Option<String> {
-    let now_time = local_dt.time();
+    let today = local_dt.date();
+    let yesterday = today - Duration::days(1);
     for slot in &account.scheduled_times {
         let Some(target) = parse_hhmm(slot) else {
             continue;
         };
-        let diff_secs = (now_time - target).num_seconds();
-        if (0..=300).contains(&diff_secs) {
-            return Some(format!("{}:{}", local_dt.format("%Y-%m-%d"), slot.trim()));
+        for date in [today, yesterday] {
+            let candidate = date.and_time(target);
+            let diff_secs = (local_dt - candidate).num_seconds();
+            if (0..=300).contains(&diff_secs) {
+                return Some(format!("{}:{}", date.format("%Y-%m-%d"), slot.trim()));
+            }
         }
     }
     None
@@ -276,7 +279,7 @@ pub fn should_trigger_group_bucket(
     }
     let curr_reset = parse_rfc3339_utc(curr.reset_at.as_deref());
     let has_future_reset = curr_reset
-        .map(|dt| (dt - now).num_seconds() > UNSTARTED_RESET_GRACE_SECS)
+        .map(|dt| dt > now + Duration::seconds(UNSTARTED_RESET_GRACE_SECS))
         .unwrap_or(false);
     if !has_future_reset {
         return true;
@@ -334,8 +337,8 @@ pub fn format_usage_summary(usage: &TokenUsage) -> String {
     parts.join(" · ")
 }
 
-/// 若账号当前仍处于有效活跃周期内（`next_reset_at > now`），保留服务端已开启的真实窗口起止时间；
-/// 仅在未开窗或旧窗口已过期时，按本次触发时刻推导新的周期起止时间。
+/// 若账号当前仍处于有效活跃周期内（`next_reset_at > now + 30s`），保留服务端已开启的真实窗口起止时间；
+/// 若未开窗、旧窗口已过期、或距到期不足 30s（按未开窗立即激活），按本次触发时刻推导新的周期起止时间。
 pub fn resolve_warmup_window_timestamps(
     acc: &AccountProfile,
     now: DateTime<Utc>,
@@ -345,7 +348,7 @@ pub fn resolve_warmup_window_timestamps(
     }
     let dur = Duration::minutes(i64::from(acc.window_duration_minutes));
     if let Some(existing_next) = parse_rfc3339_utc(acc.next_reset_at.as_deref()) {
-        if existing_next > now {
+        if existing_next > now + Duration::seconds(UNSTARTED_RESET_GRACE_SECS) {
             let real_start = (existing_next - dur).to_rfc3339();
             return (real_start, Some(existing_next.to_rfc3339()));
         }

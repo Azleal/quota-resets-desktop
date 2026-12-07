@@ -71,7 +71,7 @@ pub fn write_all_entries(path: &Path, entries: &[AuditLogEntry]) -> Result<(), S
 /// - 若首次启用日志文件（文件不存在或为空），把库内已有历史导出至日志文件；
 /// - 若库内记录少于文件记录（例如曾被旧版本截断或换库），从日志文件补全回数据库，确保重启不丢历史。
 pub fn hydrate_and_sync(
-    conn: &Connection,
+    conn: &mut Connection,
     log_path: &Path,
     db_rows_asc: Vec<AuditLogEntry>,
 ) -> Result<(), String> {
@@ -86,14 +86,15 @@ pub fn hydrate_and_sync(
         return Ok(());
     }
 
-    // 找出日志文件有但 SQLite 没有的早期/缺失记录并补插回库（避免重启丢失或旧版 LIMIT 300 清理过的记录在库中缺失）
-    let min_db_id = db_rows_asc.first().map(|r| r.id);
+    let db_ids: std::collections::HashSet<i64> = db_rows_asc.iter().map(|r| r.id).collect();
     let max_file_id = file_rows.iter().map(|r| r.id).max().unwrap_or(0);
 
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("hydrate audit logs tx: {e}"))?;
     for entry in &file_rows {
-        let missing_in_db = min_db_id.map(|min_id| entry.id < min_id).unwrap_or(true);
-        if missing_in_db {
-            let _ = conn.execute(
+        if !db_ids.contains(&entry.id) {
+            tx.execute(
                 "INSERT OR IGNORE INTO audit_logs (
                    id, created_at, account_id, provider_id, action, outcome, message,
                    sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
@@ -114,9 +115,11 @@ pub fn hydrate_and_sync(
                     entry.remaining_percent,
                     entry.duration_ms,
                 ],
-            );
+            )
+            .map_err(|e| format!("hydrate audit log row {}: {e}", entry.id))?;
         }
     }
+    tx.commit().map_err(|e| format!("commit hydrate audit logs: {e}"))?;
 
     // 将库内新于日志文件最大 ID 的记录追加写入日志文件
     for entry in &db_rows_asc {
@@ -146,21 +149,24 @@ pub fn map_audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLogEntry>
     })
 }
 
-pub fn sync_on_startup(conn: &Connection, log_path: &Path) -> Result<(), String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, created_at, account_id, provider_id, action, outcome, message,
-                    sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
-             FROM audit_logs ORDER BY id ASC",
-        )
-        .map_err(|e| format!("prepare sync logs: {e}"))?;
-    let rows = stmt
-        .query_map([], map_audit_row)
-        .map_err(|e| format!("query sync logs: {e}"))?;
-    let mut list = Vec::new();
-    for item in rows {
-        list.push(item.map_err(|e| format!("read sync log: {e}"))?);
-    }
+pub fn sync_on_startup(conn: &mut Connection, log_path: &Path) -> Result<(), String> {
+    let list = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, created_at, account_id, provider_id, action, outcome, message,
+                        sent_prompt, input_tokens, output_tokens, total_tokens, cost_usd, remaining_percent, duration_ms
+                 FROM audit_logs ORDER BY id ASC",
+            )
+            .map_err(|e| format!("prepare sync logs: {e}"))?;
+        let rows = stmt
+            .query_map([], map_audit_row)
+            .map_err(|e| format!("query sync logs: {e}"))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| format!("read sync log: {e}"))?);
+        }
+        out
+    };
     hydrate_and_sync(conn, log_path, list)
 }
 
@@ -210,17 +216,19 @@ pub fn list_balanced_logs(conn: &Connection, limit: usize) -> Result<Vec<AuditLo
     Ok(out)
 }
 
-pub fn clear_logs(conn: &Connection, log_path: Option<&Path>, scope: &str) -> Result<usize, String> {
+pub fn clear_logs(conn: &mut Connection, log_path: Option<&Path>, scope: &str) -> Result<usize, String> {
+    let tx = conn.transaction().map_err(|e| format!("clear logs tx: {e}"))?;
     let deleted = match scope {
-        "probe" => conn.execute("DELETE FROM audit_logs WHERE action = 'probe'", []),
-        "operations" => conn.execute("DELETE FROM audit_logs WHERE action != 'probe'", []),
-        _ => conn.execute("DELETE FROM audit_logs", []),
+        "probe" => tx.execute("DELETE FROM audit_logs WHERE action = 'probe'", []),
+        "operations" => tx.execute("DELETE FROM audit_logs WHERE action != 'probe'", []),
+        _ => tx.execute("DELETE FROM audit_logs", []),
     }
     .map_err(|e| format!("clear logs: {e}"))?;
     if let Some(lp) = log_path {
         if scope == "all" {
             write_all_entries(lp, &[])?;
-        } else if let Ok(existing) = read_entries(lp) {
+        } else {
+            let existing = read_entries(lp)?;
             let kept: Vec<AuditLogEntry> = existing
                 .into_iter()
                 .filter(|e| match scope {
@@ -232,5 +240,6 @@ pub fn clear_logs(conn: &Connection, log_path: Option<&Path>, scope: &str) -> Re
             write_all_entries(lp, &kept)?;
         }
     }
+    tx.commit().map_err(|e| format!("commit clear logs: {e}"))?;
     Ok(deleted)
 }

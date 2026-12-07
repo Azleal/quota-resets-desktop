@@ -11,16 +11,27 @@ pub const LEAKY_HOST_AGENT_ENVS: &[&str] = &[
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_CUSTOM_OAUTH_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
     "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
     "CODEX_HOME",
     "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_ORGANIZATION",
     "CODEX_API_KEY",
     "ANTIGRAVITY_APP_DATA_DIR",
     "ANTIGRAVITY_GEMINI_DIR",
     "ANTIGRAVITY_CONVERSATION_ID",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
     "ORCA_CLAUDE_INJECTED_CONFIG_DIR",
     "ORCA_CLAUDE_USER_CONFIG_DIR",
     "ORCA_CODEX_HOME",
@@ -33,6 +44,10 @@ const FORBIDDEN_SYSTEM_PREFIXES: &[&str] = &[
     "/bin",
     "/sbin",
     "/etc",
+    "/root",
+    "/proc",
+    "/sys",
+    "/dev",
     "/private/etc",
     "/var/db",
     "/var/root",
@@ -40,42 +55,62 @@ const FORBIDDEN_SYSTEM_PREFIXES: &[&str] = &[
     "/private/var/root",
     "c:/windows",
     "c:/program files",
+    "c:/program files (x86)",
+    "c:/programdata",
 ];
 
-pub fn expand_tilde_str(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest.replace('\\', "/"));
-        }
-    } else if trimmed == "~" {
-        if let Some(home) = dirs::home_dir() {
-            return home;
-        }
-    }
-    PathBuf::from(trimmed)
+pub fn normalize_isolation_cmp(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
 }
 
-/// 校验用户配置的隔离目录路径，拒绝相对路径、`..` 穿越、空字节与敏感系统路径。
-pub fn validate_profile_dir(raw: &str) -> Result<Option<PathBuf>, String> {
+pub fn expand_tilde_str(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        let home = dirs::home_dir()
+            .ok_or_else(|| "Cannot resolve home directory for '~/...' path".to_string())?;
+        return Ok(home.join(rest.replace('\\', "/")));
+    } else if trimmed == "~" {
+        let home = dirs::home_dir()
+            .ok_or_else(|| "Cannot resolve home directory for '~'".to_string())?;
+        return Ok(home);
     }
-    if trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
-        return Err("Isolation directory contains invalid control characters".to_string());
-    }
-    let has_tilde = trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\");
-    let expanded = expand_tilde_str(trimmed);
-    if !has_tilde && !expanded.is_absolute() {
-        return Err("Isolation directory must be an absolute path or start with ~/".to_string());
-    }
-    for comp in expanded.components() {
-        if matches!(comp, Component::ParentDir) {
-            return Err("Isolation directory cannot contain '..' segments".to_string());
+    Ok(PathBuf::from(trimmed))
+}
+
+fn lexical_normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
         }
     }
-    let normalized = expanded.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    out
+}
+
+fn normalize_for_path_check(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let stripped = raw
+        .strip_prefix("//?/")
+        .or_else(|| raw.strip_prefix("//./"))
+        .unwrap_or(&raw);
+    let collapsed: String = stripped
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    let prefix = if stripped.starts_with('/') { "/" } else { "" };
+    if collapsed.is_empty() && prefix == "/" {
+        "/".to_string()
+    } else {
+        format!("{prefix}{collapsed}").to_ascii_lowercase()
+    }
+}
+
+fn check_forbidden_normalized_path(normalized: &str, check_exact_target: bool) -> Result<(), String> {
     let is_win_drive_root = {
         let bytes = normalized.as_bytes();
         bytes.len() <= 3
@@ -85,14 +120,90 @@ pub fn validate_profile_dir(raw: &str) -> Result<Option<PathBuf>, String> {
             && (bytes.len() == 2 || bytes[2] == b'/')
     };
     if normalized == "/" || is_win_drive_root {
-        return Err("Isolation directory cannot be filesystem root".to_string());
+        if check_exact_target {
+            return Err("Isolation directory cannot be filesystem root".to_string());
+        }
+        return Ok(());
+    }
+    if check_exact_target && matches!(normalized, "/var" | "/private/var" | "/tmp" | "/private/tmp") {
+        return Err("Isolation directory cannot target system temp/var root".to_string());
     }
     for prefix in FORBIDDEN_SYSTEM_PREFIXES {
         if normalized == *prefix || normalized.starts_with(&format!("{prefix}/")) {
             return Err("Isolation directory cannot target system directories".to_string());
         }
     }
-    Ok(Some(expanded))
+    if let Some(home) = dirs::home_dir() {
+        let norm_home = normalize_for_path_check(&home);
+        if check_exact_target && normalized == norm_home {
+            return Err("Isolation directory cannot be the user home directory".to_string());
+        }
+        for sub in [".claude", ".codex", ".gemini", ".config", ".local/share"] {
+            let host_cli_dir = format!("{norm_home}/{sub}");
+            if normalized == host_cli_dir || normalized.starts_with(&format!("{host_cli_dir}/")) {
+                return Err(
+                    "Isolation directory cannot reuse host global CLI configuration directories"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 校验用户配置的隔离目录路径，拒绝相对路径、`..` 穿越、软链穿越、宿主默认配置目录与敏感系统路径。
+pub fn validate_profile_dir(raw: &str) -> Result<Option<PathBuf>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
+        return Err("Isolation directory contains invalid control characters".to_string());
+    }
+    let expanded = lexical_normalize_path(&expand_tilde_str(trimmed)?);
+    if !expanded.is_absolute() {
+        return Err("Isolation directory must be an absolute path or start with ~/".to_string());
+    }
+    for comp in expanded.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err("Isolation directory cannot contain '..' segments".to_string());
+        }
+    }
+    let normalized = normalize_for_path_check(&expanded);
+    check_forbidden_normalized_path(&normalized, true)?;
+
+    let mut prefix = PathBuf::new();
+    for comp in expanded.components() {
+        prefix.push(comp.as_os_str());
+        let is_os_root_alias = prefix == Path::new("/var") || prefix == Path::new("/tmp");
+        if !is_os_root_alias {
+            if let Ok(meta) = std::fs::symlink_metadata(&prefix) {
+                if meta.file_type().is_symlink() {
+                    return Err("Isolation directory path cannot traverse symbolic links".to_string());
+                }
+            }
+        }
+    }
+    let mut probe_anc = Some(expanded.as_path());
+    while let Some(anc) = probe_anc {
+        if anc.exists() {
+            let canon = std::fs::canonicalize(anc)
+                .map_err(|e| format!("canonicalize isolation ancestor: {e}"))?;
+            check_forbidden_normalized_path(&normalize_for_path_check(&canon), anc == expanded.as_path())?;
+            break;
+        }
+        probe_anc = anc.parent();
+    }
+
+    let cleaned_str = expanded
+        .to_string_lossy()
+        .trim_end_matches(['/', '\\'])
+        .to_string();
+    Ok(Some(PathBuf::from(if cleaned_str.is_empty() {
+        expanded.to_string_lossy().into_owned()
+    } else {
+        cleaned_str
+    })))
 }
 
 #[cfg(unix)]
@@ -153,6 +264,7 @@ pub fn ensure_account_isolation_paths(
             .join(format!("{}-{}", provider.as_str(), generate_random_dir_token()));
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("create isolation profile dir '{}': {e}", dir.display()))?;
+        apply_private_dir_permissions(&dir)?;
         dir
     };
 
@@ -164,6 +276,7 @@ pub fn ensure_account_isolation_paths(
         let dir = sandbox_root.join(format!("{}-{}", provider.as_str(), generate_random_dir_token()));
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("create workspace sandbox dir '{}': {e}", dir.display()))?;
+        apply_private_dir_permissions(&dir)?;
         dir
     };
 
@@ -219,11 +332,24 @@ pub fn ensure_empty_sandbox_dir(base_sandbox_root: &Path, account_id: &str) -> R
     Ok(dir)
 }
 
+fn apply_private_dir_permissions(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("set 0700 permissions on '{}': {e}", dir.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
 pub fn ensure_profile_dir_exists(raw: &str) -> Result<Option<PathBuf>, String> {
     let Some(expanded) = validate_profile_dir(raw)? else {
         return Ok(None);
     };
     std::fs::create_dir_all(&expanded)
         .map_err(|e| format!("create isolation profile dir '{}': {e}", expanded.display()))?;
+    apply_private_dir_permissions(&expanded)?;
     Ok(Some(expanded))
 }

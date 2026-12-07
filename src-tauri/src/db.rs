@@ -37,6 +37,8 @@ impl DbHandle {
             std::fs::create_dir_all(parent).map_err(|e| format!("create db parent: {e}"))?;
         }
         let conn = Connection::open(path).map_err(|e| format!("open sqlite: {e}"))?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
+            .map_err(|e| format!("configure sqlite pragmas: {e}"))?;
         let log_path = path.parent().map(|p| p.join("logs").join("audit-logs.jsonl"));
         let handle = Self {
             conn: Mutex::new(conn),
@@ -57,67 +59,8 @@ impl DbHandle {
     /// 为历史未配置独立隔离目录或随机工作区的 CLI 账号自动补全唯一隔离路径；
     /// 若此前 `isolation_dir` 为空（曾落入系统默认全局 HOME），同步重置受串号污染的缓存态，提示在各自独立环境重新授权。
     pub fn backfill_missing_isolation(&self, app_data_root: &Path) -> Result<(), String> {
-        let accounts = self.list_accounts()?;
-        let sandbox_root = app_data_root.join("sandbox");
-        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        for acc in accounts {
-            if acc.provider_id == ProviderId::Grok {
-                continue;
-            }
-            let had_empty_iso = acc.isolation_dir.trim().is_empty();
-            let had_empty_ws = acc
-                .workspace_dir
-                .as_deref()
-                .map(str::trim)
-                .map(|s| s.is_empty())
-                .unwrap_or(true);
-            if !had_empty_iso && !had_empty_ws {
-                continue;
-            }
-            let (iso_dir, ws_dir) = crate::providers::isolation::ensure_account_isolation_paths(
-                app_data_root,
-                &sandbox_root,
-                acc.provider_id,
-                (!had_empty_iso).then_some(acc.isolation_dir.as_str()),
-                acc.workspace_dir.as_deref(),
-                "",
-                None,
-            )?;
-            if had_empty_iso {
-                conn.execute(
-                    "UPDATE accounts SET
-                       isolation_dir = ?2,
-                       workspace_dir = ?3,
-                       account_email = NULL,
-                       plan_tier = NULL,
-                       quota_groups_json = NULL,
-                       remaining_percent = NULL,
-                       weekly_remaining_percent = NULL,
-                       window_started_at = NULL,
-                       next_reset_at = NULL,
-                       exhausted = 0,
-                       session_healthy = 0,
-                       circuit_broken = 0,
-                       circuit_reason = NULL,
-                       last_warmup_at = NULL,
-                       last_probe_at = NULL
-                     WHERE id = ?1",
-                    params![acc.id, iso_dir, ws_dir],
-                )
-                .map_err(|e| format!("backfill unisolated account: {e}"))?;
-                let _ = conn.execute(
-                    "DELETE FROM idempotency_locks WHERE account_id = ?1",
-                    params![acc.id],
-                );
-            } else {
-                conn.execute(
-                    "UPDATE accounts SET workspace_dir = ?2 WHERE id = ?1",
-                    params![acc.id, ws_dir],
-                )
-                .map_err(|e| format!("backfill workspace dir: {e}"))?;
-            }
-        }
-        Ok(())
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db_accounts::backfill_missing_isolation(&mut conn, app_data_root)
     }
 
     pub fn open_in_memory() -> Result<Self, String> {
@@ -172,6 +115,7 @@ impl DbHandle {
               account_id TEXT NOT NULL,
               triggered_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_idempotency_locks_account ON idempotency_locks(account_id);
             CREATE TABLE IF NOT EXISTS pulse_cache (
               provider_id TEXT PRIMARY KEY,
               display_name TEXT NOT NULL,
@@ -220,7 +164,12 @@ impl DbHandle {
             "ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
         ];
         for sql in alters {
-            let _ = conn.execute(sql, []);
+            if let Err(err) = conn.execute(sql, []) {
+                let msg = err.to_string().to_ascii_lowercase();
+                if !msg.contains("duplicate column") {
+                    return Err(format!("alter schema failed ({sql}): {err}"));
+                }
+            }
         }
 
         templates::migrate_and_seed_templates(&conn)?;
@@ -331,9 +280,20 @@ impl DbHandle {
                 let mode_raw: String = row.get(8)?;
                 let tpl_raw: String = row.get(9)?;
                 let sched_raw: String = row.get(13)?;
+                let provider_id = ProviderId::from_str_id(&provider_raw).ok_or_else(|| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        rusqlite::types::Type::Text,
+                        format!("unknown provider_id '{provider_raw}'").into(),
+                    )
+                })?;
+                let trigger_mode = serde_json::from_str(&format!("\"{mode_raw}\""))
+                    .unwrap_or(TriggerMode::Paused);
+                let template = serde_json::from_str(&format!("\"{tpl_raw}\""))
+                    .unwrap_or(StrategyTemplate::NotifyOnly);
                 Ok(AccountProfile {
                     id: row.get(0)?,
-                    provider_id: ProviderId::from_str_id(&provider_raw).unwrap_or(ProviderId::Claude),
+                    provider_id,
                     alias: row.get(2)?,
                     isolation_dir: row.get(3)?,
                     workspace_dir: row.get(4)?,
@@ -344,8 +304,8 @@ impl DbHandle {
                         .and_then(|s| serde_json::from_str(s).ok())
                         .unwrap_or_default(),
                     template_id: row.get(26)?,
-                    trigger_mode: serde_json::from_str(&format!("\"{mode_raw}\"")).unwrap_or(TriggerMode::Auto),
-                    template: serde_json::from_str(&format!("\"{tpl_raw}\"")).unwrap_or(StrategyTemplate::AlwaysRolling),
+                    trigger_mode,
+                    template,
                     active_start_hhmm: row.get(10)?,
                     active_end_hhmm: row.get(11)?,
                     weekdays_only: row.get::<_, i64>(12)? != 0,
@@ -374,7 +334,41 @@ impl DbHandle {
     }
 
     pub fn upsert_account(&self, acc: &AccountProfile) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("upsert account tx: {e}"))?;
+        let prev_identity: Option<(String, String)> = tx
+            .query_row(
+                "SELECT provider_id, isolation_dir FROM accounts WHERE id = ?1",
+                params![acc.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("read existing account: {e}"))?;
+        if acc.provider_id != ProviderId::Grok && !acc.isolation_dir.trim().is_empty() {
+            let norm_target = crate::providers::isolation::normalize_isolation_cmp(&acc.isolation_dir);
+            let mut dup_stmt = tx
+                .prepare("SELECT id, isolation_dir FROM accounts WHERE id != ?1 AND provider_id != 'grok'")
+                .map_err(|e| format!("prepare duplicate isolation check: {e}"))?;
+            let others = dup_stmt
+                .query_map(params![acc.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("query duplicate isolation check: {e}"))?;
+            for row in others {
+                let (other_id, other_iso) =
+                    row.map_err(|e| format!("read duplicate isolation row: {e}"))?;
+                let norm_other = crate::providers::isolation::normalize_isolation_cmp(&other_iso);
+                if !norm_other.is_empty() && norm_other == norm_target {
+                    return Err(format!(
+                        "Isolation directory is already assigned to account '{other_id}'."
+                    ));
+                }
+            }
+        }
+        let env_changed = prev_identity.as_ref().is_some_and(|(p, iso)| {
+            p != acc.provider_id.as_str()
+                || crate::providers::isolation::normalize_isolation_cmp(iso)
+                    != crate::providers::isolation::normalize_isolation_cmp(&acc.isolation_dir)
+        });
+
         let mode_json = serde_json::to_string(&acc.trigger_mode).map_err(|e| e.to_string())?;
         let mode_str = mode_json.trim_matches('"');
         let tpl_json = serde_json::to_string(&acc.template).map_err(|e| e.to_string())?;
@@ -386,7 +380,7 @@ impl DbHandle {
             Some(serde_json::to_string(&acc.quota_groups).map_err(|e| e.to_string())?)
         };
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO accounts (
                id, provider_id, alias, isolation_dir, workspace_dir, account_email, plan_tier, quota_groups_json,
                trigger_mode, template, active_start_hhmm, active_end_hhmm, weekdays_only, scheduled_times_json,
@@ -408,19 +402,26 @@ impl DbHandle {
                scheduled_times_json = excluded.scheduled_times_json,
                window_duration_minutes = excluded.window_duration_minutes,
                prompt_text = excluded.prompt_text,
-               -- 隔离目录变更时按新配置重置运行态；未变更时保留实时探针状态并允许补充/保留邮箱与档位信息
+               -- 隔离目录或厂商变更时完整重置运行态；未变更时保留实时探针状态并允许补充/保留邮箱与档位信息
                account_email = CASE
-                 WHEN accounts.isolation_dir != excluded.isolation_dir THEN excluded.account_email
+                 WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN excluded.account_email
                  ELSE COALESCE(excluded.account_email, accounts.account_email)
                END,
                plan_tier = CASE
-                 WHEN accounts.isolation_dir != excluded.isolation_dir THEN excluded.plan_tier
+                 WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN excluded.plan_tier
                  ELSE COALESCE(excluded.plan_tier, accounts.plan_tier)
                END,
-               quota_groups_json = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.quota_groups_json END,
-               remaining_percent = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.remaining_percent END,
-               weekly_remaining_percent = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN NULL ELSE accounts.weekly_remaining_percent END,
-               session_healthy = CASE WHEN accounts.isolation_dir != excluded.isolation_dir THEN 1 ELSE accounts.session_healthy END",
+               quota_groups_json = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN NULL ELSE accounts.quota_groups_json END,
+               remaining_percent = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN NULL ELSE accounts.remaining_percent END,
+               weekly_remaining_percent = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN NULL ELSE accounts.weekly_remaining_percent END,
+               window_started_at = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN NULL ELSE accounts.window_started_at END,
+               next_reset_at = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN NULL ELSE accounts.next_reset_at END,
+               exhausted = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN 0 ELSE accounts.exhausted END,
+               circuit_broken = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN 0 ELSE accounts.circuit_broken END,
+               circuit_reason = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN NULL ELSE accounts.circuit_reason END,
+               last_warmup_at = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN NULL ELSE accounts.last_warmup_at END,
+               last_probe_at = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN NULL ELSE accounts.last_probe_at END,
+               session_healthy = CASE WHEN accounts.isolation_dir != excluded.isolation_dir OR accounts.provider_id != excluded.provider_id THEN 0 ELSE accounts.session_healthy END",
             params![
                 acc.id,
                 acc.provider_id.as_str(),
@@ -452,13 +453,25 @@ impl DbHandle {
             ],
         )
         .map_err(|e| format!("upsert account: {e}"))?;
+        if env_changed {
+            tx.execute(
+                "DELETE FROM idempotency_locks WHERE account_id = ?1",
+                params![acc.id],
+            )
+            .map_err(|e| format!("clear stale locks on isolation change: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("commit upsert account: {e}"))?;
         Ok(())
     }
 
     pub fn delete_account(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("delete account tx: {e}"))?;
+        tx.execute("DELETE FROM idempotency_locks WHERE account_id = ?1", params![id])
+            .map_err(|e| format!("delete account locks: {e}"))?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", params![id])
             .map_err(|e| format!("delete account: {e}"))?;
+        tx.commit().map_err(|e| format!("commit delete account: {e}"))?;
         Ok(())
     }
 
@@ -502,9 +515,13 @@ impl DbHandle {
 
     pub fn latest_lock_time_for_prefix(&self, key_prefix: &str) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let pattern = format!("{key_prefix}%");
+        let escaped = key_prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
         conn.query_row(
-            "SELECT triggered_at FROM idempotency_locks WHERE window_key LIKE ?1 ORDER BY triggered_at DESC LIMIT 1",
+            "SELECT triggered_at FROM idempotency_locks WHERE window_key LIKE ?1 ESCAPE '\\' ORDER BY triggered_at DESC LIMIT 1",
             params![pattern],
             |row| row.get(0),
         )
@@ -517,6 +534,7 @@ impl DbHandle {
         account_id: &str,
         started_at: &str,
         next_reset_at: Option<&str>,
+        last_warmup_at: &str,
     ) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let rows = conn
@@ -529,9 +547,9 @@ impl DbHandle {
                    session_healthy = 1,
                    circuit_broken = 0,
                    circuit_reason = NULL,
-                   last_warmup_at = ?2
+                   last_warmup_at = ?4
                  WHERE id = ?1",
-                params![account_id, started_at, next_reset_at],
+                params![account_id, started_at, next_reset_at, last_warmup_at],
             )
             .map_err(|e| format!("record warmup success: {e}"))?;
         Ok(rows > 0)
@@ -565,13 +583,20 @@ impl DbHandle {
     }
 
     pub fn reset_circuit_breaker(&self, account_id: &str) -> Result<bool, String> {
-        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let rows = conn
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("reset breaker tx: {e}"))?;
+        let rows = tx
             .execute(
                 "UPDATE accounts SET circuit_broken = 0, circuit_reason = NULL, session_healthy = 1 WHERE id = ?1",
                 params![account_id],
             )
             .map_err(|e| format!("reset circuit breaker: {e}"))?;
+        tx.execute(
+            "DELETE FROM idempotency_locks WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| format!("clear locks on reset breaker: {e}"))?;
+        tx.commit().map_err(|e| format!("commit reset breaker: {e}"))?;
         Ok(rows > 0)
     }
 
@@ -659,7 +684,9 @@ impl DbHandle {
                 remaining_percent: rec.remaining_percent,
                 duration_ms: rec.duration_ms,
             };
-            let _ = audit_file::append_entry(lp, &entry);
+            if let Err(err) = audit_file::append_entry(lp, &entry) {
+                eprintln!("[quota-resets] failed to append audit log file '{}': {err}", lp.display());
+            }
         }
         Ok(())
     }
@@ -668,8 +695,8 @@ impl DbHandle {
         let Some(ref lp) = self.log_path else {
             return Ok(());
         };
-        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        audit_file::sync_on_startup(&conn, lp)
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        audit_file::sync_on_startup(&mut conn, lp)
     }
 
     pub fn list_logs(&self, limit: usize) -> Result<Vec<AuditLogEntry>, String> {
@@ -678,8 +705,8 @@ impl DbHandle {
     }
 
     pub fn clear_audit_logs(&self, scope: &str) -> Result<usize, String> {
-        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        audit_file::clear_logs(&conn, self.log_path.as_deref(), scope)
+        let mut conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        audit_file::clear_logs(&mut conn, self.log_path.as_deref(), scope)
     }
 
     pub fn list_templates(&self) -> Result<Vec<StrategyTemplateRecord>, String> {

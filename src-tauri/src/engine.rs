@@ -56,7 +56,18 @@ impl DesktopEngine {
         }
     }
 
-    async fn lock_account(&self, account_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub fn remove_account_runtime_state(&self, account_id: &str) {
+        self.reset_auth_failure_streak(account_id);
+        if let Ok(mut locks) = self.account_locks.lock() {
+            if let Some(lock) = locks.get(account_id) {
+                if Arc::strong_count(lock) == 1 {
+                    locks.remove(account_id);
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn lock_account(&self, account_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let mutex = {
             let mut map = self
                 .account_locks
@@ -179,14 +190,21 @@ impl DesktopEngine {
                             ..Default::default()
                         });
                         if let Some(handle) = app {
-                            dispatch_notification(
-                                handle,
-                                &self.http,
-                                &settings,
-                                &format!("{} 官方 Reset 动态", item.display_name),
-                                &msg,
-                            )
-                            .await;
+                            let h_clone = handle.clone();
+                            let http_clone = self.http.clone();
+                            let settings_clone = settings.clone();
+                            let title = format!("{} 官方 Reset 动态", item.display_name);
+                            let body = msg.clone();
+                            tokio::spawn(async move {
+                                dispatch_notification(
+                                    &h_clone,
+                                    &http_clone,
+                                    &settings_clone,
+                                    &title,
+                                    &body,
+                                )
+                                .await;
+                            });
                         }
                     }
                 }
@@ -226,7 +244,12 @@ impl DesktopEngine {
                     .await
                     .is_ok()
                 {
-                    let was_full = latest.remaining_percent.is_none_or(|p| p >= 99.99);
+                    let was_full = latest.remaining_percent.is_none_or(|p| p >= 99.99)
+                        || latest.quota_groups.iter().any(|g| {
+                            g.five_hour
+                                .as_ref()
+                                .is_some_and(|b| b.unstarted || b.remaining_percent >= 99.99)
+                        });
                     let _ = self
                         .probe_after_warmup(Some(app), &latest.id, was_full)
                         .await;
@@ -467,7 +490,7 @@ impl DesktopEngine {
             }
         }
 
-        if (triggered_any_group || triggered_single) && !loop_errored {
+        if triggered_any_group || triggered_single {
             let _ = self.probe_after_warmup(app, &acc.id, true).await;
         }
 

@@ -1,4 +1,5 @@
 pub mod agy;
+pub mod agy_parser;
 pub mod claude;
 pub mod codex;
 pub mod grok;
@@ -160,7 +161,7 @@ pub fn sanitized_prompt(raw: &str) -> String {
     if cleaned.is_empty() {
         return ".".to_string();
     }
-    if cleaned.starts_with('-') {
+    if cleaned.starts_with('-') || cleaned.starts_with('/') {
         return format!("ok: {cleaned}");
     }
     cleaned
@@ -189,10 +190,19 @@ pub fn classify_cli_failure(exit_code: Option<i32>, stdout: &str, stderr: &str) 
     }
     if combined.contains("rate limit")
         || combined.contains("rate_limit")
-        || combined.contains("quota")
         || combined.contains("usage limit")
-        || combined.contains("429")
+        || combined.contains("quota exceeded")
+        || combined.contains("quota exhausted")
+        || combined.contains("out of quota")
+        || combined.contains("quota limit")
+        || combined.contains("insufficient quota")
+        || combined.contains("too many requests")
+        || combined.contains("http 429")
+        || combined.contains("status 429")
+        || combined.contains("status: 429")
+        || combined.contains("429 too many")
         || combined.contains("exhausted")
+        || exit_code == Some(429)
     {
         return FailureClass::RateLimited;
     }
@@ -274,11 +284,12 @@ pub fn is_group_quota_exhausted(
 }
 
 pub fn is_all_groups_exhausted(groups: &[ModelQuotaGroup]) -> bool {
-    !groups.is_empty()
-        && groups
-            .iter()
-            .filter(|g| g.five_hour.is_some() || g.weekly.is_some())
-            .all(|g| is_group_quota_exhausted(g.five_hour.as_ref(), g.weekly.as_ref()))
+    let mut with_buckets = groups
+        .iter()
+        .filter(|g| g.five_hour.is_some() || g.weekly.is_some())
+        .peekable();
+    with_buckets.peek().is_some()
+        && with_buckets.all(|g| is_group_quota_exhausted(g.five_hour.as_ref(), g.weekly.as_ref()))
 }
 
 /// 当账号全部模型组均已耗尽时，优先按真正的阻塞配额（周限用尽则取 weekly reset，否则取 5h reset）推导恢复时刻。

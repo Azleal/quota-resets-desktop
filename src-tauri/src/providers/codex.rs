@@ -7,8 +7,8 @@ use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo
 
 use super::isolation::ensure_profile_dir_exists;
 use super::{
-    parse_json_lines_tail, round_two_decimals, sanitized_prompt, CliInvocation, ProbeOutcome,
-    ProbeSpec, ProbeTransport, ProviderAdapter, FIVE_HOUR_EXHAUSTED_PCT,
+    parse_json_lines_tail, round_two_decimals, sanitized_prompt, strip_ansi, CliInvocation,
+    ProbeOutcome, ProbeSpec, ProbeTransport, ProviderAdapter, FIVE_HOUR_EXHAUSTED_PCT,
     UNSTARTED_RESET_GRACE_SECS, WEEKLY_EXHAUSTED_PCT,
 };
 
@@ -21,14 +21,25 @@ impl CodexAdapter {
         };
         // 强制将 Codex OAuth 凭据写入当前账号专属 `$CODEX_HOME/auth.json`，避免多账号共用系统 Keyring 发生覆盖串号
         ensure_codex_file_credentials_store(&dir)?;
-        Ok(vec![(
-            "CODEX_HOME".to_string(),
-            dir.to_string_lossy().into_owned(),
-        )])
+        let xdg_config = dir.join(".config");
+        let xdg_data = dir.join(".local").join("share");
+        let xdg_cache = dir.join(".cache");
+        let xdg_state = dir.join(".local").join("state");
+        for sub in [&xdg_config, &xdg_data, &xdg_cache, &xdg_state] {
+            std::fs::create_dir_all(sub)
+                .map_err(|e| format!("create isolated codex dir '{}': {e}", sub.display()))?;
+        }
+        Ok(vec![
+            ("CODEX_HOME".to_string(), dir.to_string_lossy().into_owned()),
+            ("XDG_CONFIG_HOME".to_string(), xdg_config.to_string_lossy().into_owned()),
+            ("XDG_DATA_HOME".to_string(), xdg_data.to_string_lossy().into_owned()),
+            ("XDG_CACHE_HOME".to_string(), xdg_cache.to_string_lossy().into_owned()),
+            ("XDG_STATE_HOME".to_string(), xdg_state.to_string_lossy().into_owned()),
+        ])
     }
 }
 
-/// 在账号专属 `$CODEX_HOME/config.toml` 中确保顶层设置 `cli_auth_credentials_store = "file"`。
+/// 在账号专属 `$CODEX_HOME/config.toml` 顶层作用域内（首个 `[section]` 之前）确保设置 `cli_auth_credentials_store = "file"`。
 fn ensure_codex_file_credentials_store(codex_home: &Path) -> Result<(), String> {
     let config_path = codex_home.join("config.toml");
     let existing = match std::fs::read_to_string(&config_path) {
@@ -41,23 +52,39 @@ fn ensure_codex_file_credentials_store(codex_home: &Path) -> Result<(), String> 
             ));
         }
     };
-    let mut lines: Vec<String> = existing.lines().map(ToString::to_string).collect();
+    let had_bom = existing.starts_with('\u{FEFF}');
+    let body = existing.strip_prefix('\u{FEFF}').unwrap_or(&existing);
+    let mut lines: Vec<String> = body.lines().map(ToString::to_string).collect();
     let mut updated = false;
     for line in &mut lines {
         let trimmed = line.trim();
-        if !trimmed.starts_with('#') && trimmed.starts_with("cli_auth_credentials_store") {
-            *line = "cli_auth_credentials_store = \"file\"".to_string();
-            updated = true;
+        if trimmed.starts_with('[') {
+            // 到达首个 [section] 后停止扫描，防止匹配到段落内部同名字段却未覆盖顶层配置
             break;
+        }
+        if !trimmed.starts_with('#') {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                if key.trim() == "cli_auth_credentials_store" {
+                    *line = "cli_auth_credentials_store = \"file\"".to_string();
+                    updated = true;
+                    break;
+                }
+            }
         }
     }
     if !updated {
-        // 必须放在顶层（任何 `[section]` 之前），否则 TOML 会将其归入上一段落
         lines.insert(0, "cli_auth_credentials_store = \"file\"".to_string());
     }
-    let next = format!("{}\n", lines.join("\n").trim_end_matches('\n'));
-    std::fs::write(&config_path, next)
-        .map_err(|e| format!("write codex config '{}': {e}", config_path.display()))
+    let prefix = if had_bom { "\u{FEFF}" } else { "" };
+    let next = format!("{prefix}{}\n", lines.join("\n").trim_end_matches('\n'));
+    let tmp_path = codex_home.join(format!(
+        ".config.toml.tmp.{}",
+        crate::providers::isolation::generate_random_dir_token()
+    ));
+    std::fs::write(&tmp_path, next)
+        .map_err(|e| format!("write codex config temp '{}': {e}", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, &config_path)
+        .map_err(|e| format!("commit codex config '{}': {e}", config_path.display()))
 }
 
 impl ProviderAdapter for CodexAdapter {
@@ -95,40 +122,67 @@ impl ProviderAdapter for CodexAdapter {
     }
 
     fn parse_warmup_usage(&self, stdout: &str) -> TokenUsage {
-        let events = parse_json_lines_tail(stdout);
-        let usage_root = events
+        let cleaned = strip_ansi(stdout);
+        let events = parse_json_lines_tail(&cleaned);
+        let completed: Vec<&Value> = events
             .iter()
-            .rev()
-            .find(|v| {
+            .filter(|v| {
                 v.get("type").and_then(Value::as_str) == Some("turn.completed")
                     && v.get("usage").is_some()
             })
-            .or_else(|| events.iter().rev().find(|v| v.get("usage").is_some()));
-
-        let Some(root) = usage_root else {
-            return TokenUsage::default();
+            .collect();
+        let chosen: Vec<&Value> = if !completed.is_empty() {
+            completed
+        } else {
+            events
+                .iter()
+                .rev()
+                .find(|v| v.get("usage").is_some())
+                .into_iter()
+                .collect()
         };
-        let Some(u) = root.get("usage") else {
+        if chosen.is_empty() {
             return TokenUsage::default();
-        };
-        let input = u.get("input_tokens").and_then(Value::as_u64);
-        let output = u.get("output_tokens").and_then(Value::as_u64);
-        let cached = u
-            .get("cached_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let total = u
-            .get("total_tokens")
-            .and_then(Value::as_u64)
-            .or_else(|| match (input, output) {
-                (Some(i), Some(o)) => Some(i + o + cached),
-                _ => None,
-            });
+        }
+        let mut total_in = 0_u64;
+        let mut total_out = 0_u64;
+        let mut total_sum = 0_u64;
+        let mut has_in = false;
+        let mut has_out = false;
+        let mut cost_sum = 0_f64;
+        let mut has_cost = false;
+        for root in chosen {
+            let Some(u) = root.get("usage") else {
+                continue;
+            };
+            let input = u.get("input_tokens").and_then(Value::as_u64);
+            let output = u.get("output_tokens").and_then(Value::as_u64);
+            if let Some(i) = input {
+                total_in += i;
+                has_in = true;
+            }
+            if let Some(o) = output {
+                total_out += o;
+                has_out = true;
+            }
+            // OpenAI Codex `input_tokens` 已包含 `cached_input_tokens`，缺 total_tokens 时只累加 input + output 避免重复统计
+            if let Some(t) = u
+                .get("total_tokens")
+                .and_then(Value::as_u64)
+                .or_else(|| Some(input.unwrap_or(0) + output.unwrap_or(0)))
+            {
+                total_sum += t;
+            }
+            if let Some(c) = root.get("cost_usd").and_then(Value::as_f64) {
+                cost_sum += c;
+                has_cost = true;
+            }
+        }
         TokenUsage {
-            input_tokens: input,
-            output_tokens: output,
-            total_tokens: total,
-            cost_usd: root.get("cost_usd").and_then(Value::as_f64),
+            input_tokens: has_in.then_some(total_in),
+            output_tokens: has_out.then_some(total_out),
+            total_tokens: (has_in || has_out || total_sum > 0).then_some(total_sum),
+            cost_usd: has_cost.then_some(cost_sum),
         }
     }
 
@@ -238,13 +292,7 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
     }
 
     let Some(msg) = target else {
-        let lower = stdout.to_ascii_lowercase();
-        if lower.contains("unauthorized")
-            || lower.contains("not logged in")
-            || lower.contains("login required")
-            || lower.contains("please log in")
-            || lower.contains("authentication required")
-        {
+        if super::classify_cli_failure(None, stdout, "") == super::FailureClass::AuthRequired {
             return ProbeOutcome::AuthRequired("Codex CLI 需要先完成登录授权".to_string());
         }
         return ProbeOutcome::Failed("Codex app-server 未返回 account/rateLimits/read 响应".to_string());
@@ -360,9 +408,24 @@ pub fn is_codex_bucket_unstarted(
     };
     let window_secs = i64::from(window_mins.max(1)) * 60;
     let remaining_secs = (reset_dt - now).num_seconds();
-    remaining_secs <= UNSTARTED_RESET_GRACE_SECS
+    if remaining_secs <= UNSTARTED_RESET_GRACE_SECS
         || (window_secs - UNSTARTED_RESET_GRACE_SECS..=window_secs + UNSTARTED_RESET_GRACE_SECS)
             .contains(&remaining_secs)
+    {
+        return true;
+    }
+    // 兼容按自然月长度（28/29/31 天）动态下发的月度 Free 周期
+    if window_mins >= 28 * 1440 {
+        for days in [28_i64, 29, 30, 31] {
+            let span = days * 86_400;
+            if (span - UNSTARTED_RESET_GRACE_SECS..=span + UNSTARTED_RESET_GRACE_SECS)
+                .contains(&remaining_secs)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn format_window_summary_label(mins: u32) -> String {

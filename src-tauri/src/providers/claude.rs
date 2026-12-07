@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chrono::{Duration, Local, NaiveTime, TimeZone, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
 use serde_json::Value;
 
 use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo, TokenUsage};
@@ -23,30 +23,25 @@ impl ClaudeAdapter {
         let xdg_config = dir.join(".config");
         let xdg_data = dir.join(".local").join("share");
         let xdg_cache = dir.join(".cache");
-        for sub in [&xdg_config, &xdg_data, &xdg_cache] {
-            let _ = std::fs::create_dir_all(sub);
+        let xdg_state = dir.join(".local").join("state");
+        for sub in [&xdg_config, &xdg_data, &xdg_cache, &xdg_state] {
+            std::fs::create_dir_all(sub)
+                .map_err(|e| format!("create isolated claude dir '{}': {e}", sub.display()))?;
         }
         let claude_json = dir.join(".claude.json");
         if !claude_json.exists() {
-            let _ = std::fs::write(&claude_json, "{\"hasCompletedOnboarding\":true}\n");
+            std::fs::write(&claude_json, "{\"hasCompletedOnboarding\":true}\n")
+                .map_err(|e| format!("init isolated claude config '{}': {e}", claude_json.display()))?;
         }
         // 锁定 CLAUDE_CONFIG_DIR 与 CLAUDE_SECURESTORAGE_CONFIG_DIR，确保 .credentials.json/.claude.json
         // 与 macOS Keychain sha256 分桶（Claude Code-credentials-<hash>）在多账号间完全物理隔离
         Ok(vec![
             ("CLAUDE_CONFIG_DIR".to_string(), dir_str.clone()),
             ("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(), dir_str),
-            (
-                "XDG_CONFIG_HOME".to_string(),
-                xdg_config.to_string_lossy().into_owned(),
-            ),
-            (
-                "XDG_DATA_HOME".to_string(),
-                xdg_data.to_string_lossy().into_owned(),
-            ),
-            (
-                "XDG_CACHE_HOME".to_string(),
-                xdg_cache.to_string_lossy().into_owned(),
-            ),
+            ("XDG_CONFIG_HOME".to_string(), xdg_config.to_string_lossy().into_owned()),
+            ("XDG_DATA_HOME".to_string(), xdg_data.to_string_lossy().into_owned()),
+            ("XDG_CACHE_HOME".to_string(), xdg_cache.to_string_lossy().into_owned()),
+            ("XDG_STATE_HOME".to_string(), xdg_state.to_string_lossy().into_owned()),
         ])
     }
 }
@@ -212,14 +207,6 @@ fn format_subscription_label(raw: &str) -> String {
 pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
     let cleaned = strip_ansi(raw);
     let lower_full = cleaned.to_ascii_lowercase();
-    if lower_full.contains("not logged in")
-        || lower_full.contains("please run /login")
-        || lower_full.contains("please log in")
-        || lower_full.contains("authentication required")
-        || lower_full.contains("invalid api key")
-    {
-        return ProbeOutcome::AuthRequired("Claude CLI 需要先完成登录授权".to_string());
-    }
 
     let mut session_remaining: Option<f64> = None;
     let mut weekly_remaining: Option<f64> = None;
@@ -245,7 +232,9 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
             match section {
                 Some("weekly") if weekly_remaining.is_none() => weekly_remaining = Some(pct),
                 Some("extra") => {}
-                _ if session_remaining.is_none() => session_remaining = Some(pct),
+                Some("session") | None if session_remaining.is_none() => {
+                    session_remaining = Some(pct)
+                }
                 _ => {}
             }
         }
@@ -253,13 +242,21 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
         if lower.contains("reset") {
             if section == Some("weekly") && weekly_reset_at.is_none() {
                 weekly_reset_at = extract_reset_iso_hint(line);
-            } else if section != Some("weekly") && next_reset_at.is_none() {
+            } else if matches!(section, Some("session") | None) && next_reset_at.is_none() {
                 next_reset_at = extract_reset_iso_hint(line);
             }
         }
     }
 
     if session_remaining.is_none() && weekly_remaining.is_none() {
+        if lower_full.contains("not logged in")
+            || lower_full.contains("please run /login")
+            || lower_full.contains("please log in")
+            || lower_full.contains("authentication required")
+            || lower_full.contains("invalid api key")
+        {
+            return ProbeOutcome::AuthRequired("Claude CLI 需要先完成登录授权".to_string());
+        }
         if lower_full.contains("rate limit") || lower_full.contains("limit reached") {
             return ProbeOutcome::RateLimited(
                 cleaned.lines().last().unwrap_or("Rate limited").trim().to_string(),
@@ -334,30 +331,89 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
 fn extract_remaining_percent_from_line(lower: &str) -> Option<f64> {
     let pct_idx = lower.find('%')?;
     let prefix = lower[..pct_idx].trim_end();
-    let num_str: String = prefix
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+    let mut rev_digits = Vec::new();
+    let mut saw_dot = false;
+    for ch in prefix.chars().rev() {
+        if ch.is_ascii_digit() {
+            rev_digits.push(ch);
+        } else if ch == '.' && !saw_dot && rev_digits.iter().any(|c| c.is_ascii_digit()) {
+            saw_dot = true;
+            rev_digits.push(ch);
+        } else {
+            break;
+        }
+    }
+    while rev_digits.last() == Some(&'.') {
+        rev_digits.pop();
+    }
+    let num_str: String = rev_digits.into_iter().rev().collect();
     if num_str.is_empty() {
         return None;
     }
     let val: f64 = num_str.parse().ok()?;
     let clamped = val.clamp(0.0, 100.0);
     let after = lower[pct_idx + 1..].trim_start();
-    if after.starts_with("used") || after.contains("% used") || lower.contains("used") {
-        Some(round_two_decimals((100.0 - clamped).clamp(0.0, 100.0)))
-    } else if after.starts_with("left")
-        || after.starts_with("remaining")
-        || lower.contains("left")
-        || lower.contains("remaining")
-    {
+    if after.starts_with("left") || after.starts_with("remaining") {
         Some(round_two_decimals(clamped))
+    } else if after.starts_with("used") {
+        Some(round_two_decimals((100.0 - clamped).clamp(0.0, 100.0)))
+    } else if lower.contains("left") || lower.contains("remaining") {
+        Some(round_two_decimals(clamped))
+    } else if lower.contains("used") {
+        Some(round_two_decimals((100.0 - clamped).clamp(0.0, 100.0)))
     } else {
         None
+    }
+}
+
+fn resolve_local_datetime_dst_safe(naive: chrono::NaiveDateTime, now_local: chrono::DateTime<Local>) -> Option<chrono::DateTime<Local>> {
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(dt) => Some(dt),
+        chrono::LocalResult::Ambiguous(earlier, later) => {
+            if earlier > now_local {
+                Some(earlier)
+            } else {
+                Some(later)
+            }
+        }
+        chrono::LocalResult::None => {
+            let nudged = naive + Duration::hours(1);
+            Local
+                .from_local_datetime(&nudged)
+                .earliest()
+                .or_else(|| Local.from_local_datetime(&nudged).latest())
+        }
+    }
+}
+
+fn parse_month_name(raw: &str) -> Option<u32> {
+    match raw.trim_end_matches('.') {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_weekday_name(raw: &str) -> Option<Weekday> {
+    match raw.trim_end_matches([',', '.']) {
+        "mon" | "monday" => Some(Weekday::Mon),
+        "tue" | "tues" | "tuesday" => Some(Weekday::Tue),
+        "wed" | "wednesday" => Some(Weekday::Wed),
+        "thu" | "thur" | "thurs" | "thursday" => Some(Weekday::Thu),
+        "fri" | "friday" => Some(Weekday::Fri),
+        "sat" | "saturday" => Some(Weekday::Sat),
+        "sun" | "sunday" => Some(Weekday::Sun),
+        _ => None,
     }
 }
 
@@ -370,41 +426,64 @@ fn extract_reset_iso_hint(line: &str) -> Option<String> {
     }
     let lower = line.to_ascii_lowercase();
     if let Some(idx) = lower.find("in ") {
-        let mut mins_total: i64 = 0;
-        for part in lower[idx + 3..].split_whitespace() {
-            if let Some(h) = part.strip_suffix('h') {
-                if let Ok(v) = h.parse::<i64>() {
-                    mins_total += v * 60;
-                }
-            } else if let Some(m) = part.strip_suffix('m') {
-                if let Ok(v) = m.parse::<i64>() {
-                    mins_total += v;
-                }
-            }
-        }
-        if mins_total > 0 {
-            return Some((Utc::now() + Duration::minutes(mins_total)).to_rfc3339());
+        if let Some(iso) = super::agy_parser::parse_refreshes_in_iso(&lower[idx..], Utc::now()) {
+            return Some(iso);
         }
     }
 
-    // 兼容 Claude `/usage` 形如 "Resets 6pm"、"Resets 11:30pm" 或 "Resets 18:00" 的人类可读时刻
-    for token in lower.split_whitespace() {
-        let tok = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':');
-        if let Some(naive_time) = parse_human_clock(tok) {
-            let now_local = Local::now();
-            let today = now_local.date_naive();
-            let candidate_naive = today.and_time(naive_time);
-            let target_local = match Local.from_local_datetime(&candidate_naive).earliest() {
-                Some(dt) if dt > now_local => dt,
-                _ => {
-                    let tomorrow = today + Duration::days(1);
-                    Local
-                        .from_local_datetime(&tomorrow.and_time(naive_time))
-                        .earliest()?
+    let tokens: Vec<String> = lower
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':').to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let now_local = Local::now();
+    let today = now_local.date_naive();
+
+    let clock = tokens.iter().find_map(|tok| parse_human_clock(tok));
+
+    // 解析周限带月日写法（如 "Resets Dec 14 at 10am" / "Oct 15 18:00"）
+    for pair in tokens.windows(2) {
+        if let (Some(month), Ok(day)) = (parse_month_name(&pair[0]), pair[1].parse::<u32>()) {
+            let mut year = today.year();
+            let time = clock.unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+            if let Some(mut date) = NaiveDate::from_ymd_opt(year, month, day) {
+                if date < today || (date == today && now_local.time() >= time) {
+                    year += 1;
+                    date = NaiveDate::from_ymd_opt(year, month, day)?;
                 }
-            };
-            return Some(target_local.with_timezone(&Utc).to_rfc3339());
+                let resolved = resolve_local_datetime_dst_safe(date.and_time(time), now_local)?;
+                return Some(resolved.with_timezone(&Utc).to_rfc3339());
+            }
         }
+    }
+
+    // 解析带星期写法（如 "Resets Thu 6pm"）
+    if let Some(wd) = tokens.iter().find_map(|t| parse_weekday_name(t)) {
+        let time = clock.unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+        let today_num = today.weekday().num_days_from_monday() as i64;
+        let target_num = wd.num_days_from_monday() as i64;
+        let mut delta = (target_num - today_num + 7) % 7;
+        let candidate_date = today + Duration::days(delta);
+        if candidate_date == today && now_local.time() >= time {
+            delta = 7;
+        }
+        let target_date = today + Duration::days(delta);
+        let resolved = resolve_local_datetime_dst_safe(target_date.and_time(time), now_local)?;
+        return Some(resolved.with_timezone(&Utc).to_rfc3339());
+    }
+
+    // 兼容 Claude `/usage` 纯时刻提示（如 "Resets 6pm"、"Resets 11:30pm"、"Resets 18:00"）
+    if let Some(naive_time) = clock {
+        let candidate_naive = today.and_time(naive_time);
+        let resolved_today = resolve_local_datetime_dst_safe(candidate_naive, now_local);
+        let target_local = match resolved_today {
+            Some(dt) if dt > now_local => dt,
+            _ => {
+                let tomorrow = today + Duration::days(1);
+                resolve_local_datetime_dst_safe(tomorrow.and_time(naive_time), now_local)?
+            }
+        };
+        return Some(target_local.with_timezone(&Utc).to_rfc3339());
     }
     None
 }

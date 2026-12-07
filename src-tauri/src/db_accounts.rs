@@ -1,7 +1,9 @@
+use std::path::Path;
+
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::models::{ModelQuotaGroup, StrategyTemplate, TriggerMode};
+use crate::models::{ModelQuotaGroup, ProviderId, StrategyTemplate, TriggerMode};
 
 fn derive_restored_trigger_mode(
     provider_id: &str,
@@ -33,6 +35,87 @@ pub fn backfill_initial_sort_order(conn: &Connection) -> Result<(), String> {
         ",
     )
     .map_err(|e| format!("backfill sort_order: {e}"))
+}
+
+pub fn backfill_missing_isolation(conn: &mut Connection, app_data_root: &Path) -> Result<(), String> {
+    let accounts: Vec<(String, String, String, Option<String>)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, provider_id, isolation_dir, workspace_dir FROM accounts")
+            .map_err(|e| format!("prepare backfill isolation: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map_err(|e| format!("query backfill isolation: {e}"))?;
+        let mut list = Vec::new();
+        for item in rows {
+            list.push(item.map_err(|e| format!("read backfill row: {e}"))?);
+        }
+        list
+    };
+    let sandbox_root = app_data_root.join("sandbox");
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("backfill isolation tx: {e}"))?;
+    for (id, provider_raw, iso_raw, ws_raw) in accounts {
+        let Some(provider_id) = ProviderId::from_str_id(&provider_raw) else {
+            continue;
+        };
+        if provider_id == ProviderId::Grok {
+            continue;
+        }
+        let had_empty_iso = iso_raw.trim().is_empty();
+        let had_empty_ws = ws_raw
+            .as_deref()
+            .map(str::trim)
+            .map(|s| s.is_empty())
+            .unwrap_or(true);
+        if !had_empty_iso && !had_empty_ws {
+            continue;
+        }
+        let (iso_dir, ws_dir) = crate::providers::isolation::ensure_account_isolation_paths(
+            app_data_root,
+            &sandbox_root,
+            provider_id,
+            (!had_empty_iso).then_some(iso_raw.as_str()),
+            ws_raw.as_deref(),
+            "",
+            None,
+        )?;
+        if had_empty_iso {
+            tx.execute(
+                "UPDATE accounts SET
+                   isolation_dir = ?2,
+                   workspace_dir = ?3,
+                   account_email = NULL,
+                   plan_tier = NULL,
+                   quota_groups_json = NULL,
+                   remaining_percent = NULL,
+                   weekly_remaining_percent = NULL,
+                   window_started_at = NULL,
+                   next_reset_at = NULL,
+                   exhausted = 0,
+                   session_healthy = 0,
+                   circuit_broken = 0,
+                   circuit_reason = NULL,
+                   last_warmup_at = NULL,
+                   last_probe_at = NULL
+                 WHERE id = ?1",
+                params![id, iso_dir, ws_dir],
+            )
+            .map_err(|e| format!("backfill unisolated account: {e}"))?;
+            tx.execute(
+                "DELETE FROM idempotency_locks WHERE account_id = ?1",
+                params![id],
+            )
+            .map_err(|e| format!("clear unisolated locks: {e}"))?;
+        } else {
+            tx.execute(
+                "UPDATE accounts SET workspace_dir = ?2 WHERE id = ?1",
+                params![id, ws_dir],
+            )
+            .map_err(|e| format!("backfill workspace dir: {e}"))?;
+        }
+    }
+    tx.commit().map_err(|e| format!("commit backfill isolation: {e}"))
 }
 
 pub fn reorder_accounts(conn: &mut Connection, ordered_ids: &[String]) -> Result<(), String> {
@@ -91,7 +174,7 @@ pub fn set_accounts_paused(
                 continue;
             };
             let tpl: StrategyTemplate = serde_json::from_str(&format!("\"{tpl_raw}\""))
-                .unwrap_or(StrategyTemplate::AlwaysRolling);
+                .map_err(|e| format!("invalid strategy template '{tpl_raw}': {e}"))?;
             let linked_mode: Option<TriggerMode> = linked_mode_raw
                 .as_deref()
                 .and_then(|s| serde_json::from_str(&format!("\"{s}\"")).ok());
@@ -134,30 +217,43 @@ pub fn record_probe_result(
         .filter_map(|g| g.five_hour.as_ref()?.window_duration_minutes)
         .filter(|&m| m > 0)
         .min();
-    let existing_window_duration: u32 = conn
+    let existing_row: Option<(u32, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT window_duration_minutes FROM accounts WHERE id = ?1",
+            "SELECT window_duration_minutes, window_started_at, next_reset_at FROM accounts WHERE id = ?1",
             params![account_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
-        .unwrap_or(None)
-        .unwrap_or(300);
+        .map_err(|e| format!("load account probe state: {e}"))?;
+    let (existing_window_duration, existing_started_raw, existing_next_raw) =
+        existing_row.unwrap_or((300, None, None));
     let window_duration_minutes = if existing_window_duration == 0 {
         0
     } else {
         primary_group_window_mins.unwrap_or(existing_window_duration)
     };
-    let all_5h_unstarted = !quota_groups.is_empty()
-        && quota_groups
-            .iter()
-            .filter_map(|g| g.five_hour.as_ref())
-            .all(|b| b.unstarted);
-    let clear_stale_reset = session_healthy
+    let five_hour_buckets: Vec<_> = quota_groups
+        .iter()
+        .filter_map(|g| g.five_hour.as_ref())
+        .collect();
+    let all_5h_unstarted =
+        !five_hour_buckets.is_empty() && five_hour_buckets.iter().all(|b| b.unstarted);
+    let now_utc = chrono::DateTime::parse_from_rfc3339(probed_at)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+    let existing_next_expired = existing_next_raw
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|dt| dt.with_timezone(&Utc) <= now_utc);
+    let existing_started_future = existing_started_raw
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|dt| dt.with_timezone(&Utc) > now_utc + chrono::Duration::minutes(1));
+    let clear_stale_reset = (session_healthy
         && !exhausted
         && next_reset_at.is_none()
-        && remaining_percent.map(|p| p >= 99.99).unwrap_or(false);
-    let now_utc = Utc::now();
+        && remaining_percent.map(|p| p >= 99.99).unwrap_or(false))
+        || (!exhausted && next_reset_at.is_none() && existing_next_expired);
     let derived_window_started = if window_duration_minutes == 0 || all_5h_unstarted {
         None
     } else {
@@ -193,7 +289,8 @@ pub fn record_probe_result(
             })
             .map(|dt| dt.to_rfc3339())
     };
-    let clear_window_start = clear_stale_reset || all_5h_unstarted;
+    let clear_window_start = clear_stale_reset || all_5h_unstarted || existing_started_future;
+    let clear_groups_json = exhausted && quota_groups.is_empty();
     let rows = conn
         .execute(
             "UPDATE accounts SET
@@ -202,8 +299,9 @@ pub fn record_probe_result(
                weekly_remaining_percent = COALESCE(?4, weekly_remaining_percent),
                window_duration_minutes = ?13,
                window_started_at = CASE
+                 WHEN ?12 IS NOT NULL THEN ?12
                  WHEN ?14 = 1 THEN NULL
-                 ELSE COALESCE(?12, CASE WHEN window_started_at > ?7 THEN NULL ELSE window_started_at END)
+                 ELSE window_started_at
                END,
                next_reset_at = CASE WHEN ?11 = 1 THEN NULL ELSE COALESCE(?5, next_reset_at) END,
                session_healthy = ?6,
@@ -220,7 +318,10 @@ pub fn record_probe_result(
                last_probe_at = ?7,
                account_email = COALESCE(?8, account_email),
                plan_tier = COALESCE(?9, plan_tier),
-               quota_groups_json = COALESCE(?10, quota_groups_json)
+               quota_groups_json = CASE
+                 WHEN ?15 = 1 THEN NULL
+                 ELSE COALESCE(?10, quota_groups_json)
+               END
              WHERE id = ?1",
             params![
                 account_id,
@@ -237,6 +338,7 @@ pub fn record_probe_result(
                 derived_window_started,
                 window_duration_minutes,
                 if clear_window_start { 1_i64 } else { 0_i64 },
+                if clear_groups_json { 1_i64 } else { 0_i64 },
             ],
         )
         .map_err(|e| format!("record probe result: {e}"))?;

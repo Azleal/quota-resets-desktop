@@ -49,9 +49,10 @@ pub fn get_dashboard(engine: State<'_, Arc<DesktopEngine>>) -> Result<DashboardS
 const ALIAS_MAX_CHARS: usize = 24;
 
 #[tauri::command]
-pub fn upsert_account(
+pub async fn upsert_account(
     app: AppHandle,
     engine: State<'_, Arc<DesktopEngine>>,
+    pty_mgr: State<'_, Arc<AuthPtyManager>>,
     mut account: AccountProfile,
 ) -> Result<DashboardSnapshot, String> {
     if account.id.trim().is_empty() || account.alias.trim().is_empty() {
@@ -60,6 +61,7 @@ pub fn upsert_account(
     if account.alias.trim().chars().count() > ALIAS_MAX_CHARS {
         return Err(format!("账号备注名称不能超过 {ALIAS_MAX_CHARS} 个字符"));
     }
+    let _guard = engine.lock_account(&account.id).await;
     let _ = validate_profile_dir(&account.isolation_dir)?;
     if let Some(ws) = account.workspace_dir.as_deref() {
         let _ = validate_profile_dir(ws)?;
@@ -79,6 +81,19 @@ pub fn upsert_account(
         &account.isolation_dir,
         account.workspace_dir.as_deref(),
     )?;
+    let env_changed = existing.as_ref().is_some_and(|prev| {
+        prev.provider_id != account.provider_id
+            || crate::providers::isolation::normalize_isolation_cmp(&prev.isolation_dir)
+                != crate::providers::isolation::normalize_isolation_cmp(&resolved_iso)
+    });
+    if env_changed {
+        let mgr = Arc::clone(&pty_mgr);
+        let id_clone = account.id.clone();
+        let _ = tokio::task::spawn_blocking(move || mgr.close_session(&id_clone)).await;
+        engine.reset_auth_failure_streak(&account.id);
+        account.account_email = None;
+        account.plan_tier = None;
+    }
     account.isolation_dir = resolved_iso;
     account.workspace_dir = resolved_ws;
     account.prompt_text = crate::providers::sanitized_prompt(&account.prompt_text);
@@ -92,19 +107,21 @@ pub fn upsert_account(
         };
         account.template = StrategyTemplate::NotifyOnly;
     } else if let Some(tid) = account.template_id.clone() {
-        if let Some(tpl) = engine.db.get_template_by_id(&tid)? {
-            account.trigger_mode = if was_paused {
-                TriggerMode::Paused
-            } else {
-                tpl.trigger_mode
-            };
-            account.template = tpl.base_template;
-            account.active_start_hhmm = tpl.active_start_hhmm;
-            account.active_end_hhmm = tpl.active_end_hhmm;
-            account.weekdays_only = tpl.weekdays_only;
-            account.scheduled_times = tpl.scheduled_times;
-            account.prompt_text = tpl.prompt_text;
-        }
+        let tpl = engine
+            .db
+            .get_template_by_id(&tid)?
+            .ok_or_else(|| format!("Strategy template '{tid}' not found"))?;
+        account.trigger_mode = if was_paused {
+            TriggerMode::Paused
+        } else {
+            tpl.trigger_mode
+        };
+        account.template = tpl.base_template;
+        account.active_start_hhmm = tpl.active_start_hhmm;
+        account.active_end_hhmm = tpl.active_end_hhmm;
+        account.weekdays_only = tpl.weekdays_only;
+        account.scheduled_times = tpl.scheduled_times;
+        account.prompt_text = tpl.prompt_text;
     }
     account.account_email = account
         .account_email
@@ -144,35 +161,39 @@ pub async fn delete_account(
     pty_mgr: State<'_, Arc<AuthPtyManager>>,
     account_id: String,
 ) -> Result<DashboardSnapshot, String> {
-    let existing = engine
-        .db
-        .list_accounts()?
-        .into_iter()
-        .find(|a| a.id == account_id);
-    let mgr = Arc::clone(&pty_mgr);
-    let id_clone = account_id.clone();
-    let _ = tokio::task::spawn_blocking(move || mgr.close_session(&id_clone)).await;
-    engine.db.clear_locks_for_account(&account_id)?;
-    engine.db.delete_account(&account_id)?;
-    if let Some(acc) = existing {
-        let app_data_root = engine.sandbox_root.parent().unwrap_or(&engine.sandbox_root);
-        cleanup_internal_account_dirs(
-            app_data_root,
-            &engine.sandbox_root,
-            &acc.isolation_dir,
-            acc.workspace_dir.as_deref(),
-        );
+    {
+        let _guard = engine.lock_account(&account_id).await;
+        let existing = engine
+            .db
+            .list_accounts()?
+            .into_iter()
+            .find(|a| a.id == account_id);
+        let mgr = Arc::clone(&pty_mgr);
+        let id_clone = account_id.clone();
+        let _ = tokio::task::spawn_blocking(move || mgr.close_session(&id_clone)).await;
+        engine.db.delete_account(&account_id)?;
+        if let Some(acc) = existing {
+            let app_data_root = engine.sandbox_root.parent().unwrap_or(&engine.sandbox_root);
+            cleanup_internal_account_dirs(
+                app_data_root,
+                &engine.sandbox_root,
+                &acc.isolation_dir,
+                acc.workspace_dir.as_deref(),
+            );
+        }
     }
+    engine.remove_account_runtime_state(&account_id);
     refresh_tray_menu(&app, &engine);
     engine.build_dashboard_snapshot()
 }
 
 #[tauri::command]
-pub fn reset_circuit_breaker(
+pub async fn reset_circuit_breaker(
     app: AppHandle,
     engine: State<'_, Arc<DesktopEngine>>,
     account_id: String,
 ) -> Result<DashboardSnapshot, String> {
+    let _guard = engine.lock_account(&account_id).await;
     let existing = engine
         .db
         .list_accounts()?
@@ -181,7 +202,7 @@ pub fn reset_circuit_breaker(
     if !engine.db.reset_circuit_breaker(&account_id)? {
         return Err("Account not found".to_string());
     }
-    engine.db.clear_locks_for_account(&account_id)?;
+    engine.reset_auth_failure_streak(&account_id);
     if let Some(acc) = existing {
         let _ = engine.db.append_log_record(&AuditLogRecord {
             account_id: Some(&acc.id),
@@ -253,6 +274,7 @@ pub async fn start_auth_session(
     cols: u16,
     rows: u16,
 ) -> Result<AuthSessionInfo, String> {
+    let _guard = engine.lock_account(&account_id).await;
     let accounts = engine.db.list_accounts()?;
     let acc = accounts
         .into_iter()
@@ -302,6 +324,7 @@ pub async fn close_auth_session(
     pty_mgr: State<'_, Arc<AuthPtyManager>>,
     account_id: String,
 ) -> Result<(), String> {
+    let _guard = engine.lock_account(&account_id).await;
     if let Ok(Some(acc)) = engine
         .db
         .list_accounts()

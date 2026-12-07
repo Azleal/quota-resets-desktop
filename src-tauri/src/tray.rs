@@ -50,8 +50,8 @@ pub fn refresh_tray_menu(app: &AppHandle, engine: &DesktopEngine) {
 }
 
 fn build_tray_menu(app: &AppHandle, engine: &DesktopEngine) -> Result<Menu<tauri::Wry>, String> {
-    let snapshot = engine.build_dashboard_snapshot()?;
-    let mode_label = match snapshot.settings.global_mode {
+    let settings = engine.db.get_settings()?;
+    let mode_label = match settings.global_mode {
         TriggerMode::Auto => "当前模式: 自动激活",
         TriggerMode::Scheduled => "当前模式: 定时激活",
         TriggerMode::Manual => "当前模式: 仅手动",

@@ -17,6 +17,56 @@ use crate::scheduler::{
     format_usage_summary, parse_rfc3339_utc, resolve_warmup_window_timestamps, slugify_group,
 };
 
+pub fn sanitize_webhook_detail(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(200));
+    for word in raw.split_whitespace() {
+        let stripped = word.trim_matches(|c: char| matches!(c, '\'' | '"' | '(' | ')' | '[' | ']' | ',' | ';'));
+        let lower = stripped.to_ascii_lowercase();
+        let has_win_drive_path = {
+            let bytes = stripped.as_bytes();
+            bytes.windows(3).any(|w| {
+                w[0].is_ascii_alphabetic() && w[1] == b':' && (w[2] == b'\\' || w[2] == b'/')
+            })
+        };
+        let masked = if stripped.contains("/Users/")
+            || stripped.contains("/home/")
+            || has_win_drive_path
+        {
+            "<local-path>"
+        } else if lower.contains("sk-") || lower.contains("bearer") {
+            "<redacted>"
+        } else {
+            word
+        };
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(masked);
+        if out.chars().count() >= 180 {
+            break;
+        }
+    }
+    out
+}
+
+fn spawn_notification(
+    app: Option<&AppHandle>,
+    http: &reqwest::Client,
+    settings: &crate::models::AppSettings,
+    title: String,
+    body: String,
+) {
+    let Some(handle) = app else {
+        return;
+    };
+    let h_clone = handle.clone();
+    let http_clone = http.clone();
+    let settings_clone = settings.clone();
+    tokio::spawn(async move {
+        dispatch_notification(&h_clone, &http_clone, &settings_clone, &title, &body).await;
+    });
+}
+
 impl DesktopEngine {
     /// 激活触发成功后立即重新读取账号并对官方 CLI `/usage` 复探余量；若上游尚在延迟入账，额外等待并重试一次。
     pub(crate) async fn probe_after_warmup(
@@ -94,9 +144,27 @@ impl DesktopEngine {
             Ok((Some(0), stdout, _stderr)) => {
                 let usage = adapter.parse_warmup_usage(&stdout);
                 let now = Utc::now();
+                let now_iso = now.to_rfc3339();
                 let (started_iso, next_iso) = resolve_warmup_window_timestamps(acc, now);
                 self.db
-                    .record_warmup_success(&acc.id, &started_iso, next_iso.as_deref())?;
+                    .record_warmup_success(&acc.id, &started_iso, next_iso.as_deref(), &now_iso)?;
+                if let Some(g) = group_label {
+                    let group_prefix = format!("{}:{}:", acc.id, slugify_group(g));
+                    if !window_key.starts_with(&group_prefix) {
+                        let _ = self.db.record_idempotency_lock(
+                            &format!("{group_prefix}cd:{}", now.timestamp_millis()),
+                            &acc.id,
+                        );
+                    }
+                } else {
+                    for group in &acc.quota_groups {
+                        let group_prefix = format!("{}:{}:", acc.id, slugify_group(&group.group_name));
+                        let _ = self.db.record_idempotency_lock(
+                            &format!("{group_prefix}cd:{}", now.timestamp_millis()),
+                            &acc.id,
+                        );
+                    }
+                }
 
                 let usage_suffix = format_usage_summary(&usage);
                 let group_prefix = group_label
@@ -121,8 +189,8 @@ impl DesktopEngine {
                     remaining_percent: acc.remaining_percent,
                     duration_ms: Some(elapsed_ms),
                 });
+                spawn_notification(app, &self.http, &settings, "窗口已成功激活".to_string(), msg.clone());
                 if let Some(handle) = app {
-                    dispatch_notification(handle, &self.http, &settings, "窗口已成功激活", &msg).await;
                     let _ = handle.emit("dashboard-updated", ());
                 }
                 Ok(msg)
@@ -134,62 +202,106 @@ impl DesktopEngine {
                     code,
                     stderr.trim().chars().take(180).collect::<String>()
                 );
-                let (reason_text, exhausted, keep_lock, session_healthy) = match class {
+                match class {
                     FailureClass::AuthRequired => {
                         let invalidate = self.record_auth_failure_and_should_invalidate(acc);
+                        let _ = self.db.delete_idempotency_lock(window_key);
                         if invalidate {
-                            ("CLI 需要重新授权登录".to_string(), false, false, false)
+                            let reason_text = "CLI 需要重新授权登录".to_string();
+                            let _ = self.db.record_circuit_break(&acc.id, &reason_text, false, false);
+                            let _ = self.db.append_log_record(&AuditLogRecord {
+                                account_id: Some(&acc.id),
+                                provider_id: acc.provider_id,
+                                action: "circuit_break",
+                                outcome: "error",
+                                message: &detail,
+                                sent_prompt: Some(&logged_prompt),
+                                remaining_percent: acc.remaining_percent,
+                                duration_ms: Some(elapsed_ms),
+                                ..Default::default()
+                            });
+                            spawn_notification(
+                                app,
+                                &self.http,
+                                &settings,
+                                format!("{} 自动唤醒已熔断", acc.alias),
+                                reason_text,
+                            );
                         } else {
-                            (
-                                format!("单次鉴权状态波动，待复核: {detail}"),
-                                false,
-                                false,
-                                true,
-                            )
+                            // 单次鉴权波动不死锁为 circuit_broken，留待下轮自动探针复核恢复
+                            let warn_msg = format!("单次鉴权状态波动，待复核: {detail}");
+                            let _ = self.db.append_log_record(&AuditLogRecord {
+                                account_id: Some(&acc.id),
+                                provider_id: acc.provider_id,
+                                action: "warmup_sent",
+                                outcome: "warn",
+                                message: &warn_msg,
+                                sent_prompt: Some(&logged_prompt),
+                                remaining_percent: acc.remaining_percent,
+                                duration_ms: Some(elapsed_ms),
+                                ..Default::default()
+                            });
                         }
+                        if let Some(handle) = app {
+                            let _ = handle.emit("dashboard-updated", ());
+                        }
+                        Err(detail)
                     }
-                    FailureClass::RateLimited => (
-                        "仍处于官方限流中，已熔断等待下次 Reset".to_string(),
-                        true,
-                        true,
-                        true,
-                    ),
-                    FailureClass::Transient => (
-                        format!("CLI 执行异常，已熔断停机: {detail}"),
-                        false,
-                        false,
-                        true,
-                    ),
-                };
-                if !keep_lock {
-                    let _ = self.db.delete_idempotency_lock(window_key);
+                    FailureClass::RateLimited => {
+                        let reason_text = "仍处于官方限流中，已熔断等待下次 Reset".to_string();
+                        let _ = self.db.record_circuit_break(&acc.id, &reason_text, true, true);
+                        let _ = self.db.append_log_record(&AuditLogRecord {
+                            account_id: Some(&acc.id),
+                            provider_id: acc.provider_id,
+                            action: "circuit_break",
+                            outcome: "error",
+                            message: &detail,
+                            sent_prompt: Some(&logged_prompt),
+                            remaining_percent: acc.remaining_percent,
+                            duration_ms: Some(elapsed_ms),
+                            ..Default::default()
+                        });
+                        spawn_notification(
+                            app,
+                            &self.http,
+                            &settings,
+                            format!("{} 自动唤醒已熔断", acc.alias),
+                            reason_text,
+                        );
+                        if let Some(handle) = app {
+                            let _ = handle.emit("dashboard-updated", ());
+                        }
+                        Err(detail)
+                    }
+                    FailureClass::Transient => {
+                        let safe_detail = sanitize_webhook_detail(&detail);
+                        let reason_text = format!("CLI 执行异常，已熔断停机: {detail}");
+                        let _ = self.db.delete_idempotency_lock(window_key);
+                        let _ = self.db.record_circuit_break(&acc.id, &reason_text, false, true);
+                        let _ = self.db.append_log_record(&AuditLogRecord {
+                            account_id: Some(&acc.id),
+                            provider_id: acc.provider_id,
+                            action: "circuit_break",
+                            outcome: "error",
+                            message: &detail,
+                            sent_prompt: Some(&logged_prompt),
+                            remaining_percent: acc.remaining_percent,
+                            duration_ms: Some(elapsed_ms),
+                            ..Default::default()
+                        });
+                        spawn_notification(
+                            app,
+                            &self.http,
+                            &settings,
+                            format!("{} 自动唤醒已熔断", acc.alias),
+                            format!("CLI 执行异常，已熔断停机: {safe_detail}"),
+                        );
+                        if let Some(handle) = app {
+                            let _ = handle.emit("dashboard-updated", ());
+                        }
+                        Err(detail)
+                    }
                 }
-                let _ = self
-                    .db
-                    .record_circuit_break(&acc.id, &reason_text, exhausted, session_healthy);
-                let _ = self.db.append_log_record(&AuditLogRecord {
-                    account_id: Some(&acc.id),
-                    provider_id: acc.provider_id,
-                    action: "circuit_break",
-                    outcome: "error",
-                    message: &detail,
-                    sent_prompt: Some(&logged_prompt),
-                    remaining_percent: acc.remaining_percent,
-                    duration_ms: Some(elapsed_ms),
-                    ..Default::default()
-                });
-                if let Some(handle) = app {
-                    dispatch_notification(
-                        handle,
-                        &self.http,
-                        &settings,
-                        &format!("{} 自动唤醒已熔断", acc.alias),
-                        &reason_text,
-                    )
-                    .await;
-                    let _ = handle.emit("dashboard-updated", ());
-                }
-                Err(detail)
             }
             Err(err) => {
                 let _ = self.db.delete_idempotency_lock(window_key);
@@ -205,15 +317,14 @@ impl DesktopEngine {
                     duration_ms: Some(elapsed_ms),
                     ..Default::default()
                 });
+                spawn_notification(
+                    app,
+                    &self.http,
+                    &settings,
+                    format!("{} 自动唤醒已熔断", acc.alias),
+                    sanitize_webhook_detail(&err),
+                );
                 if let Some(handle) = app {
-                    dispatch_notification(
-                        handle,
-                        &self.http,
-                        &settings,
-                        &format!("{} 自动唤醒已熔断", acc.alias),
-                        &err,
-                    )
-                    .await;
                     let _ = handle.emit("dashboard-updated", ());
                 }
                 Err(err)
@@ -253,7 +364,7 @@ impl DesktopEngine {
         };
         let elapsed_ms = started.elapsed().as_millis() as i64;
 
-        let mut outcome = if code.is_some() && code != Some(0) && stdout.trim().is_empty() {
+        let mut outcome = if code != Some(0) && stdout.trim().is_empty() {
             let class = classify_cli_failure(code, &stdout, &stderr);
             let msg = stderr.trim().chars().take(160).collect::<String>();
             match class {
@@ -262,7 +373,28 @@ impl DesktopEngine {
                 FailureClass::Transient => ProbeOutcome::Failed(msg),
             }
         } else {
-            adapter.parse_probe_stdout(&stdout)
+            let parsed = adapter.parse_probe_stdout(&stdout);
+            if matches!(parsed, ProbeOutcome::Failed(_))
+                && (code != Some(0) || !stderr.trim().is_empty())
+            {
+                let class = classify_cli_failure(code, &stdout, &stderr);
+                let msg = stderr.trim().chars().take(160).collect::<String>();
+                match class {
+                    FailureClass::AuthRequired => ProbeOutcome::AuthRequired(if msg.is_empty() {
+                        stdout.trim().chars().take(160).collect()
+                    } else {
+                        msg
+                    }),
+                    FailureClass::RateLimited => ProbeOutcome::RateLimited(if msg.is_empty() {
+                        stdout.trim().chars().take(160).collect()
+                    } else {
+                        msg
+                    }),
+                    FailureClass::Transient => parsed,
+                }
+            } else {
+                parsed
+            }
         };
 
         if let ProbeOutcome::UsageSnapshot {
@@ -320,8 +452,7 @@ impl DesktopEngine {
                             .latest_lock_time_for_prefix(&prefix)
                             .ok()
                             .flatten()
-                            .and_then(|ts| parse_rfc3339_utc(Some(&ts)))
-                            .or_else(|| parse_rfc3339_utc(acc.last_warmup_at.as_deref()));
+                            .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
                         if recent_lock.is_some_and(|t| (now - t) < chrono::Duration::minutes(cooldown)) {
                             b.unstarted = false;
                         }

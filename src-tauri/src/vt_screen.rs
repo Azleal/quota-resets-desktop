@@ -20,6 +20,8 @@ enum ParseState {
     Csi,
     Osc,
     OscEsc,
+    StringSeq,
+    StringEsc,
     Charset,
 }
 
@@ -126,7 +128,15 @@ impl VtScreen {
                     self.state = ParseState::Csi;
                 }
                 ']' => self.state = ParseState::Osc,
+                'P' | '_' | '^' | 'X' => self.state = ParseState::StringSeq,
                 '(' | ')' | '*' | '+' => self.state = ParseState::Charset,
+                'M' => {
+                    if self.row > 0 {
+                        self.row -= 1;
+                    }
+                    self.pending_wrap = false;
+                    self.state = ParseState::Normal;
+                }
                 '7' => {
                     self.saved_row = self.row;
                     self.saved_col = self.col;
@@ -150,6 +160,18 @@ impl VtScreen {
             ParseState::Charset => {
                 self.state = ParseState::Normal;
             }
+            ParseState::StringSeq => {
+                if ch == '\x1b' {
+                    self.state = ParseState::StringEsc;
+                }
+            }
+            ParseState::StringEsc => {
+                self.state = match ch {
+                    '\\' => ParseState::Normal,
+                    '\x1b' => ParseState::StringEsc,
+                    _ => ParseState::StringSeq,
+                };
+            }
             ParseState::Osc => {
                 if ch == '\x07' {
                     self.state = ParseState::Normal;
@@ -158,10 +180,10 @@ impl VtScreen {
                 }
             }
             ParseState::OscEsc => {
-                self.state = if ch == '\\' {
-                    ParseState::Normal
-                } else {
-                    ParseState::Osc
+                self.state = match ch {
+                    '\\' => ParseState::Normal,
+                    '\x1b' => ParseState::OscEsc,
+                    _ => ParseState::Osc,
                 };
             }
             ParseState::Csi => {
@@ -177,7 +199,8 @@ impl VtScreen {
 
     fn parse_params(&self) -> (bool, Vec<usize>) {
         let raw = std::str::from_utf8(&self.csi_buf).unwrap_or("");
-        let is_private = raw.starts_with('?') || raw.starts_with('>');
+        let is_private = raw.starts_with(['?', '>', '<', '='])
+            || raw.bytes().any(|b| (b' '..=b'/').contains(&b));
         let body = raw.trim_start_matches(|c: char| !c.is_ascii_digit() && c != ';');
         let nums = if body.is_empty() {
             Vec::new()
@@ -226,6 +249,10 @@ impl VtScreen {
             }
             'G' => {
                 self.col = p0.saturating_sub(1).min(self.cols - 1);
+                self.pending_wrap = false;
+            }
+            'd' => {
+                self.row = p0.saturating_sub(1).min(self.rows - 1);
                 self.pending_wrap = false;
             }
             'H' | 'f' => {
