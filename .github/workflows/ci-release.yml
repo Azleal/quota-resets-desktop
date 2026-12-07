@@ -7,6 +7,12 @@ on:
       - "v*"
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish non-draft GitHub release (default false creates draft release)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,13 +60,18 @@ jobs:
             libgtk-3-dev \
             libglib2.0-dev
 
-      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck && pnpm lint && pnpm test && pnpm build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Verify Tag Version Consistency
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: node scripts/check-release-version.mjs "${{ github.ref_name }}"
+      - name: Verify Release Version & Changelog Consistency
+        shell: bash
+        run: |
+          TAG_ARG=""
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG_ARG="${{ github.ref_name }}"
+          fi
+          node scripts/check-release-version.mjs "$TAG_ARG"
 
   build-release:
     needs: test
@@ -133,11 +144,12 @@ jobs:
             libgtk-3-dev \
             libglib2.0-dev
 
-      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm install --frozen-lockfile
 
       - name: Build Signed Bundles
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm tauri build --target ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v5
@@ -184,9 +196,21 @@ jobs:
           if [ -s release-notes.md ]; then
             NOTES_ARGS=(--notes-file release-notes.md)
           fi
+          IS_DRAFT="false"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.publish_release }}" != "true" ]]; then
+            IS_DRAFT="true"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "Quota Resets ${TAG}" "${NOTES_ARGS[@]}" || true
             gh release upload "$TAG" release-assets/* --clobber
+            EDIT_ARGS=(--title "Quota Resets ${TAG}" --draft="$IS_DRAFT")
+            if [ -s release-notes.md ]; then
+              EDIT_ARGS+=(--notes-file release-notes.md)
+            fi
+            gh release edit "$TAG" "${EDIT_ARGS[@]}"
           else
-            gh release create "$TAG" release-assets/* --title "Quota Resets ${TAG}" "${NOTES_ARGS[@]}"
+            CREATE_ARGS=(--title "Quota Resets ${TAG}" --target "${{ github.sha }}" "${NOTES_ARGS[@]}")
+            if [[ "$IS_DRAFT" == "true" ]]; then
+              CREATE_ARGS+=(--draft)
+            fi
+            gh release create "$TAG" release-assets/* "${CREATE_ARGS[@]}"
           fi

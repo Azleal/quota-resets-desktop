@@ -1287,6 +1287,19 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
     assert!(validate_feed_url("https://[::ffff:169.254.169.254]/pulse.json").is_err());
     assert!(validate_feed_url("https://169.254.169.254/latest/meta-data/").is_err());
     assert!(validate_feed_url("https://10.0.0.1/internal").is_err());
+    assert!(validate_feed_url("https://100.64.0.1/internal").is_err());
+    assert!(validate_feed_url("https://198.18.0.1/bench").is_err());
+    assert!(validate_feed_url("https://[2002:7f00:1::1]/v6").is_err());
+    assert!(validate_feed_url("https://[64:ff9b::7f00:1]/nat64").is_err());
+    assert!(validate_feed_url("https://localhost./pulse.json").is_err());
+    assert!(validate_feed_url("https://rebind.attacker.example./webhook").is_err());
+    assert!(validate_feed_url("https://sub.localhost/pulse.json").is_err());
+    assert!(validate_feed_url("https://sub.localhost.localdomain/pulse.json").is_err());
+    assert!(validate_feed_url("https://240.0.0.1/reserved").is_err());
+    assert!(validate_feed_url("https://192.88.99.1/relay").is_err());
+    assert!(validate_feed_url("https://[100::1]/discard").is_err());
+    assert!(validate_feed_url("https://meta.internal./pulse.json").is_err());
+    assert!(validate_feed_url("https://printer.home.arpa/pulse.json").is_err());
     assert!(validate_feed_url("file:///etc/passwd").is_err());
     assert_eq!(
         sanitize_detail_url("https://evil.example/phish", ProviderId::Claude),
@@ -1296,7 +1309,7 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server_task = tokio::spawn(async move {
-        for _ in 0..3 {
+        for i in 0..4 {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0_u8; 2048];
             let n = sock.read(&mut buf).await.unwrap();
@@ -1305,6 +1318,14 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
                 sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                     .await
                     .unwrap();
+            } else if i == 3 {
+                let body = r#"{"schemaVersion":1,"providers":[{"providerId":"codex","displayName":"Codex","latestResetId":"ev-2","latestResetAt":null,"resetType":null,"latestEventAt":null,"latestEventKind":null,"outageStatus":"operational","detailUrl":"https://quota-resets.com/providers/codex"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
             } else if req.to_ascii_lowercase().contains("if-none-match: \"v1\"") {
                 sock.write_all(b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n")
                     .await
@@ -1347,13 +1368,60 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
     send_webhook_with_opts(&client, &webhook_url, "Title", "Body", true)
         .await
         .unwrap();
+
+    // When server responds 200 OK without an ETag header, stale ETag must be cleared
+    let fourth = fetch_pulse_json_with_opts(&client, &url, etag.as_deref(), true)
+        .await
+        .unwrap();
+    let PulseSyncOutcome::Updated { etag: cleared_etag, .. } = fourth else {
+        panic!("expected updated on 4th fetch");
+    };
+    assert_eq!(cleared_etag, None);
     server_task.await.unwrap();
 
-    let rss = r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><category>claude</category><guid>ev-1</guid><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate></item></channel></rss>"#;
+    let rss = r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>
+      <item id="1"><category>claude</category><guid isPermaLink="false">ev-old</guid><pubDate>Mon, 30 Nov 2026 10:00:00 GMT</pubDate></item>
+      <item><category>claude</category><guid isPermaLink="false"><![CDATA[ev-1]]></guid><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate></item>
+      <item><title>[CODEX] Reset detected</title><guid isPermaLink="false">cx&amp;lt;9</guid><pubDate>Tue, 01 Dec 2026 12:00:00 GMT</pubDate></item>
+    </channel></rss>"#;
     let parsed = parse_rss_to_pulse(rss);
+    assert_eq!(parsed.len(), 2);
+    let claude_rss = parsed.iter().find(|p| p.provider_id == "claude").unwrap();
+    let codex_rss = parsed.iter().find(|p| p.provider_id == "codex").unwrap();
+    assert_eq!(claude_rss.latest_reset_id.as_deref(), Some("ev-1"));
+    assert_eq!(claude_rss.display_name, "Claude Code");
+    assert_eq!(codex_rss.latest_reset_id.as_deref(), Some("cx&lt;9"));
+
+    // Verify DesktopEngine::sync_pulse_from_url clears pulse_etag on 200 OK without ETag header
+    let sync_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sync_addr = sync_listener.local_addr().unwrap();
+    let sync_srv = tokio::spawn(async move {
+        for with_etag in [true, false] {
+            let (mut sock, _) = sync_listener.accept().await.unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let body = r#"{"schemaVersion":1,"providers":[]}"#;
+            let etag_hdr = if with_etag { "ETag: \"sync-v1\"\r\n" } else { "" };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{etag_hdr}Content-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+    let sync_tmp = tempfile::tempdir().unwrap();
+    let sync_db = Arc::new(DbHandle::open_in_memory().unwrap());
+    let sync_engine = DesktopEngine::new(Arc::clone(&sync_db), client.clone(), sync_tmp.path().to_path_buf());
+    let sync_url = format!("http://127.0.0.1:{}/pulse.json", sync_addr.port());
+    sync_engine.sync_pulse_from_url(None, &sync_url, true).await.unwrap();
+    assert_eq!(sync_db.get_kv("pulse_etag").unwrap().as_deref(), Some("\"sync-v1\""));
+    sync_engine.sync_pulse_from_url(None, &sync_url, true).await.unwrap();
+    assert_eq!(sync_db.get_kv("pulse_etag").unwrap().as_deref(), Some(""));
+    sync_srv.await.unwrap();
     let next = vec![PulseProviderState {
         latest_reset_id: Some("ev-2".to_string()),
-        ..parsed[0].clone()
+        ..claude_rss.clone()
     }];
     assert_eq!(detect_newly_reset_providers(&parsed, &next).len(), 1);
     assert_eq!(

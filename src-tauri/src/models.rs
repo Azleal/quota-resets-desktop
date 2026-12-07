@@ -33,6 +33,15 @@ impl ProviderId {
     pub fn detail_url(self) -> String {
         format!("https://quota-resets.com/providers/{}", self.as_str())
     }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "OpenAI Codex",
+            Self::Agy => "Google Antigravity",
+            Self::Grok => "xAI Grok",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

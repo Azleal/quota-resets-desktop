@@ -10,7 +10,7 @@ use crate::models::{AccountProfile, AccountView, DashboardSnapshot};
 use crate::notify::dispatch_notification;
 use crate::providers::{get_adapter, is_group_quota_exhausted, ProbeOutcome};
 use crate::pulse::{
-    detect_newly_reset_providers, fetch_pulse_json, PulseSyncOutcome, BUILTIN_PULSE_URL,
+    detect_newly_reset_providers, fetch_pulse_json_with_opts, PulseSyncOutcome, BUILTIN_PULSE_URL,
 };
 use crate::scheduler::{
     evaluate_account_window, evaluate_auto_trigger, format_policy_block_reason,
@@ -124,11 +124,26 @@ impl DesktopEngine {
     }
 
     pub async fn sync_pulse(&self, app: Option<&AppHandle>) -> Result<(), String> {
+        self.sync_pulse_from_url(app, BUILTIN_PULSE_URL, false).await
+    }
+
+    pub async fn sync_pulse_from_url(
+        &self,
+        app: Option<&AppHandle>,
+        url: &str,
+        allow_loopback: bool,
+    ) -> Result<(), String> {
         let settings = self.db.get_settings()?;
         let prev_pulses = self.db.list_pulses()?;
         let prev_etag = self.db.get_kv("pulse_etag")?;
 
-        let outcome = fetch_pulse_json(&self.http, BUILTIN_PULSE_URL, prev_etag.as_deref()).await;
+        let outcome = fetch_pulse_json_with_opts(
+            &self.http,
+            url,
+            prev_etag.as_deref(),
+            allow_loopback,
+        )
+        .await;
 
         let now_iso = Utc::now().to_rfc3339();
         let _ = self.db.set_kv("last_pulse_sync_at", &now_iso);
@@ -142,12 +157,12 @@ impl DesktopEngine {
                 Ok(())
             }
             Ok(PulseSyncOutcome::Updated { providers, etag }) => {
-                if let Some(e) = etag {
-                    let _ = self.db.set_kv("pulse_etag", &e);
-                }
-                let _ = self.db.set_kv("last_pulse_status", "200 OK");
                 let changed = detect_newly_reset_providers(&prev_pulses, &providers);
                 self.db.save_pulses(&providers)?;
+                let _ = self
+                    .db
+                    .set_kv("pulse_etag", etag.as_deref().unwrap_or_default());
+                let _ = self.db.set_kv("last_pulse_status", "200 OK");
                 for item in changed {
                     if let Some(pid) = crate::models::ProviderId::from_str_id(&item.provider_id) {
                         let msg = format!(

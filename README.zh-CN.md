@@ -83,6 +83,7 @@ pnpm install
 pnpm typecheck
 pnpm lint
 pnpm test
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 pnpm tauri dev
 ```

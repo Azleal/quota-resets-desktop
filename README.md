@@ -50,7 +50,7 @@ Website & official global reset tracker: [https://quota-resets.com](https://quot
 
 Go to **Strategy Templates** to inspect, edit, duplicate, or create scheduling strategies:
 
-- **Always Rolling**: Triggers immediately whenever a rolling window expires (`ready_idle`) or resets to full capacity (`100.00%`).
+- **Always Rolling (Recommended)**: Triggers immediately whenever a rolling window expires (`ready_idle`) or resets to full capacity (`100.00%`).
 - **Workday Pre-warm**: Restricts auto-activation to your configured active hours and weekdays (default `07:30–21:30`; editable anytime, with one-click **Reset Default**).
 - **Scheduled Times**: Triggers once per configured daily `HH:MM` checkpoint.
 - **Notify Only**: Probes usage and sends reset alerts without automatically sending prompts.
@@ -84,6 +84,7 @@ pnpm install
 pnpm typecheck
 pnpm lint
 pnpm test
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 pnpm tauri dev
 ```
