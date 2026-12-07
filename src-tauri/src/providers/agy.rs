@@ -119,17 +119,30 @@ fn ensure_agy_profile_initialized(app_data_dir: &Path, sandbox_dir: &Path) {
     if let Ok(raw) = std::fs::read_to_string(&settings_path) {
         if let Ok(mut val) = serde_json::from_str::<Value>(&raw) {
             if let Some(obj) = val.as_object_mut() {
-                obj.entry("allowNonWorkspaceAccess".to_string())
-                    .or_insert(Value::Bool(true));
+                let mut dirty = false;
+                if !obj.contains_key("allowNonWorkspaceAccess") {
+                    obj.insert("allowNonWorkspaceAccess".to_string(), Value::Bool(true));
+                    dirty = true;
+                }
+                if !obj.contains_key("model") {
+                    obj.insert(
+                        "model".to_string(),
+                        Value::String("Gemini 4 Hydrogen (Low)".to_string()),
+                    );
+                    dirty = true;
+                }
                 let arr = obj
                     .entry("trustedWorkspaces".to_string())
                     .or_insert_with(|| Value::Array(Vec::new()));
                 if let Some(list) = arr.as_array_mut() {
                     if !list.iter().any(|v| v.as_str() == Some(ws_str.as_str())) {
                         list.push(Value::String(ws_str));
-                        if let Ok(next) = serde_json::to_string_pretty(&val) {
-                            let _ = std::fs::write(&settings_path, format!("{next}\n"));
-                        }
+                        dirty = true;
+                    }
+                }
+                if dirty {
+                    if let Ok(next) = serde_json::to_string_pretty(&val) {
+                        let _ = std::fs::write(&settings_path, format!("{next}\n"));
                     }
                 }
             }
@@ -137,6 +150,7 @@ fn ensure_agy_profile_initialized(app_data_dir: &Path, sandbox_dir: &Path) {
     } else {
         let initial = serde_json::json!({
             "allowNonWorkspaceAccess": true,
+            "model": "Gemini 4 Hydrogen (Low)",
             "trustedWorkspaces": [ws_str],
         });
         if let Ok(next) = serde_json::to_string_pretty(&initial) {
@@ -150,7 +164,7 @@ fn infer_warmup_model_for_group(group_name: &str) -> Option<String> {
     if lower.contains("claude") || lower.contains("gpt") || lower.contains("3p") {
         Some("claude-sonnet-5-5-low".to_string())
     } else {
-        None
+        Some("gemini-4-hydrogen-low".to_string())
     }
 }
 
@@ -243,21 +257,24 @@ impl ProviderAdapter for AgyAdapter {
     ) -> Result<CliInvocation, String> {
         let env_vars = self.build_env(account, sandbox_dir)?;
         let prompt = sanitized_prompt(&account.prompt_text);
+        let resolved_model = model
+            .map(str::trim)
+            .filter(|m| is_safe_model_id(m))
+            .unwrap_or("gemini-4-hydrogen-low");
         let mut args = vec![
             "-p".to_string(),
             prompt,
             "--disable-slash-commands".to_string(),
             "--effort".to_string(),
             "low".to_string(),
+            "--model".to_string(),
+            resolved_model.to_string(),
             "--output-format".to_string(),
             "json".to_string(),
             "--print-timeout".to_string(),
             "20s".to_string(),
         ];
-        if let Some(model_id) = model.map(str::trim).filter(|m| is_safe_model_id(m)) {
-            args.push("--model".to_string());
-            args.push(model_id.to_string());
-        }
+        let _ = &mut args;
 
         Ok(CliInvocation {
             program: "agy".to_string(),
@@ -317,7 +334,12 @@ impl ProviderAdapter for AgyAdapter {
         let env_vars = self.build_env(account, sandbox_dir)?;
         Ok(CliInvocation {
             program: "agy".to_string(),
-            args: vec![],
+            args: vec![
+                "--model".to_string(),
+                "gemini-4-hydrogen-low".to_string(),
+                "--effort".to_string(),
+                "low".to_string(),
+            ],
             env_vars,
             cwd: sandbox_dir.to_path_buf(),
         })
@@ -681,5 +703,56 @@ mod tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn agy_initializes_lowest_model_and_enforces_low_effort_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let iso = tmp.path().join("iso");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&iso).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let acc = AccountProfile {
+            id: "agy-t".to_string(),
+            provider_id: ProviderId::Agy,
+            alias: "t".to_string(),
+            isolation_dir: iso.to_string_lossy().into_owned(),
+            workspace_dir: Some(ws.to_string_lossy().into_owned()),
+            account_email: None,
+            plan_tier: None,
+            quota_groups: vec![],
+            trigger_mode: crate::models::TriggerMode::Auto,
+            template: crate::models::StrategyTemplate::AlwaysRolling,
+            active_start_hhmm: "00:00".to_string(),
+            active_end_hhmm: "23:59".to_string(),
+            weekdays_only: false,
+            scheduled_times: vec![],
+            window_duration_minutes: 300,
+            prompt_text: ".".to_string(),
+            window_started_at: None,
+            next_reset_at: None,
+            exhausted: false,
+            remaining_percent: None,
+            weekly_remaining_percent: None,
+            session_healthy: true,
+            circuit_broken: false,
+            circuit_reason: None,
+            last_warmup_at: None,
+            last_probe_at: None,
+        };
+        let adapter = AgyAdapter;
+        let auth_cmd = adapter.build_auth_command(&acc, &ws).unwrap();
+        assert!(auth_cmd.args.windows(2).any(|w| w == ["--model", "gemini-4-hydrogen-low"]));
+        assert!(auth_cmd.args.windows(2).any(|w| w == ["--effort", "low"]));
+
+        let warmup_cmd = adapter.build_warmup_command(&acc, &ws).unwrap();
+        assert!(warmup_cmd.args.windows(2).any(|w| w == ["--model", "gemini-4-hydrogen-low"]));
+        assert!(warmup_cmd.args.windows(2).any(|w| w == ["--effort", "low"]));
+
+        let settings_raw = std::fs::read_to_string(iso.join(".gemini/antigravity-cli/settings.json")).unwrap();
+        assert!(settings_raw.contains("\"Gemini 4 Hydrogen (Low)\""));
+        assert_eq!(infer_warmup_model_for_group("Gemini Models").as_deref(), Some("gemini-4-hydrogen-low"));
+        assert_eq!(infer_warmup_model_for_group("Claude and GPT models").as_deref(), Some("claude-sonnet-5-5-low"));
     }
 }

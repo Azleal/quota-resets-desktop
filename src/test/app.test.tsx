@@ -210,6 +210,22 @@ function makeSnapshot(): DashboardSnapshot {
         remainingPercent: 100,
         durationMs: 420,
       },
+      {
+        id: 2,
+        createdAt: "2026-12-06T00:05:00.000Z",
+        accountId: "agy-work",
+        providerId: "agy",
+        action: "probe",
+        outcome: "ok",
+        message: "Gemini Models: 5h 99.6% / 周 70.0%",
+        sentPrompt: null,
+        inputTokens: null,
+        outputTokens: null,
+        totalTokens: null,
+        costUsd: null,
+        remainingPercent: 99.6,
+        durationMs: 7200,
+      },
     ],
     lastPulseSyncAt: "2026-12-06T00:00:00.000Z",
     lastPulseStatus: "304 Not Modified",
@@ -280,6 +296,18 @@ function makeMockApi(): DesktopApi {
     }),
     testWebhook: vi.fn(() => Promise.resolve("Webhook sent OK")),
     openExternalUrl: vi.fn(() => Promise.resolve()),
+    clearAuditLogs: vi.fn((scope = "all") => {
+      state = {
+        ...state,
+        logs:
+          scope === "probe"
+            ? state.logs.filter((l) => l.action !== "probe")
+            : scope === "operations"
+              ? state.logs.filter((l) => l.action === "probe")
+              : [],
+      };
+      return Promise.resolve(state);
+    }),
   };
 }
 
@@ -442,20 +470,34 @@ describe("Quota Resets Desktop UI & Security", () => {
       );
     });
 
-    // Audit Logs tab displays full YYYY-MM-DD date, provider icon, alias tooltip, readable action + compact tokens, and opens Detail modal
+    // Audit Logs tab displays minute-precision dates, Tokens column without %, category tabs, detail modal, and two-step clear confirmation
     fireEvent.click(screen.getByRole("button", { name: "Audit Logs" }));
     expect(screen.getByText("Claude Primary")).toBeInTheDocument();
-    expect(screen.getByText(/16 tok/)).toBeInTheDocument();
+    expect(screen.getByText("16")).toBeInTheDocument();
     expect(screen.getByText(/Warmup · gemini-4-neon/)).toBeInTheDocument();
-    expect(screen.getByText(/2026-12-06/)).toBeInTheDocument();
+    expect(screen.getAllByText(/2026-12-06 \d{2}:\d{2}$/).length).toBeGreaterThanOrEqual(2);
 
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("tab", { name: /\/usage Probes \(1\)/ }));
+    expect(screen.queryByText(/Warmup · gemini-4-neon/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Gemini Models: 5h 99\.6%/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Actions & Auth \(1\)/ }));
+    expect(screen.getByText(/Warmup · gemini-4-neon/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "View" })[0]!);
     expect(await screen.findByText("Audit Log Details")).toBeInTheDocument();
     expect(screen.getByText("gemini-4-neon")).toBeInTheDocument();
     expect(screen.getByText("hi")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => {
       expect(screen.queryByText("Audit Log Details")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear Logs" }));
+    expect(await screen.findByText("Confirm Clear Logs")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Clear" }));
+    await waitFor(() => {
+      expect(api.clearAuditLogs).toHaveBeenCalledWith("operations");
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Accounts" }));

@@ -108,6 +108,7 @@ pub fn run() {
             commands::update_settings,
             commands::test_webhook,
             commands::open_external_url,
+            commands::clear_audit_logs,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Quota Resets Desktop");

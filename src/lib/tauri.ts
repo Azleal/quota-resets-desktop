@@ -48,6 +48,7 @@ export interface DesktopApi {
   updateSettings(settings: AppSettings): Promise<DashboardSnapshot>;
   testWebhook(webhookUrl: string): Promise<string>;
   openExternalUrl(url: string): Promise<void>;
+  clearAuditLogs(scope?: "all" | "probe" | "operations"): Promise<DashboardSnapshot>;
 }
 
 export const desktopApi: DesktopApi = {
@@ -79,4 +80,6 @@ export const desktopApi: DesktopApi = {
     }
     return invoke<void>("open_external_url", { url: safe });
   },
+  clearAuditLogs: (scope = "all") =>
+    invoke<DashboardSnapshot>("clear_audit_logs", { scope }),
 };

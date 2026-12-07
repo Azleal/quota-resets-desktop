@@ -243,11 +243,18 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         .windows(2)
         .any(|w| w == ["--model", "claude-sonnet-5-5-low"]));
 
-    // Unsafe shell metacharacters in model override must be stripped
+    // Unsafe shell metacharacters in model override must be stripped and safely fall back to lowest model
     let agy_unsafe_model = agy_adapter
         .build_warmup_command_for_model(&agy_acc, &sandbox, Some("claude&calc.exe"))
         .unwrap();
-    assert!(!agy_unsafe_model.args.contains(&"--model".to_string()));
+    assert!(!agy_unsafe_model
+        .args
+        .iter()
+        .any(|a| a.contains('&') || a.contains("calc.exe")));
+    assert!(agy_unsafe_model
+        .args
+        .windows(2)
+        .any(|w| w == ["--model", "gemini-4-hydrogen-low"]));
 
     // Grok must fail closed on warmup & auth shell
     let grok_acc = make_account("grok-1", ProviderId::Grok);
@@ -395,7 +402,10 @@ fn cli_usage_parsers_identity_and_agy_multi_group_buckets_decode_accurately() {
             let gemini = &quota_groups[0];
             assert_eq!(gemini.group_name, "Gemini Models");
             assert!(!gemini.five_hour.as_ref().unwrap().unstarted);
-            assert_eq!(gemini.warmup_model, None);
+            assert_eq!(
+                gemini.warmup_model.as_deref(),
+                Some("gemini-4-hydrogen-low")
+            );
 
             let third_party = &quota_groups[1];
             assert_eq!(third_party.group_name, "Claude and GPT models");
@@ -1014,4 +1024,32 @@ async fn pulse_http_304_detail_sanitization_and_ssrf_guards_hold() {
         ),
         ProbeOutcome::UsageSnapshot { exhausted: true, .. }
     ));
+
+    let clear_db = DbHandle::open_in_memory().unwrap();
+    clear_db
+        .append_log_record(&AuditLogRecord {
+            account_id: None,
+            provider_id: ProviderId::Agy,
+            action: "probe",
+            outcome: "ok",
+            message: "probe ok",
+            ..Default::default()
+        })
+        .unwrap();
+    clear_db
+        .append_log_record(&AuditLogRecord {
+            account_id: None,
+            provider_id: ProviderId::Agy,
+            action: "warmup_sent",
+            outcome: "ok",
+            message: "warmup ok",
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(clear_db.clear_audit_logs("probe").unwrap(), 1);
+    let remaining = clear_db.list_logs(10).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].action, "warmup_sent");
+    assert_eq!(clear_db.clear_audit_logs("all").unwrap(), 1);
+    assert!(clear_db.list_logs(10).unwrap().is_empty());
 }

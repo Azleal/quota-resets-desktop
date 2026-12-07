@@ -927,9 +927,19 @@ body {
   overflow: hidden;
 }
 
+.xterm-host .xterm {
+  font-variant-ligatures: none;
+  line-height: 1;
+}
+
 .xterm-host .xterm-viewport {
   overflow-y: auto !important;
   scrollbar-width: thin;
+}
+
+.log-time-cell {
+  white-space: nowrap;
+  font-size: 0.78rem;
 }
 
 [data-tooltip] {

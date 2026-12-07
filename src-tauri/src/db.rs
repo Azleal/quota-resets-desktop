@@ -751,4 +751,15 @@ impl DbHandle {
         }
         Ok(out)
     }
+
+    pub fn clear_audit_logs(&self, scope: &str) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let deleted = match scope {
+            "probe" => conn.execute("DELETE FROM audit_logs WHERE action = 'probe'", []),
+            "operations" => conn.execute("DELETE FROM audit_logs WHERE action != 'probe'", []),
+            _ => conn.execute("DELETE FROM audit_logs", []),
+        }
+        .map_err(|e| format!("clear logs: {e}"))?;
+        Ok(deleted)
+    }
 }

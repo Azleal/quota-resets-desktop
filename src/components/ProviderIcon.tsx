@@ -43,9 +43,15 @@ export function ProviderIcon({
     case "agy":
       return (
         <span style={wrapStyle}>
-          <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.8" />
-            <path d="M7.5 13.5C9.5 8.5 14.5 7 17 11.5C14.8 11 11.8 12.2 10.2 15.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          <svg
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            fillRule="evenodd"
+            aria-hidden="true"
+          >
+            <path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" />
           </svg>
         </span>
       );

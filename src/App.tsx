@@ -236,6 +236,7 @@ export function App({ api = desktopApi }: AppProps) {
             accounts={snapshot.accounts}
             locale={locale}
             theme={snapshot.settings.theme}
+            onClearLogs={(scope) => api.clearAuditLogs(scope).then(setSnapshot)}
           />
         ) : null}
 

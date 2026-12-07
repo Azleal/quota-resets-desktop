@@ -330,3 +330,15 @@ pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
         .open_url(parsed.as_str(), None::<&str>)
         .map_err(|e| format!("open browser: {e}"))
 }
+
+#[tauri::command]
+pub fn clear_audit_logs(
+    app: AppHandle,
+    engine: State<'_, Arc<DesktopEngine>>,
+    scope: Option<String>,
+) -> Result<DashboardSnapshot, String> {
+    let target_scope = scope.as_deref().unwrap_or("all");
+    engine.db.clear_audit_logs(target_scope)?;
+    let _ = app.emit("dashboard-updated", ());
+    engine.build_dashboard_snapshot()
+}

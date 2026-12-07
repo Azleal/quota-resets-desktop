@@ -52,11 +52,14 @@ export function AuthTerminalModal({
       try {
         term = new Terminal({
           cursorBlink: true,
-          fontSize: 12,
-          lineHeight: 1.2,
+          fontFamily:
+            '"Menlo", "SF Mono", "Monaco", "DejaVu Sans Mono", "Cascadia Mono", "Consolas", monospace',
+          fontSize: 13,
+          lineHeight: 1.0,
+          letterSpacing: 0,
           scrollback: 3000,
           scrollOnUserInput: true,
-          convertEol: true,
+          convertEol: false,
           theme: {
             background: "#0d1117",
             foreground: "#e6edf3",
@@ -94,7 +97,17 @@ export function AuthTerminalModal({
     }
 
     async function bootSession() {
-      // 等待一帧让大尺寸弹窗布局稳定后再测算列数/行数，避免 AGY URL 换行或隐藏输入行
+      // 等待字体与大尺寸弹窗布局稳定后再测算列数/行数，确保 ASCII/Unicode 方块字符与输入光标像素对齐
+      try {
+        if (typeof document !== "undefined" && "fonts" in document) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise((resolve) => window.setTimeout(resolve, 120)),
+          ]);
+        }
+      } catch {
+        // ignore font loading quirks in test envs
+      }
       await new Promise<void>((resolve) => {
         if (typeof requestAnimationFrame === "function") {
           requestAnimationFrame(() => resolve());
@@ -144,6 +157,15 @@ export function AuthTerminalModal({
           return;
         }
         setSessionInfo(info);
+        window.setTimeout(() => {
+          if (closed || !term || !fitAddon) return;
+          try {
+            fitAddon.fit();
+            void api.resizeAuthPty(account.id, term.cols, term.rows).catch(() => undefined);
+          } catch {
+            // ignore
+          }
+        }, 80);
       } catch (err) {
         if (!closed) {
           setError(err instanceof Error ? err.message : String(err));
