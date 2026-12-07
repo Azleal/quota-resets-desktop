@@ -35,6 +35,10 @@ Website & official global reset tracker: [https://quota-resets.com](https://quot
 ### 1. Install & Prepare Official CLIs
 
 - Download the installer for your OS from [GitHub Releases](https://github.com/Azleal/quota-resets-desktop/releases) (or build locally from source under [Development](#development)).
+- **macOS Gatekeeper note**: Prebuilt releases use ad-hoc bundle signing (`-`) and are not notarized by Apple yet. If macOS reports `"Quota Resets" is damaged and can't be opened`, drag `Quota Resets.app` to `/Applications` and clear the download quarantine attribute once:
+  ```bash
+  xattr -cr "/Applications/Quota Resets.app"
+  ```
 - Make sure the official CLI for the vendors you plan to manage is installed and available on your `PATH` (for example `claude`, `codex`, or `agy`).
 - **xAI Grok** does not rely on a local CLI warmup command; it operates in **Notify Only** mode via official reset schedules from `quota-resets.com`.
 

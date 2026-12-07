@@ -29,3 +29,4 @@
 - **签名自动更新与六平台构建发布**
   - 集成基于 GitHub Releases 与 Minisign 签名的自动更新机制（启动静默检查、顶部非阻塞提示、设置 → 关于手动检查与下载进度重启安装）。
   - 支持 **macOS**（Apple Silicon / Intel / Universal）、**Windows**（64 位 / 32 位）与 **Linux 桌面版** 自动构建发布。
+  - **macOS 提示说明**：当前公开版尚未接入 Apple 付费公证，若从浏览器下载安装到「应用程序」后首次打开提示“已损坏/无法验证”，在终端执行 `xattr -cr "/Applications/Quota Resets.app"` 清除下载隔离标记即可启动。

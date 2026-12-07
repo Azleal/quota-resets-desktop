@@ -34,6 +34,10 @@
 ### 1. 安装软件并准备官方 CLI
 
 - 前往 [GitHub Releases](https://github.com/Azleal/quota-resets-desktop/releases) 下载对应系统架构的安装包（或参照下方 [本地开发](#本地开发) 章节自行源码构建）。
+- **macOS 首次打开提示说明**：当前版本采用 Ad-hoc 本地打包签名，尚未接入 Apple Developer 付费公证。若从浏览器下载后拖动到「应用程序」仍提示 **“已损坏，无法打开”** 或 **“无法验证开发者”**，在终端执行一次清除隔离属性命令即可正常打开：
+  ```bash
+  xattr -cr "/Applications/Quota Resets.app"
+  ```
 - 请确保你需要管理的厂商对应官方 CLI 已安装并位于系统 `PATH` 中（例如 `claude`、`codex`、`agy`）。
 - **xAI Grok** 不依赖本地 CLI 发送激活请求，而是通过 `quota-resets.com` 官方重置时刻以 **仅通知不发消息** 模式运行。
 
