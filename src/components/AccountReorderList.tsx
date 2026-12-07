@@ -22,6 +22,12 @@ interface DragSession {
   width: number;
 }
 
+interface SwapGuard {
+  blockedTargetIdx: number;
+  mustPassClientY: number;
+  blockWhenGreater: boolean;
+}
+
 export function AccountReorderList({
   accounts,
   locale,
@@ -33,14 +39,16 @@ export function AccountReorderList({
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const prevTopsRef = useRef<Map<string, number>>(new Map());
+  const swapGuardRef = useRef<SwapGuard | null>(null);
   const latestAccountsRef = useRef(accounts);
   latestAccountsRef.current = accounts;
   const onChangeRef = useRef(onChangeOrder);
   onChangeRef.current = onChangeOrder;
 
-  function captureTops() {
+  function captureTops(excludeId?: string) {
     const map = new Map<string, number>();
     rowRefs.current.forEach((el, id) => {
+      if (id === excludeId) return;
       map.set(id, el.getBoundingClientRect().top);
     });
     prevTopsRef.current = map;
@@ -93,6 +101,7 @@ export function AccountReorderList({
         ? Math.max(24, validTops[1] - validTops[0])
         : selfRect.height + 8;
 
+    swapGuardRef.current = null;
     setDragSession({
       id: accId,
       startClientY: e.clientY,
@@ -122,28 +131,44 @@ export function AccountReorderList({
       const ghostCenterY = session.top + deltaY + session.rowHeight / 2;
       const anchorTop = session.baseTops[fromIdx] ?? session.top + fromIdx * session.rowPitch;
       const slotCenter = anchorTop + session.rowHeight / 2;
-      const threshold = Math.max(8, session.rowPitch * 0.32);
+      const threshold = Math.max(8, session.rowPitch * 0.36);
 
-      let targetIdx = fromIdx;
-      if (ghostCenterY > slotCenter + threshold && fromIdx < currentList.length - 1) {
-        const steps = Math.floor((ghostCenterY - slotCenter + session.rowPitch * 0.18) / session.rowPitch);
-        targetIdx = Math.min(currentList.length - 1, fromIdx + Math.max(1, steps));
-      } else if (ghostCenterY < slotCenter - threshold && fromIdx > 0) {
-        const steps = Math.floor((slotCenter - ghostCenterY + session.rowPitch * 0.18) / session.rowPitch);
-        targetIdx = Math.max(0, fromIdx - Math.max(1, steps));
+      let candidateIdx = fromIdx;
+      let movingDown = false;
+      if (ghostCenterY >= slotCenter + threshold && fromIdx < currentList.length - 1) {
+        candidateIdx = fromIdx + 1;
+        movingDown = true;
+      } else if (ghostCenterY <= slotCenter - threshold && fromIdx > 0) {
+        candidateIdx = fromIdx - 1;
       }
 
-      if (targetIdx !== fromIdx) {
-        captureTops();
-        const copy = currentList.map((a) => a.id);
-        const [moved] = copy.splice(fromIdx, 1);
-        if (!moved) return;
-        copy.splice(targetIdx, 0, moved);
-        onChangeRef.current(copy);
+      if (candidateIdx === fromIdx) return;
+
+      const guard = swapGuardRef.current;
+      if (guard && guard.blockedTargetIdx === candidateIdx) {
+        const stillBlocked = guard.blockWhenGreater
+          ? e.clientY > guard.mustPassClientY
+          : e.clientY < guard.mustPassClientY;
+        if (stillBlocked) return;
       }
+
+      const deadband = Math.max(12, session.rowPitch * 0.28);
+      swapGuardRef.current = {
+        blockedTargetIdx: fromIdx,
+        mustPassClientY: movingDown ? e.clientY - deadband : e.clientY + deadband,
+        blockWhenGreater: movingDown,
+      };
+
+      captureTops(session.id);
+      const copy = currentList.map((a) => a.id);
+      const [moved] = copy.splice(fromIdx, 1);
+      if (!moved) return;
+      copy.splice(candidateIdx, 0, moved);
+      onChangeRef.current(copy);
     }
 
     function handlePointerUp() {
+      swapGuardRef.current = null;
       setDragSession(null);
     }
 

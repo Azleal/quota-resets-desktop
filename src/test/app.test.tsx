@@ -668,6 +668,12 @@ describe("Quota Resets Desktop UI & Security", () => {
       new MouseEvent("pointermove", { bubbles: true, cancelable: true, clientY: 42 }),
     );
     expect(screen.getByText("Drop slot #2")).toBeInTheDocument();
+    // Minor reverse micro-jitter (e.g. -4px to clientY 38) must NOT bounce back to Drop slot #1
+    fireEvent(
+      window,
+      new MouseEvent("pointermove", { bubbles: true, cancelable: true, clientY: 38 }),
+    );
+    expect(screen.getByText("Drop slot #2")).toBeInTheDocument();
     fireEvent(window, new MouseEvent("pointerup", { bubbles: true, cancelable: true }));
     expect(document.querySelector(".reorder-ghost-floating")).not.toBeInTheDocument();
 
