@@ -217,7 +217,15 @@ describe("Modals, Auth PTY & Update flow", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Strategy Templates" }));
     expect(screen.getByText("Always Rolling (24/7 Recommended)")).toBeInTheDocument();
+    const templatesTipBtn = screen.getByRole("button", {
+      name: /apply only to 5-hour windows/i,
+    });
+    expect(templatesTipBtn).toHaveAttribute(
+      "data-tooltip",
+      expect.stringMatching(/Weekly quota resets open immediately/i),
+    );
     fireEvent.click(screen.getByRole("button", { name: "+ New Template" }));
+    expect(screen.getByLabelText("Active Start Hour")).not.toHaveAttribute("data-tooltip");
     fireEvent.change(screen.getByLabelText("Template Name"), { target: { value: "Night Owl Shift" } });
     fireEvent.change(screen.getByLabelText("Active Start Hour"), { target: { value: "10" } });
     fireEvent.change(screen.getByLabelText("Active End Hour"), { target: { value: "22" } });

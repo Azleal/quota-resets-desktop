@@ -109,6 +109,10 @@ const ZH = {
   newVersionPrefix: "发现新版本",
   updateDetailsLabel: "升级版本信息",
   upToDateToast: "当前已是最新版本",
+  templatesScheduleScopeTip:
+    "策略模板中的时段、仅工作日与固定触发点仅对 5 小时窗口生效；当周额度刷新进入新周期且未开窗时，将不受模板时间限制立即开窗以最大化周额度利用。",
+  retryBackoffPrefix: "退避重试中",
+  nextHalfOpenPrefix: "下次自动试探",
 } as const;
 
 export type MsgKey = keyof typeof ZH;
@@ -222,6 +226,10 @@ const EN: Record<MsgKey, string> = {
   newVersionPrefix: "New Version Available",
   updateDetailsLabel: "Update Details",
   upToDateToast: "Already on the latest version",
+  templatesScheduleScopeTip:
+    "Template schedules, weekdays-only, and fixed daily times apply only to 5-hour windows. Weekly quota resets open immediately regardless of schedule limits to maximize weekly quota usage.",
+  retryBackoffPrefix: "Retry backoff",
+  nextHalfOpenPrefix: "Next auto probe",
 };
 
 export const MESSAGES: Record<Locale, Record<MsgKey, string>> = { zh: ZH, en: EN };
@@ -305,6 +313,14 @@ export function localizeBackendText(text: string | null, locale: Locale): string
   const execErrMatch = /^CLI 执行异常，已熔断停机:\s*(.+)$/.exec(text);
   if (execErrMatch) {
     return `CLI error; circuit breaker tripped: ${execErrMatch[1]}`;
+  }
+  if (text === "部分模型组仍处于熔断状态") {
+    return "Some model groups remain circuit-broken";
+  }
+  const groupBreakerMatch = /^(?:\[([^\]]+)\]\s*)?连续重试失败，已熔断待自动试探:\s*(.+)$/.exec(text);
+  if (groupBreakerMatch) {
+    const scope = groupBreakerMatch[1] ? `[${groupBreakerMatch[1]}] ` : "";
+    return `${scope}Retries exhausted; circuit-broken (auto-probe scheduled): ${groupBreakerMatch[2]}`;
   }
   if (text === "测试通知已发送成功") {
     return "Webhook test notification sent";

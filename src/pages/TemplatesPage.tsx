@@ -80,7 +80,18 @@ export function TemplatesPage({
     <div className="page-wrap">
       <header className="page-head">
         <div>
-          <h1>{t.navTemplates}</h1>
+          <div className="page-title-with-tip">
+            <h1>{t.navTemplates}</h1>
+            <button
+              type="button"
+              className="info-tip-btn"
+              aria-label={t.templatesScheduleScopeTip}
+              data-tooltip={t.templatesScheduleScopeTip}
+              data-tooltip-pos="bottom"
+            >
+              ?
+            </button>
+          </div>
           <p className="hint-text">
             {locale === "zh"
               ? "一行一条管理内置与自定义策略模板；支持直接编辑内置模板时段及查看每个模板的详情与绑定账号。"

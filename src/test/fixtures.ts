@@ -309,7 +309,7 @@ export function makeMockApi(initialState = makeSnapshot()): DesktopApi {
       state = {
         ...state,
         accounts: state.accounts.map((a) =>
-          a.id === id ? { ...a, circuitBroken: false, circuitReason: null } : a,
+          a.id === id ? { ...a, circuitBroken: false, circuitReason: null, backoffStates: [] } : a,
         ),
       };
       return Promise.resolve(state);

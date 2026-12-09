@@ -73,6 +73,16 @@ export interface AccountProfile {
   lastProbeAt: string | null;
 }
 
+export interface ScopeBackoffView {
+  scopeKey: string;
+  consecutiveFailures: number;
+  maxRetries: number;
+  nextRetryAt: string | null;
+  halfOpenStage: number;
+  circuitBroken: boolean;
+  lastError: string | null;
+}
+
 export interface AccountView extends AccountProfile {
   status: WindowStatus;
   remainingSeconds: number | null;
@@ -81,6 +91,7 @@ export interface AccountView extends AccountProfile {
   isolationEnvVar: string | null;
   officialDetailUrl: string;
   autoBlockReason: string | null;
+  backoffStates?: ScopeBackoffView[];
 }
 
 export interface AppSettings {

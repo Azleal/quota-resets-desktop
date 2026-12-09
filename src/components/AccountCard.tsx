@@ -180,11 +180,34 @@ export function AccountCard({
     : t.triggerNowHint;
 
   const isPaused = account.triggerMode === "paused";
+  const backoffStates = account.backoffStates ?? [];
+  const brokenScopes = backoffStates.filter((b) => b.circuitBroken);
+  const retryingScopes = backoffStates.filter((b) => !b.circuitBroken && b.consecutiveFailures > 0);
   const showWarnAlert =
     Boolean(account.autoBlockReason) &&
     !account.circuitBroken &&
     !isPaused &&
     account.template !== "notify_only";
+
+  function formatScopeLabel(scopeKey: string): string | null {
+    if (scopeKey === "__account__") return null;
+    const matched = account.quotaGroups.find(
+      (g) => g.groupName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") === scopeKey,
+    );
+    return matched?.groupName ?? scopeKey;
+  }
+
+  function formatRetryCountdown(iso: string | null): string | null {
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return null;
+    const diffSec = Math.max(0, Math.floor((ms - nowMs) / 1000));
+    return formatCountdown(diffSec);
+  }
+
+  const primaryHalfOpenEta = brokenScopes
+    .map((b) => formatRetryCountdown(b.nextRetryAt))
+    .find((v): v is string => Boolean(v));
 
   return (
     <article
@@ -400,7 +423,10 @@ export function AccountCard({
 
       {account.circuitBroken ? (
         <div className="card-inline-alert danger" role="alert">
-          <span>{localizedCircuitReason ?? t.defaultCircuitReason}</span>
+          <span>
+            {localizedCircuitReason ?? t.defaultCircuitReason}
+            {primaryHalfOpenEta ? ` · ${t.nextHalfOpenPrefix} ${primaryHalfOpenEta}` : ""}
+          </span>
           <button
             type="button"
             className="pill-btn compact"
@@ -409,6 +435,40 @@ export function AccountCard({
           >
             {t.resetBreakerBtn}
           </button>
+        </div>
+      ) : brokenScopes.length > 0 ? (
+        <div className="card-inline-alert danger" role="alert">
+          <span>
+            {brokenScopes
+              .map((b) => {
+                const label = formatScopeLabel(b.scopeKey);
+                const eta = formatRetryCountdown(b.nextRetryAt);
+                const prefix = label ? `[${label}] ` : "";
+                return `${prefix}${t.defaultCircuitReason}${eta ? ` · ${t.nextHalfOpenPrefix} ${eta}` : ""}`;
+              })
+              .join(" | ")}
+          </span>
+          <button
+            type="button"
+            className="pill-btn compact"
+            disabled={isBusy}
+            onClick={() => onResetBreaker(account.id)}
+          >
+            {t.resetBreakerBtn}
+          </button>
+        </div>
+      ) : null}
+
+      {retryingScopes.length > 0 && !account.circuitBroken ? (
+        <div className="card-inline-alert warn">
+          {retryingScopes
+            .map((b) => {
+              const label = formatScopeLabel(b.scopeKey);
+              const eta = formatRetryCountdown(b.nextRetryAt);
+              const prefix = label ? `[${label}] ` : "";
+              return `${prefix}${t.retryBackoffPrefix} (${b.consecutiveFailures}/${b.maxRetries})${eta ? ` · ${eta}` : ""}`;
+            })
+            .join(" | ")}
         </div>
       ) : null}
 

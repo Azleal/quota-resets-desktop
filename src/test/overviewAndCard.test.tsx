@@ -129,6 +129,54 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
     await waitFor(() => expect(api.reorderAccounts).toHaveBeenCalled());
   });
 
+  it("renders per-group retry backoff and partial group circuit-break alerts with Reset Breaker", async () => {
+    const snap = makeSnapshot();
+    const agyAcc = {
+      ...snap.accounts[1]!,
+      circuitBroken: false,
+      backoffStates: [
+        {
+          scopeKey: "gemini-models",
+          consecutiveFailures: 2,
+          maxRetries: 4,
+          nextRetryAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          halfOpenStage: 0,
+          circuitBroken: false,
+          lastError: "400 location error",
+        },
+        {
+          scopeKey: "claude-and-gpt-models",
+          consecutiveFailures: 5,
+          maxRetries: 4,
+          nextRetryAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+          halfOpenStage: 0,
+          circuitBroken: true,
+          lastError: "403 Verify account",
+        },
+      ],
+    };
+    const onResetBreaker = vi.fn();
+    render(
+      <AccountCard
+        account={agyAcc}
+        locale="en"
+        theme="dark"
+        onTriggerNow={vi.fn()}
+        onProbeUsage={vi.fn()}
+        onStartAuth={vi.fn()}
+        onEdit={vi.fn()}
+        onRenameAlias={vi.fn()}
+        onResetBreaker={onResetBreaker}
+      />,
+    );
+    expect(screen.getByText(/\[Gemini Models\] Retry backoff \(2\/4\)/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/\[Claude and GPT models\] Circuit breaker active · Next auto probe/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reset Breaker" }));
+    expect(onResetBreaker).toHaveBeenCalledWith("agy-work");
+  });
+
   it("ticks live sub-minute countdowns every second without showing stale 0m after expiration", async () => {
     vi.useFakeTimers();
     const baseMs = Date.parse("2026-12-07T12:00:00.000Z");
