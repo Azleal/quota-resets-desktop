@@ -34,7 +34,7 @@ export function NotificationsPage({
 }: NotificationsPageProps) {
   const t = MESSAGES[locale];
   const [section, setSection] = useState<SettingsSection>("alerts");
-  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [appVersion, setAppVersion] = useState("0.1.1");
   const [probeIntervalInput, setProbeIntervalInput] = useState(
     String(snapshot.settings.probeIntervalSeconds),
   );

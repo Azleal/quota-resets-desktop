@@ -139,7 +139,8 @@ describe("release & updater manifest scripts", () => {
 
   it("verifies Cargo/Tauri/package versions and non-empty CHANGELOG section strictly", () => {
     const repoRoot = process.cwd();
-    expect(verifyReleaseVersion({ root: repoRoot })).toBe("0.1.0");
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+    expect(verifyReleaseVersion({ root: repoRoot })).toBe(rootPkg.version);
     expect(() =>
       verifyReleaseVersion({ root: repoRoot, expectedTag: "v9.9.9" }),
     ).toThrow(/does not match/);
