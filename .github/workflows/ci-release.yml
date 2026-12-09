@@ -144,7 +144,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm tauri build --target ${{ matrix.target }}
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: src-tauri/target/${{ matrix.target }}/release/bundle
@@ -164,7 +164,7 @@ jobs:
         with:
           node-version: 22
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           path: staged-bundles
 
@@ -200,7 +200,12 @@ jobs:
             fi
             gh release edit "$TAG" "${EDIT_ARGS[@]}"
           else
-            CREATE_ARGS=(--title "Quota Resets ${TAG}" --target "${{ github.sha }}" "${NOTES_ARGS[@]}")
+            CREATE_ARGS=(--title "Quota Resets ${TAG}" "${NOTES_ARGS[@]}")
+            if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+              CREATE_ARGS+=(--verify-tag)
+            else
+              CREATE_ARGS+=(--target "${{ github.sha }}")
+            fi
             if [[ "$IS_DRAFT" == "true" ]]; then
               CREATE_ARGS+=(--draft)
             fi
