@@ -310,14 +310,14 @@ export function localizeBackendText(text: string | null, locale: Locale): string
   if (tierMatch) {
     return `${tierMatch[1]} Model Tiers`;
   }
-  const execErrMatch = /^CLI 执行异常，已熔断停机:\s*(.+)$/.exec(text);
+  const execErrMatch = /^CLI 执行异常，已熔断停机:\s*([\s\S]+)$/.exec(text);
   if (execErrMatch) {
     return `CLI error; circuit breaker tripped: ${execErrMatch[1]}`;
   }
   if (text === "部分模型组仍处于熔断状态") {
     return "Some model groups remain circuit-broken";
   }
-  const groupBreakerMatch = /^(?:\[([^\]]+)\]\s*)?连续重试失败，已熔断待自动试探:\s*(.+)$/.exec(text);
+  const groupBreakerMatch = /^(?:\[([^\]]+)\]\s*)?连续重试失败，已熔断待自动试探:\s*([\s\S]+)$/.exec(text);
   if (groupBreakerMatch) {
     const scope = groupBreakerMatch[1] ? `[${groupBreakerMatch[1]}] ` : "";
     return `${scope}Retries exhausted; circuit-broken (auto-probe scheduled): ${groupBreakerMatch[2]}`;

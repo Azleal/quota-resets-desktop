@@ -51,6 +51,7 @@ const FAILURE_PATTERN_TABLE: &[(&[&str], FailureClass)] = &[
             "login required",
             "expired token",
             "invalid api key",
+            "unauthorized",
             "http 401",
             "status 401",
             "status: 401",
@@ -104,7 +105,21 @@ pub fn compute_next_retry_outcome(
     now: DateTime<Utc>,
     err_detail: &str,
 ) -> BackoffTransition {
+    compute_next_retry_with_reason(account_id, scope_key, prev, now, err_detail, None)
+}
+
+pub fn compute_next_retry_with_reason(
+    account_id: &str,
+    scope_key: &str,
+    prev: Option<&ScopeBackoffState>,
+    now: DateTime<Utc>,
+    err_detail: &str,
+    pending_reason: Option<&str>,
+) -> BackoffTransition {
     let summary = err_detail.chars().take(180).collect::<String>();
+    let resolved_reason = pending_reason
+        .map(ToString::to_string)
+        .or_else(|| prev.and_then(|s| s.pending_reason.clone()));
     if let Some(prev_state) = prev {
         if prev_state.circuit_broken {
             let next_stage = (prev_state.half_open_stage + 1)
@@ -119,6 +134,7 @@ pub fn compute_next_retry_outcome(
                     half_open_stage: next_stage,
                     circuit_broken: true,
                     last_error: Some(summary),
+                    pending_reason: resolved_reason,
                     updated_at: now.to_rfc3339(),
                 },
                 delay_minutes,
@@ -140,6 +156,7 @@ pub fn compute_next_retry_outcome(
                 half_open_stage: 0,
                 circuit_broken: false,
                 last_error: Some(summary),
+                pending_reason: resolved_reason,
                 updated_at: now.to_rfc3339(),
             },
             delay_minutes,
@@ -158,6 +175,7 @@ pub fn compute_next_retry_outcome(
             half_open_stage: 0,
             circuit_broken: true,
             last_error: Some(summary),
+            pending_reason: resolved_reason,
             updated_at: now.to_rfc3339(),
         },
         delay_minutes,
@@ -171,23 +189,24 @@ pub fn is_scope_attempt_due(
     account_state: Option<&ScopeBackoffState>,
     now: DateTime<Utc>,
 ) -> ScopeAttemptGate {
-    let effective = scope_state.or(account_state);
-    let Some(state) = effective else {
-        return ScopeAttemptGate::Allowed {
-            is_half_open: false,
-        };
-    };
-    let due = parse_rfc3339_utc(state.next_retry_at.as_deref())
-        .map(|dt| dt <= now)
-        .unwrap_or(false);
-    if due {
-        ScopeAttemptGate::Allowed {
-            is_half_open: state.circuit_broken,
+    let mut any_half_open = false;
+    for state in [scope_state, account_state].into_iter().flatten() {
+        let due = parse_rfc3339_utc(state.next_retry_at.as_deref())
+            .map(|dt| dt <= now)
+            .unwrap_or(false);
+        if !due {
+            return if state.circuit_broken {
+                ScopeAttemptGate::CircuitWaiting
+            } else {
+                ScopeAttemptGate::BackoffWaiting
+            };
         }
-    } else if state.circuit_broken {
-        ScopeAttemptGate::CircuitWaiting
-    } else {
-        ScopeAttemptGate::BackoffWaiting
+        if state.circuit_broken {
+            any_half_open = true;
+        }
+    }
+    ScopeAttemptGate::Allowed {
+        is_half_open: any_half_open,
     }
 }
 

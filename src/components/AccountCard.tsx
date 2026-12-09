@@ -192,7 +192,7 @@ export function AccountCard({
   function formatScopeLabel(scopeKey: string): string | null {
     if (scopeKey === "__account__") return null;
     const matched = account.quotaGroups.find(
-      (g) => g.groupName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") === scopeKey,
+      (g) => g.groupName.toLowerCase().replace(/[^a-z0-9]/g, "-").replace(/^-+|-+$/g, "") === scopeKey,
     );
     return matched?.groupName ?? scopeKey;
   }

@@ -160,8 +160,7 @@ impl ProviderAdapter for ClaudeAdapter {
         let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? else {
             return Ok(false);
         };
-        let modified = ensure_claude_sandbox_trusted(&dir, sandbox_dir)?;
-        Ok(modified || true)
+        ensure_claude_sandbox_trusted(&dir, sandbox_dir)
     }
 
     fn parse_warmup_usage(&self, stdout: &str) -> TokenUsage {

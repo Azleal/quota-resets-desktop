@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { AccountCard } from "../components/AccountCard";
+import { localizeBackendText } from "../lib/i18n";
 import { makeMockApi, makeSnapshot } from "./fixtures";
 
 describe("Overview, live countdowns, batch actions & reorder", () => {
@@ -175,6 +176,9 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Reset Breaker" }));
     expect(onResetBreaker).toHaveBeenCalledWith("agy-work");
+    expect(
+      localizeBackendText("[Claude and GPT models] 连续重试失败，已熔断待自动试探: line1\nline2", "en"),
+    ).toBe("[Claude and GPT models] Retries exhausted; circuit-broken (auto-probe scheduled): line1\nline2");
   });
 
   it("ticks live sub-minute countdowns every second without showing stale 0m after expiration", async () => {

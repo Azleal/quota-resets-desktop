@@ -163,6 +163,8 @@ pub struct ScopeBackoffState {
     pub half_open_stage: u32,
     pub circuit_broken: bool,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub pending_reason: Option<String>,
     pub updated_at: String,
 }
 

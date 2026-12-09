@@ -205,6 +205,10 @@ fn claude_codex_and_failure_classification_handle_boundaries_accurately() {
         FailureClass::AuthRequired
     );
     assert_eq!(
+        classify_cli_failure(Some(1), "", "Error: Unauthorized"),
+        FailureClass::AuthRequired
+    );
+    assert_eq!(
         classify_cli_failure(Some(1), "", "HTTP 403 Forbidden: expired token"),
         FailureClass::AuthRequired
     );

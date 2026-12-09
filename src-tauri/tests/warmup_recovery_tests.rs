@@ -204,13 +204,14 @@ fn bounded_backoff_half_open_recovery_and_group_circuit_isolation_hold() {
         next_retry_at: Some((now + Duration::minutes(60)).to_rfc3339()),
         half_open_stage: 0,
         last_error: None,
+        pending_reason: None,
         updated_at: now.to_rfc3339(),
     };
     assert!(should_trip_account_circuit(&agy_acc, &[acct_broken]));
 }
 
-#[test]
-fn backoff_state_db_lifecycle_snapshot_and_breaker_reset_work() {
+#[tokio::test]
+async fn backoff_state_db_lifecycle_snapshot_and_breaker_reset_work() {
     let tmp = tempfile::tempdir().unwrap();
     let db = Arc::new(DbHandle::open_in_memory().unwrap());
     let mut acc = make_account("agy-db", ProviderId::Agy);
@@ -226,12 +227,52 @@ fn backoff_state_db_lifecycle_snapshot_and_breaker_reset_work() {
         half_open_stage: 0,
         circuit_broken: true,
         last_error: Some("403 Verify".to_string()),
+        pending_reason: Some("usage_probe_100pct_reset".to_string()),
         updated_at: now.to_rfc3339(),
     };
     db.upsert_backoff_state(&future_ho).unwrap();
     assert!(!db.has_due_half_open("agy-db", now));
     assert!(db.has_due_half_open("agy-db", now + Duration::minutes(46)));
 
+    // Regression (Finding #1): healthy /usage probe on account with partial group circuit-break MUST NOT wipe group backoff_state
+    db.record_probe_result(
+        "agy-db",
+        false,
+        Some(98.0),
+        Some(40.0),
+        Some(&(now + Duration::hours(4)).to_rfc3339()),
+        true,
+        &now.to_rfc3339(),
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let preserved = db.list_backoff_states_for_account("agy-db").unwrap();
+    assert_eq!(preserved.len(), 1);
+    assert!(preserved[0].circuit_broken);
+    assert_eq!(preserved[0].scope_key, "claude-and-gpt-models");
+
+    // Account-level auth/rate breaker recovery via record_probe_result DOES clear backoff_state
+    db.record_circuit_break("agy-db", "仍处于官方限流中，已熔断等待下次 Reset", true, true)
+        .unwrap();
+    db.record_probe_result(
+        "agy-db",
+        false,
+        Some(100.0),
+        Some(100.0),
+        None,
+        true,
+        &now.to_rfc3339(),
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    assert!(db.list_backoff_states_for_account("agy-db").unwrap().is_empty());
+
+    // Re-insert for snapshot check
+    db.upsert_backoff_state(&future_ho).unwrap();
     let engine = DesktopEngine::new(
         Arc::clone(&db),
         reqwest::Client::new(),
@@ -252,4 +293,93 @@ fn backoff_state_db_lifecycle_snapshot_and_breaker_reset_work() {
     acc.isolation_dir = tmp.path().join("iso-2").to_string_lossy().into_owned();
     db.upsert_account(&acc).unwrap();
     assert!(db.list_backoff_states_for_account("agy-db").unwrap().is_empty());
+
+    // Regression (Finding #2 & #10): due pending_reason retries even when prev==curr (100% with future reset_at & existing wk lock),
+    // and clears stale backoff automatically if user already opened the bucket (<99%)
+    let mut retry_acc = make_account("agy-retry", ProviderId::Agy);
+    retry_acc.isolation_dir = String::new(); // Deterministic fail before spawn (no PATH dependency)
+    let groups_100 = vec![ModelQuotaGroup {
+        group_name: "Claude and GPT models".to_string(),
+        models_summary: "Claude Sonnet 5.5".to_string(),
+        warmup_model: Some("claude-sonnet-5-5-low".to_string()),
+        five_hour: None,
+        weekly: Some(QuotaBucketInfo {
+            id: "wk".to_string(),
+            label: "weekly".to_string(),
+            remaining_percent: 100.0,
+            reset_at: Some((now + Duration::days(7)).to_rfc3339()),
+            unstarted: false,
+            window_duration_minutes: Some(10_080),
+        }),
+    }];
+    retry_acc.quota_groups = groups_100.clone();
+    db.upsert_account(&retry_acc).unwrap();
+    db.record_idempotency_lock("agy-retry:claude-and-gpt-models:wk:prev", "agy-retry")
+        .unwrap();
+    db.upsert_backoff_state(&ScopeBackoffState {
+        account_id: "agy-retry".to_string(),
+        scope_key: "claude-and-gpt-models".to_string(),
+        consecutive_failures: 1,
+        next_retry_at: Some((now + Duration::minutes(2)).to_rfc3339()),
+        half_open_stage: 0,
+        circuit_broken: false,
+        last_error: Some("403 Verify".to_string()),
+        pending_reason: Some("weekly_quota_reset".to_string()),
+        updated_at: now.to_rfc3339(),
+    })
+    .unwrap();
+    let settings = db.get_settings().unwrap();
+    // Future retry_at waits cleanly
+    let (trig_wait, err_wait) = engine
+        .evaluate_and_run_group_warmups(None, &retry_acc, &settings, &groups_100, &groups_100, now)
+        .await;
+    assert!(!trig_wait && !err_wait);
+
+    // Due retry_at fires attempt even with prev==curr, reset_at>now, and recent wk lock
+    let (_, err_due) = engine
+        .evaluate_and_run_group_warmups(
+            None,
+            &retry_acc,
+            &settings,
+            &groups_100,
+            &groups_100,
+            now + Duration::minutes(3),
+        )
+        .await;
+    assert!(err_due, "due pending_reason must attempt retry even when bucket has reset_at");
+
+    // If bucket already dropped <99% (manually opened) while account had circuit_broken=1,
+    // due retry clears BOTH backoff_state (group + __account__) AND accounts.circuit_broken (no deadlock)
+    db.upsert_backoff_state(&ScopeBackoffState {
+        account_id: "agy-retry".to_string(),
+        scope_key: quota_resets_desktop_lib::recovery::ACCOUNT_BACKOFF_SCOPE.to_string(),
+        consecutive_failures: 5,
+        next_retry_at: Some((now - Duration::minutes(1)).to_rfc3339()),
+        half_open_stage: 0,
+        circuit_broken: true,
+        last_error: Some("stale".to_string()),
+        pending_reason: Some("weekly_quota_reset".to_string()),
+        updated_at: now.to_rfc3339(),
+    })
+    .unwrap();
+    db.record_circuit_break("agy-retry", "[Claude and GPT models] 连续重试失败，已熔断待自动试探: 403", false, true)
+        .unwrap();
+    let mut retry_acc_broken = db.list_accounts().unwrap().into_iter().find(|a| a.id == "agy-retry").unwrap();
+    let mut groups_used = groups_100;
+    groups_used[0].weekly.as_mut().unwrap().remaining_percent = 95.0;
+    retry_acc_broken.quota_groups = groups_used.clone();
+    let (trig_used, err_used) = engine
+        .evaluate_and_run_group_warmups(
+            None,
+            &retry_acc_broken,
+            &settings,
+            &groups_used,
+            &groups_used,
+            now + Duration::minutes(3),
+        )
+        .await;
+    assert!(!trig_used && !err_used);
+    assert!(db.list_backoff_states_for_account("agy-retry").unwrap().is_empty());
+    let healed_retry = db.list_accounts().unwrap().into_iter().find(|a| a.id == "agy-retry").unwrap();
+    assert!(!healed_retry.circuit_broken);
 }

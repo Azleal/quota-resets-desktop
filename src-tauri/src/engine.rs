@@ -279,9 +279,43 @@ impl DesktopEngine {
             } else {
                 latest.clone()
             };
-            let decision = evaluate_auto_trigger(&eval_target, settings.global_mode, now, &Local, |key| {
-                self.db.has_idempotency_lock(key).unwrap_or(true)
-            });
+            if acct_backoff.is_some() && latest.remaining_percent.is_some_and(|p| p < 99.0) {
+                self.clear_scope_backoff_and_sync_circuit(&latest, ACCOUNT_BACKOFF_SCOPE);
+                continue;
+            }
+            let is_pending_retry = acct_backoff.is_some()
+                && latest.remaining_percent.is_none_or(|p| p >= 99.99);
+            let decision = if is_pending_retry {
+                let pending_reason = acct_backoff
+                    .as_ref()
+                    .and_then(|b| b.pending_reason.clone())
+                    .unwrap_or_else(|| "window_ready_idle".to_string());
+                if pending_reason == "weekly_quota_reset" {
+                    match is_base_auto_permitted(&eval_target, settings.global_mode) {
+                        Ok(()) => AutoDecision::Trigger {
+                            window_key: format!("{}:retry:{}", latest.id, now.timestamp_millis()),
+                            reason: pending_reason,
+                        },
+                        Err(code) => AutoDecision::Skip(code),
+                    }
+                } else {
+                    match is_auto_policy_permitted(&eval_target, settings.global_mode, now, &Local, |key| {
+                        self.db.has_idempotency_lock(key).unwrap_or(true)
+                    }) {
+                        Ok((sched_key, _)) => AutoDecision::Trigger {
+                            window_key: sched_key.unwrap_or_else(|| {
+                                format!("{}:retry:{}", latest.id, now.timestamp_millis())
+                            }),
+                            reason: pending_reason,
+                        },
+                        Err(code) => AutoDecision::Skip(code),
+                    }
+                }
+            } else {
+                evaluate_auto_trigger(&eval_target, settings.global_mode, now, &Local, |key| {
+                    self.db.has_idempotency_lock(key).unwrap_or(true)
+                })
+            };
 
             if let AutoDecision::Trigger { window_key, reason } = decision {
                 if self
@@ -383,17 +417,21 @@ impl DesktopEngine {
                 .get_backoff_state(&acc.id, &group_slug)
                 .ok()
                 .flatten();
-            let is_half_open = match is_scope_attempt_due(
-                scope_backoff.as_ref(),
-                acct_backoff.as_ref(),
-                now,
-            ) {
+            let effective_backoff = scope_backoff.as_ref().or(if quota_groups.len() <= 1 {
+                acct_backoff.as_ref()
+            } else {
+                None
+            });
+            let gate = is_scope_attempt_due(scope_backoff.as_ref(), acct_backoff.as_ref(), now);
+            let is_half_open = match gate {
                 ScopeAttemptGate::Allowed { is_half_open } => is_half_open,
                 ScopeAttemptGate::BackoffWaiting | ScopeAttemptGate::CircuitWaiting => continue,
             };
             if acc.circuit_broken && !is_half_open {
                 continue;
             }
+            let pending_reason = effective_backoff.and_then(|b| b.pending_reason.as_deref());
+            let is_due_retry = effective_backoff.is_some();
 
             // 1. 周额度优先：周额度刷新到新周期且未开窗时，不受模板时段/工作日/定时点约束立即开窗
             let mut handled_by_weekly = false;
@@ -402,7 +440,13 @@ impl DesktopEngine {
                     .iter()
                     .find(|g| g.group_name == group.group_name)
                     .and_then(|g| g.weekly.as_ref());
-                if should_trigger_group_bucket(prev_wk, curr_wk, now) {
+                let is_pending_weekly_retry =
+                    is_due_retry && pending_reason == Some("weekly_quota_reset");
+                if is_pending_weekly_retry && curr_wk.remaining_percent < 99.0 {
+                    self.clear_scope_backoff_and_sync_circuit(acc, &group_slug);
+                } else if (is_pending_weekly_retry && curr_wk.remaining_percent >= 99.99)
+                    || should_trigger_group_bucket(prev_wk, curr_wk, now)
+                {
                     let wk_prefix = format!("{}:{}:wk:", acc.id, group_slug);
                     let recent_wk_lock = self
                         .db
@@ -412,11 +456,12 @@ impl DesktopEngine {
                         .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
                     let wk_transitioned = prev_wk.map(|b| b.remaining_percent < 99.0).unwrap_or(false);
                     let wk_cooldown = i64::from(curr_wk.window_duration_minutes.unwrap_or(10_080)).max(60);
-                    let wk_locked = recent_wk_lock.is_some_and(|lock_at| {
-                        let age = now - lock_at;
-                        age < Duration::minutes(2)
-                            || (!wk_transitioned && age < Duration::minutes(wk_cooldown))
-                    });
+                    let wk_locked = !is_pending_weekly_retry
+                        && recent_wk_lock.is_some_and(|lock_at| {
+                            let age = now - lock_at;
+                            age < Duration::minutes(2)
+                                || (!wk_transitioned && age < Duration::minutes(wk_cooldown))
+                        });
                     if !wk_locked {
                         let window_key = format!("{wk_prefix}{}", now.timestamp_millis());
                         match self
@@ -474,7 +519,21 @@ impl DesktopEngine {
                 .iter()
                 .find(|g| g.group_name == group.group_name)
                 .and_then(|g| g.five_hour.as_ref());
-            if !should_trigger_group_bucket(prev_5h, curr_5h, now) {
+            let is_pending_5h_retry = is_due_retry
+                && matches!(
+                    pending_reason,
+                    Some("usage_probe_100pct_reset")
+                        | Some("scheduled_slot_ready")
+                        | Some("window_ready_idle")
+                        | None
+                );
+            if is_pending_5h_retry && curr_5h.remaining_percent < 99.0 {
+                self.clear_scope_backoff_and_sync_circuit(acc, &group_slug);
+                continue;
+            }
+            if !(is_pending_5h_retry && curr_5h.remaining_percent >= 99.99)
+                && !should_trigger_group_bucket(prev_5h, curr_5h, now)
+            {
                 continue;
             }
 
@@ -493,24 +552,26 @@ impl DesktopEngine {
                     .unwrap_or(acc.window_duration_minutes),
             )
             .max(60);
-            if let Some(lock_at) = recent_group_lock {
-                let age = now - lock_at;
-                if age < Duration::minutes(2)
-                    || (!transitioned && age < Duration::minutes(group_cooldown))
+            if !is_pending_5h_retry {
+                if let Some(lock_at) = recent_group_lock {
+                    let age = now - lock_at;
+                    if age < Duration::minutes(2)
+                        || (!transitioned && age < Duration::minutes(group_cooldown))
+                    {
+                        continue;
+                    }
+                }
+
+                if !transitioned
+                    && !curr_5h.unstarted
+                    && recent_group_lock.is_none()
+                    && quota_groups.len() == 1
+                    && parse_rfc3339_utc(acc.next_reset_at.as_deref())
+                        .map(|t| t > now)
+                        .unwrap_or(false)
                 {
                     continue;
                 }
-            }
-
-            if !transitioned
-                && !curr_5h.unstarted
-                && recent_group_lock.is_none()
-                && quota_groups.len() == 1
-                && parse_rfc3339_utc(acc.next_reset_at.as_deref())
-                    .map(|t| t > now)
-                    .unwrap_or(false)
-            {
-                continue;
             }
 
             let window_key = sched_key
@@ -621,25 +682,43 @@ impl DesktopEngine {
                 .flatten();
             let gate = is_scope_attempt_due(acct_backoff.as_ref(), None, now);
             if let ScopeAttemptGate::Allowed { is_half_open } = gate {
-                if !fresh.circuit_broken || (is_half_open && fresh.session_healthy && !fresh.exhausted) {
+                if acct_backoff.is_some() && remaining_percent.is_some_and(|p| p < 99.0) {
+                    self.clear_scope_backoff_and_sync_circuit(&fresh, ACCOUNT_BACKOFF_SCOPE);
+                } else if !fresh.circuit_broken
+                    || (is_half_open && fresh.session_healthy && !fresh.exhausted)
+                {
                     let mut base_target = fresh.clone();
                     base_target.circuit_broken = false;
                     if is_base_auto_permitted(&base_target, settings.global_mode).is_ok() {
-                        if let Ok((sched_key, _)) = is_five_hour_time_permitted(
-                            &fresh,
-                            settings.global_mode,
-                            now,
-                            &Local,
-                            |key| self.db.has_idempotency_lock(key).unwrap_or(true),
-                        ) {
+                        let single_pending_reason = acct_backoff
+                            .as_ref()
+                            .and_then(|b| b.pending_reason.as_deref());
+                        let is_due_single_retry = acct_backoff.is_some()
+                            && remaining_percent.is_none_or(|p| p >= 99.99);
+                        let time_check = if is_due_single_retry
+                            && single_pending_reason == Some("weekly_quota_reset")
+                        {
+                            Ok((None, "weekly_quota_reset".to_string()))
+                        } else {
+                            is_five_hour_time_permitted(
+                                &fresh,
+                                settings.global_mode,
+                                now,
+                                &Local,
+                                |key| self.db.has_idempotency_lock(key).unwrap_or(true),
+                            )
+                        };
+                        if let Ok((sched_key, _)) = time_check {
                             let effective_reset =
                                 next_reset_at.as_deref().or(fresh.next_reset_at.as_deref());
-                            if should_trigger_after_probe(
-                                prev_remaining,
-                                remaining_percent,
-                                effective_reset,
-                                now,
-                            ) {
+                            if is_due_single_retry
+                                || should_trigger_after_probe(
+                                    prev_remaining,
+                                    remaining_percent,
+                                    effective_reset,
+                                    now,
+                                )
+                            {
                                 let cooldown_mins = i64::from(fresh.window_duration_minutes).max(60);
                                 let transitioned =
                                     prev_remaining.map(|p| p < 99.9).unwrap_or(false);
@@ -651,14 +730,15 @@ impl DesktopEngine {
                                     .flatten()
                                     .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
 
-                                let blocked_by_cooldown = recent_lock
-                                    .map(|t| {
-                                        let age = now - t;
-                                        age < Duration::minutes(2)
-                                            || (!transitioned
-                                                && age < Duration::minutes(cooldown_mins))
-                                    })
-                                    .unwrap_or(false);
+                                let blocked_by_cooldown = !is_due_single_retry
+                                    && recent_lock
+                                        .map(|t| {
+                                            let age = now - t;
+                                            age < Duration::minutes(2)
+                                                || (!transitioned
+                                                    && age < Duration::minutes(cooldown_mins))
+                                        })
+                                        .unwrap_or(false);
 
                                 if !blocked_by_cooldown {
                                     let window_key = sched_key.unwrap_or_else(|| {

@@ -74,9 +74,12 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         serde_json::json!(true)
     );
 
-    // Self-heal repairs missing sandbox trust on existing .claude.json cleanly
+    // Self-heal repairs missing sandbox trust on existing .claude.json cleanly, and returns Ok(false) when already trusted
     std::fs::write(claude_dir.join(".claude.json"), "{\"hasCompletedOnboarding\":true}\n").unwrap();
     assert!(claude_adapter
+        .try_self_heal(&claude_acc, &sandbox, "folder isn't trusted")
+        .unwrap());
+    assert!(!claude_adapter
         .try_self_heal(&claude_acc, &sandbox, "folder isn't trusted")
         .unwrap());
     let healed_claude_json: serde_json::Value = serde_json::from_str(

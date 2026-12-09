@@ -217,16 +217,45 @@ pub fn record_probe_result(
         .filter_map(|g| g.five_hour.as_ref()?.window_duration_minutes)
         .filter(|&m| m > 0)
         .min();
-    let existing_row: Option<(u32, Option<String>, Option<String>)> = conn
+    struct PrevAccountProbeState {
+        window_duration_minutes: u32,
+        window_started_at: Option<String>,
+        next_reset_at: Option<String>,
+        session_healthy: bool,
+        circuit_broken: bool,
+        circuit_reason: Option<String>,
+    }
+    let prev_state = conn
         .query_row(
-            "SELECT window_duration_minutes, window_started_at, next_reset_at FROM accounts WHERE id = ?1",
+            "SELECT window_duration_minutes, window_started_at, next_reset_at, session_healthy, circuit_broken, circuit_reason FROM accounts WHERE id = ?1",
             params![account_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok(PrevAccountProbeState {
+                    window_duration_minutes: row.get(0)?,
+                    window_started_at: row.get(1)?,
+                    next_reset_at: row.get(2)?,
+                    session_healthy: row.get::<_, i64>(3)? != 0,
+                    circuit_broken: row.get::<_, i64>(4)? != 0,
+                    circuit_reason: row.get(5)?,
+                })
+            },
         )
         .optional()
-        .map_err(|e| format!("load account probe state: {e}"))?;
-    let (existing_window_duration, existing_started_raw, existing_next_raw) =
-        existing_row.unwrap_or((300, None, None));
+        .map_err(|e| format!("load account probe state: {e}"))?
+        .unwrap_or(PrevAccountProbeState {
+            window_duration_minutes: 300,
+            window_started_at: None,
+            next_reset_at: None,
+            session_healthy: true,
+            circuit_broken: false,
+            circuit_reason: None,
+        });
+    let existing_window_duration = prev_state.window_duration_minutes;
+    let existing_started_raw = prev_state.window_started_at;
+    let existing_next_raw = prev_state.next_reset_at;
+    let prev_session_healthy = prev_state.session_healthy;
+    let prev_circuit_broken = prev_state.circuit_broken;
+    let prev_circuit_reason = prev_state.circuit_reason;
     let window_duration_minutes = if existing_window_duration == 0 {
         0
     } else {
@@ -342,12 +371,19 @@ pub fn record_probe_result(
             ],
         )
         .map_err(|e| format!("record probe result: {e}"))?;
-    let auto_healed_circuit = rows > 0
-        && session_healthy
-        && !exhausted;
-    if auto_healed_circuit {
+    // 仅当本次探针确实把「鉴权失效」或「官方限流」导致的账号级熔断从 1 恢复为 0 时，才清理对应退避记录；
+    // 绝不在账号级 circuit_broken 本就为 0（例如 AGY 仅单组熔断）时误删局部模型组的 backoff_state。
+    let cleared_auth_or_rate_breaker = rows > 0
+        && prev_circuit_broken
+        && ((session_healthy
+            && !prev_session_healthy
+            && prev_circuit_reason.as_deref() == Some("CLI 需要重新授权登录"))
+            || (session_healthy
+                && !exhausted
+                && prev_circuit_reason.as_deref() == Some("仍处于官方限流中，已熔断等待下次 Reset")));
+    if cleared_auth_or_rate_breaker {
         let _ = conn.execute(
-            "DELETE FROM backoff_state WHERE account_id = ?1 AND circuit_broken = 1 AND EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND circuit_broken = 0)",
+            "DELETE FROM backoff_state WHERE account_id = ?1",
             params![account_id],
         );
     }

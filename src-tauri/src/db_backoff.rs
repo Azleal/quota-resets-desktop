@@ -15,13 +15,20 @@ pub fn migrate_backoff_table(conn: &Connection) -> Result<(), String> {
           half_open_stage INTEGER NOT NULL DEFAULT 0,
           circuit_broken INTEGER NOT NULL DEFAULT 0,
           last_error TEXT,
+          pending_reason TEXT,
           updated_at TEXT NOT NULL,
           PRIMARY KEY (account_id, scope_key)
         );
         CREATE INDEX IF NOT EXISTS idx_backoff_account ON backoff_state(account_id);
         ",
     )
-    .map_err(|e| format!("migrate backoff_state: {e}"))
+    .map_err(|e| format!("migrate backoff_state: {e}"))?;
+    if let Err(err) = conn.execute("ALTER TABLE backoff_state ADD COLUMN pending_reason TEXT", []) {
+        if !err.to_string().to_ascii_lowercase().contains("duplicate column") {
+            return Err(format!("alter backoff_state pending_reason: {err}"));
+        }
+    }
+    Ok(())
 }
 
 fn map_backoff_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScopeBackoffState> {
@@ -33,7 +40,8 @@ fn map_backoff_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScopeBackoffStat
         half_open_stage: row.get::<_, u32>(4)?,
         circuit_broken: row.get::<_, i64>(5)? != 0,
         last_error: row.get(6)?,
-        updated_at: row.get(7)?,
+        pending_reason: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 
@@ -46,7 +54,7 @@ impl DbHandle {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         conn.query_row(
             "SELECT account_id, scope_key, consecutive_failures, next_retry_at,
-                    half_open_stage, circuit_broken, last_error, updated_at
+                    half_open_stage, circuit_broken, last_error, pending_reason, updated_at
              FROM backoff_state WHERE account_id = ?1 AND scope_key = ?2",
             params![account_id, scope_key],
             map_backoff_row,
@@ -63,7 +71,7 @@ impl DbHandle {
         let mut stmt = conn
             .prepare(
                 "SELECT account_id, scope_key, consecutive_failures, next_retry_at,
-                        half_open_stage, circuit_broken, last_error, updated_at
+                        half_open_stage, circuit_broken, last_error, pending_reason, updated_at
                  FROM backoff_state WHERE account_id = ?1 ORDER BY scope_key ASC",
             )
             .map_err(|e| format!("prepare backoff list: {e}"))?;
@@ -79,14 +87,15 @@ impl DbHandle {
         conn.execute(
             "INSERT INTO backoff_state (
                account_id, scope_key, consecutive_failures, next_retry_at,
-               half_open_stage, circuit_broken, last_error, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+               half_open_stage, circuit_broken, last_error, pending_reason, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(account_id, scope_key) DO UPDATE SET
                consecutive_failures = excluded.consecutive_failures,
                next_retry_at = excluded.next_retry_at,
                half_open_stage = excluded.half_open_stage,
                circuit_broken = excluded.circuit_broken,
                last_error = excluded.last_error,
+               pending_reason = COALESCE(excluded.pending_reason, backoff_state.pending_reason),
                updated_at = excluded.updated_at",
             params![
                 state.account_id,
@@ -96,6 +105,7 @@ impl DbHandle {
                 state.half_open_stage,
                 if state.circuit_broken { 1_i64 } else { 0_i64 },
                 state.last_error,
+                state.pending_reason,
                 state.updated_at,
             ],
         )

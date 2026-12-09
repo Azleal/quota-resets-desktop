@@ -6,6 +6,7 @@ pub mod db_accounts;
 pub mod db_backoff;
 pub mod engine;
 pub mod engine_exec;
+pub mod engine_probe;
 pub mod models;
 pub mod notify;
 pub mod providers;
