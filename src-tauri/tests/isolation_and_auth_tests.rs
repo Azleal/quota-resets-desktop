@@ -53,6 +53,9 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     let claude_cmd = claude_adapter.build_warmup_command(&claude_acc, &sandbox).unwrap();
     assert_eq!(claude_cmd.program, "claude");
     assert_eq!(claude_cmd.cwd, sandbox);
+    assert!(claude_cmd.args.windows(2).any(|w| w == ["--model", "haiku"]));
+    assert!(claude_cmd.args.windows(2).any(|w| w == ["--effort", "low"]));
+    assert!(claude_cmd.args.contains(&"--no-session-persistence".to_string()));
     assert!(claude_cmd
         .env_vars
         .contains(&("CLAUDE_CONFIG_DIR".to_string(), claude_acc.isolation_dir.clone())));
@@ -61,9 +64,28 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
         claude_acc.isolation_dir.clone()
     )));
     assert!(claude_cmd.env_vars.iter().any(|(k, _)| k == "XDG_STATE_HOME"));
+    let claude_json_val: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(claude_dir.join(".claude.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claude_json_val["hasCompletedOnboarding"], serde_json::json!(true));
     assert_eq!(
-        std::fs::read_to_string(claude_dir.join(".claude.json")).unwrap().trim(),
-        "{\"hasCompletedOnboarding\":true}"
+        claude_json_val["projects"][sandbox.to_string_lossy().as_ref()]["hasTrustDialogAccepted"],
+        serde_json::json!(true)
+    );
+
+    // Self-heal repairs missing sandbox trust on existing .claude.json cleanly
+    std::fs::write(claude_dir.join(".claude.json"), "{\"hasCompletedOnboarding\":true}\n").unwrap();
+    assert!(claude_adapter
+        .try_self_heal(&claude_acc, &sandbox, "folder isn't trusted")
+        .unwrap());
+    let healed_claude_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(claude_dir.join(".claude.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        healed_claude_json["projects"][sandbox.to_string_lossy().as_ref()]["hasTrustDialogAccepted"],
+        serde_json::json!(true)
     );
     assert!(LEAKY_HOST_AGENT_ENVS.contains(&"ANTHROPIC_API_KEY"));
     assert!(LEAKY_HOST_AGENT_ENVS.contains(&"ANTHROPIC_AUTH_TOKEN"));
@@ -92,6 +114,10 @@ fn multi_account_isolation_and_auth_only_commands_enforce_boundaries() {
     let codex_adapter = get_adapter(ProviderId::Codex);
     let codex_cmd = codex_adapter.build_warmup_command(&codex_acc, &sandbox).unwrap();
     assert!(codex_cmd.args.contains(&"--json".to_string()));
+    assert!(codex_cmd
+        .args
+        .windows(2)
+        .any(|w| w == ["-c", "model_reasoning_effort=\"low\""]));
     assert!(codex_cmd.args.contains(&"--".to_string()));
     assert!(codex_cmd
         .env_vars

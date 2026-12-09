@@ -15,7 +15,7 @@ use super::{
 pub struct ClaudeAdapter;
 
 impl ClaudeAdapter {
-    fn build_env(&self, account: &AccountProfile) -> Result<Vec<(String, String)>, String> {
+    fn build_env(&self, account: &AccountProfile, sandbox_dir: &Path) -> Result<Vec<(String, String)>, String> {
         let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? else {
             return Err("Claude 账号缺少独立隔离目录，已阻止执行以防串号".to_string());
         };
@@ -28,11 +28,7 @@ impl ClaudeAdapter {
             std::fs::create_dir_all(sub)
                 .map_err(|e| format!("create isolated claude dir '{}': {e}", sub.display()))?;
         }
-        let claude_json = dir.join(".claude.json");
-        if !claude_json.exists() {
-            std::fs::write(&claude_json, "{\"hasCompletedOnboarding\":true}\n")
-                .map_err(|e| format!("init isolated claude config '{}': {e}", claude_json.display()))?;
-        }
+        let _ = ensure_claude_sandbox_trusted(&dir, sandbox_dir)?;
         // 锁定 CLAUDE_CONFIG_DIR 与 CLAUDE_SECURESTORAGE_CONFIG_DIR，确保 .credentials.json/.claude.json
         // 与 macOS Keychain sha256 分桶（Claude Code-credentials-<hash>）在多账号间完全物理隔离
         Ok(vec![
@@ -44,6 +40,77 @@ impl ClaudeAdapter {
             ("XDG_STATE_HOME".to_string(), xdg_state.to_string_lossy().into_owned()),
         ])
     }
+}
+
+/// 在账号专属 `CLAUDE_CONFIG_DIR/.claude.json` 中预先信任隔离沙盒工作区，避免 CLI 提示未信任目录而卡住。
+pub fn ensure_claude_sandbox_trusted(claude_dir: &Path, sandbox_dir: &Path) -> Result<bool, String> {
+    let claude_json = claude_dir.join(".claude.json");
+    let mut root = match std::fs::read_to_string(&claude_json) {
+        Ok(raw) => serde_json::from_str::<Value>(&raw)
+            .ok()
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({})),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(err) => {
+            return Err(format!("read isolated claude config '{}': {err}", claude_json.display()));
+        }
+    };
+
+    let mut changed = !claude_json.exists();
+    let Some(root_obj) = root.as_object_mut() else {
+        return Ok(false);
+    };
+    if root_obj.get("hasCompletedOnboarding").and_then(Value::as_bool) != Some(true) {
+        root_obj.insert("hasCompletedOnboarding".to_string(), Value::Bool(true));
+        changed = true;
+    }
+
+    let mut candidate_paths = vec![sandbox_dir.to_string_lossy().into_owned()];
+    if let Ok(canon) = std::fs::canonicalize(sandbox_dir) {
+        let canon_str = canon.to_string_lossy().into_owned();
+        if !candidate_paths.contains(&canon_str) {
+            candidate_paths.push(canon_str);
+        }
+    }
+
+    let projects_val = root_obj
+        .entry("projects".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    if !projects_val.is_object() {
+        *projects_val = serde_json::json!({});
+        changed = true;
+    }
+    if let Some(projects_obj) = projects_val.as_object_mut() {
+        for path_key in candidate_paths {
+            let entry = projects_obj
+                .entry(path_key)
+                .or_insert_with(|| serde_json::json!({}));
+            if !entry.is_object() {
+                *entry = serde_json::json!({});
+                changed = true;
+            }
+            if let Some(entry_obj) = entry.as_object_mut() {
+                if entry_obj.get("hasTrustDialogAccepted").and_then(Value::as_bool) != Some(true) {
+                    entry_obj.insert("hasTrustDialogAccepted".to_string(), Value::Bool(true));
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if changed {
+        let next = serde_json::to_string_pretty(&root)
+            .map_err(|e| format!("serialize isolated claude config: {e}"))?;
+        let tmp_path = claude_dir.join(format!(
+            ".claude.json.tmp.{}",
+            crate::providers::isolation::generate_random_dir_token()
+        ));
+        std::fs::write(&tmp_path, format!("{next}\n"))
+            .map_err(|e| format!("write claude config temp '{}': {e}", tmp_path.display()))?;
+        std::fs::rename(&tmp_path, &claude_json)
+            .map_err(|e| format!("commit isolated claude config '{}': {e}", claude_json.display()))?;
+    }
+    Ok(changed)
 }
 
 impl ProviderAdapter for ClaudeAdapter {
@@ -64,13 +131,17 @@ impl ProviderAdapter for ClaudeAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<CliInvocation, String> {
-        let env_vars = self.build_env(account)?;
+        let env_vars = self.build_env(account, sandbox_dir)?;
         let prompt = sanitized_prompt(&account.prompt_text);
         Ok(CliInvocation {
             program: "claude".to_string(),
             args: vec![
                 "-p".to_string(),
                 prompt,
+                "--model".to_string(),
+                "haiku".to_string(),
+                "--effort".to_string(),
+                "low".to_string(),
                 "--output-format".to_string(),
                 "json".to_string(),
                 "--no-session-persistence".to_string(),
@@ -78,6 +149,19 @@ impl ProviderAdapter for ClaudeAdapter {
             env_vars,
             cwd: sandbox_dir.to_path_buf(),
         })
+    }
+
+    fn try_self_heal(
+        &self,
+        account: &AccountProfile,
+        sandbox_dir: &Path,
+        _detail: &str,
+    ) -> Result<bool, String> {
+        let Some(dir) = ensure_profile_dir_exists(&account.isolation_dir)? else {
+            return Ok(false);
+        };
+        let modified = ensure_claude_sandbox_trusted(&dir, sandbox_dir)?;
+        Ok(modified || true)
     }
 
     fn parse_warmup_usage(&self, stdout: &str) -> TokenUsage {
@@ -128,7 +212,7 @@ impl ProviderAdapter for ClaudeAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<CliInvocation, String> {
-        let env_vars = self.build_env(account)?;
+        let env_vars = self.build_env(account, sandbox_dir)?;
         Ok(CliInvocation {
             program: "claude".to_string(),
             args: vec!["auth".to_string(), "login".to_string()],
@@ -142,7 +226,7 @@ impl ProviderAdapter for ClaudeAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<Option<CliInvocation>, String> {
-        let env_vars = self.build_env(account)?;
+        let env_vars = self.build_env(account, sandbox_dir)?;
         Ok(Some(CliInvocation {
             program: "claude".to_string(),
             args: vec!["auth".to_string(), "status".to_string()],
@@ -173,7 +257,7 @@ impl ProviderAdapter for ClaudeAdapter {
         account: &AccountProfile,
         sandbox_dir: &Path,
     ) -> Result<Option<ProbeSpec>, String> {
-        let env_vars = self.build_env(account)?;
+        let env_vars = self.build_env(account, sandbox_dir)?;
         Ok(Some(ProbeSpec {
             invocation: CliInvocation {
                 program: "claude".to_string(),
@@ -310,8 +394,8 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
             id: "claude-weekly".to_string(),
             label: "weekly".to_string(),
             remaining_percent: rem,
-            reset_at: weekly_reset_at,
-            unstarted: false,
+            reset_at: weekly_reset_at.clone(),
+            unstarted: rem >= 99.99 && weekly_reset_at.is_none(),
             window_duration_minutes: Some(10_080),
         }),
     };

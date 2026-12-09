@@ -239,10 +239,11 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                         label: "weekly".to_string(),
                         remaining_percent: pct,
                         reset_at: pending_reset_weekly.take(),
-                        unstarted: false,
+                        unstarted: pct >= 99.99,
                         window_duration_minutes: Some(10_080),
                     });
                     b.remaining_percent = pct;
+                    b.unstarted = pct >= 99.99 && b.reset_at.is_none();
                     if is_bar {
                         bar_locked_weekly[idx] = true;
                     }
@@ -276,6 +277,7 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                     Some("weekly") => {
                         if let Some(ref mut b) = quota_groups[idx].weekly {
                             b.reset_at = Some(reset_iso);
+                            b.unstarted = false;
                         } else {
                             pending_reset_weekly = Some(reset_iso);
                         }

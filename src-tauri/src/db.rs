@@ -14,7 +14,7 @@ use crate::pulse;
 use crate::templates;
 
 pub struct DbHandle {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
     log_path: Option<PathBuf>,
 }
 
@@ -172,6 +172,7 @@ impl DbHandle {
             }
         }
 
+        crate::db_backoff::migrate_backoff_table(&conn)?;
         templates::migrate_and_seed_templates(&conn)?;
         db_accounts::backfill_initial_sort_order(&conn)?;
 
@@ -459,6 +460,11 @@ impl DbHandle {
                 params![acc.id],
             )
             .map_err(|e| format!("clear stale locks on isolation change: {e}"))?;
+            tx.execute(
+                "DELETE FROM backoff_state WHERE account_id = ?1",
+                params![acc.id],
+            )
+            .map_err(|e| format!("clear stale backoff on isolation change: {e}"))?;
         }
         tx.commit().map_err(|e| format!("commit upsert account: {e}"))?;
         Ok(())
@@ -469,6 +475,8 @@ impl DbHandle {
         let tx = conn.transaction().map_err(|e| format!("delete account tx: {e}"))?;
         tx.execute("DELETE FROM idempotency_locks WHERE account_id = ?1", params![id])
             .map_err(|e| format!("delete account locks: {e}"))?;
+        tx.execute("DELETE FROM backoff_state WHERE account_id = ?1", params![id])
+            .map_err(|e| format!("delete account backoff: {e}"))?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", params![id])
             .map_err(|e| format!("delete account: {e}"))?;
         tx.commit().map_err(|e| format!("commit delete account: {e}"))?;
@@ -596,6 +604,11 @@ impl DbHandle {
             params![account_id],
         )
         .map_err(|e| format!("clear locks on reset breaker: {e}"))?;
+        tx.execute(
+            "DELETE FROM backoff_state WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| format!("clear backoff on reset breaker: {e}"))?;
         tx.commit().map_err(|e| format!("commit reset breaker: {e}"))?;
         Ok(rows > 0)
     }

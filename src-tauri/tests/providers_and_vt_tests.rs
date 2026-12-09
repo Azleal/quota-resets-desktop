@@ -170,14 +170,31 @@ fn claude_codex_and_failure_classification_handle_boundaries_accurately() {
     acc_25s.remaining_percent = Some(50.0);
     assert_eq!(evaluate_account_window(&acc_25s, fixed_now).status, WindowStatus::ActiveCounting);
 
-    // 3) Failure classifier ignores workspace path containing "quota" and trace IDs containing "429"/"401"
+    // 3) Failure classifier ignores workspace path containing "quota" and trace IDs containing "429"/"401",
+    //    routes trust errors to SelfHealable, and 403 verification/location errors to Retryable (not permanent AuthRequired)
     assert_eq!(
         classify_cli_failure(
             Some(1),
             "",
             "Failed reading /Users/alice/.quota-resets-desktop/sandbox trace_id=14290 port=40129"
         ),
-        FailureClass::Transient
+        FailureClass::Retryable
+    );
+    assert_eq!(
+        classify_cli_failure(
+            Some(1),
+            "",
+            "Claude Code didn't start because this folder isn't trusted."
+        ),
+        FailureClass::SelfHealable
+    );
+    assert_eq!(
+        classify_cli_failure(
+            Some(3),
+            "",
+            r#"AGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): Verify your account to continue.","error_code":403}"#
+        ),
+        FailureClass::Retryable
     );
     assert_eq!(
         classify_cli_failure(Some(1), "", "HTTP 429 too many requests: quota exceeded"),
@@ -185,6 +202,10 @@ fn claude_codex_and_failure_classification_handle_boundaries_accurately() {
     );
     assert_eq!(
         classify_cli_failure(Some(1), "", "Error: 401 unauthorized"),
+        FailureClass::AuthRequired
+    );
+    assert_eq!(
+        classify_cli_failure(Some(1), "", "HTTP 403 Forbidden: expired token"),
         FailureClass::AuthRequired
     );
 }
@@ -264,6 +285,50 @@ fn agy_parser_and_vt_screen_handle_tui_edge_cases() {
         }
         other => panic!("unexpected banner screen: {other:?}"),
     }
+
+    // Weekly 100.00% without Refreshes in marks weekly.unstarted = true; with Refreshes in marks unstarted = false
+    let agy_weekly_unstarted = concat!(
+        "Models & Quota\n",
+        "CLAUDE AND GPT MODELS\n",
+        "  Weekly Limit Remaining\n    [████] 100.00%\n",
+        "  Five Hour Limit Remaining\n    [████] 100.00%\n",
+    );
+    match agy.parse_probe_stdout(agy_weekly_unstarted) {
+        ProbeOutcome::UsageSnapshot { quota_groups, .. } => {
+            assert!(quota_groups[0].weekly.as_ref().unwrap().unstarted);
+            assert!(quota_groups[0].five_hour.as_ref().unwrap().unstarted);
+        }
+        other => panic!("unexpected agy weekly unstarted probe: {other:?}"),
+    }
+    let agy_weekly_started = concat!(
+        "Models & Quota\n",
+        "CLAUDE AND GPT MODELS\n",
+        "  Weekly Limit Remaining\n    [████] 100.00%\n    Refreshes in 6d 23h 58m\n",
+        "  Five Hour Limit Remaining\n    [████] 100.00%\n    Refreshes in 4h 58m\n",
+    );
+    match agy.parse_probe_stdout(agy_weekly_started) {
+        ProbeOutcome::UsageSnapshot { quota_groups, .. } => {
+            assert!(!quota_groups[0].weekly.as_ref().unwrap().unstarted);
+            assert!(!quota_groups[0].five_hour.as_ref().unwrap().unstarted);
+        }
+        other => panic!("unexpected agy weekly started probe: {other:?}"),
+    }
+
+    // AGY group slug resolution maps default Gemini model ONLY to gemini-models (never locking Claude group)
+    let mut agy_multi = make_account("agy-multi", ProviderId::Agy);
+    assert_eq!(
+        agy.resolve_target_group_slug(&agy_multi, None).as_deref(),
+        Some("gemini-models")
+    );
+    assert_eq!(
+        agy.resolve_target_group_slug(&agy_multi, Some("claude-sonnet-5-5-low")).as_deref(),
+        Some("claude-and-gpt-models")
+    );
+    agy_multi.quota_groups = vec![];
+    assert_eq!(
+        agy.resolve_target_group_slug(&agy_multi, None).as_deref(),
+        Some("gemini-models")
+    );
 
     // VtScreen: Ink overwrite, Kitty `\x1b[<u` ignored, DCS/APC/PM & double-ESC stripped, VPA `d` & reverse index `\x1bM`
     let mut vt = VtScreen::new(40, 120);

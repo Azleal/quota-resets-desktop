@@ -144,14 +144,12 @@ pub fn build_idempotency_key(account: &AccountProfile, local_dt: NaiveDateTime, 
     format!("{}:day:{}", account.id, local_dt.format("%Y-%m-%d-%H"))
 }
 
-/// 评估当前时刻（不看窗口校准时间，仅校验服务能力、熔断状态与激活时段/排班策略）是否允许自动唤醒。
-pub fn is_auto_policy_permitted<Tz: TimeZone>(
+/// 评估当前时刻基础安全/开关权限（不含模板时间窗口限制）：
+/// 用于周额度刷新立即开窗，以及作为 5h 窗口权限的前置门禁。
+pub fn is_base_auto_permitted(
     account: &AccountProfile,
     global_mode: TriggerMode,
-    now_utc: DateTime<Utc>,
-    local_tz: &Tz,
-    lock_exists: impl Fn(&str) -> bool,
-) -> Result<(Option<String>, String), &'static str> {
+) -> Result<(), &'static str> {
     let adapter = get_adapter(account.provider_id);
     if !adapter.supports_auto_warmup() {
         return Err("provider_fixed_schedule");
@@ -170,7 +168,17 @@ pub fn is_auto_policy_permitted<Tz: TimeZone>(
     {
         return Err("account_mode_manual_or_paused");
     }
+    Ok(())
+}
 
+/// 评估模板时间规则（仅工作日 / 活跃时段 / 固定触发点）：仅约束 5h 窗口，不影响周额度刷新开窗。
+pub fn is_five_hour_time_permitted<Tz: TimeZone>(
+    account: &AccountProfile,
+    global_mode: TriggerMode,
+    now_utc: DateTime<Utc>,
+    local_tz: &Tz,
+    lock_exists: impl Fn(&str) -> bool,
+) -> Result<(Option<String>, String), &'static str> {
     let local_naive = now_utc.with_timezone(local_tz).naive_local();
     if account.weekdays_only && !is_weekday(local_naive.weekday()) {
         return Err("weekend_quiet");
@@ -203,6 +211,18 @@ pub fn is_auto_policy_permitted<Tz: TimeZone>(
     }
 
     Ok((None, "window_ready_idle".to_string()))
+}
+
+/// 评估当前时刻（不看窗口校准时间，仅校验服务能力、熔断状态与激活时段/排班策略）是否允许自动唤醒。
+pub fn is_auto_policy_permitted<Tz: TimeZone>(
+    account: &AccountProfile,
+    global_mode: TriggerMode,
+    now_utc: DateTime<Utc>,
+    local_tz: &Tz,
+    lock_exists: impl Fn(&str) -> bool,
+) -> Result<(Option<String>, String), &'static str> {
+    is_base_auto_permitted(account, global_mode)?;
+    is_five_hour_time_permitted(account, global_mode, now_utc, local_tz, lock_exists)
 }
 
 /// 基于官方 `usage` 探针回报的真实剩余百分比与重置时间，判断是否已重置为 100% 且需要立即唤醒开窗。

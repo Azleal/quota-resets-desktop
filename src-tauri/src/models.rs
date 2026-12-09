@@ -153,6 +153,31 @@ pub struct AccountProfile {
     pub last_probe_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeBackoffState {
+    pub account_id: String,
+    pub scope_key: String,
+    pub consecutive_failures: u32,
+    pub next_retry_at: Option<String>,
+    pub half_open_stage: u32,
+    pub circuit_broken: bool,
+    pub last_error: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeBackoffView {
+    pub scope_key: String,
+    pub consecutive_failures: u32,
+    pub max_retries: u32,
+    pub next_retry_at: Option<String>,
+    pub half_open_stage: u32,
+    pub circuit_broken: bool,
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
@@ -165,6 +190,8 @@ pub struct AccountView {
     pub isolation_env_var: Option<String>,
     pub official_detail_url: String,
     pub auto_block_reason: Option<String>,
+    #[serde(default)]
+    pub backoff_states: Vec<ScopeBackoffView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

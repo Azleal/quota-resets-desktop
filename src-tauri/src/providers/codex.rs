@@ -112,6 +112,8 @@ impl ProviderAdapter for CodexAdapter {
             args: vec![
                 "exec".to_string(),
                 "--skip-git-repo-check".to_string(),
+                "-c".to_string(),
+                "model_reasoning_effort=\"low\"".to_string(),
                 "--json".to_string(),
                 "--".to_string(),
                 prompt,
@@ -489,8 +491,13 @@ fn parse_codex_payload_with_now(
             id: "codex-weekly".to_string(),
             label: "weekly".to_string(),
             remaining_percent: rem,
-            reset_at: secondary_reset_at,
-            unstarted: false,
+            reset_at: secondary_reset_at.clone(),
+            unstarted: is_codex_bucket_unstarted(
+                rem,
+                secondary_reset_at.as_deref(),
+                secondary_window_mins,
+                now,
+            ),
             window_duration_minutes: Some(secondary_window_mins),
         }),
     };

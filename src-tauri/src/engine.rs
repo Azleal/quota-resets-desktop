@@ -6,16 +6,20 @@ use chrono::{Duration, Local, Utc};
 use tauri::{AppHandle, Emitter};
 
 use crate::db::{AuditLogRecord, DbHandle};
-use crate::models::{AccountProfile, AccountView, DashboardSnapshot};
+use crate::models::{AccountProfile, AccountView, AppSettings, DashboardSnapshot, ModelQuotaGroup};
 use crate::notify::dispatch_notification;
 use crate::providers::{get_adapter, is_group_quota_exhausted, ProbeOutcome};
 use crate::pulse::{
     detect_newly_reset_providers, fetch_pulse_json_with_opts, PulseSyncOutcome, BUILTIN_PULSE_URL,
 };
+use crate::recovery::{
+    is_scope_attempt_due, to_backoff_views, ScopeAttemptGate, ACCOUNT_BACKOFF_SCOPE,
+};
 use crate::scheduler::{
     evaluate_account_window, evaluate_auto_trigger, format_policy_block_reason,
-    is_auto_policy_permitted, parse_rfc3339_utc, should_trigger_after_probe,
-    should_trigger_group_bucket, slugify_group, AutoDecision,
+    is_auto_policy_permitted, is_base_auto_permitted, is_five_hour_time_permitted,
+    parse_rfc3339_utc, should_trigger_after_probe, should_trigger_group_bucket, slugify_group,
+    AutoDecision,
 };
 
 const AUTH_FAIL_STREAK_THRESHOLD: u32 = 3;
@@ -109,6 +113,11 @@ impl DesktopEngine {
                     Ok(_) => None,
                     Err(code) => format_policy_block_reason(&profile, code),
                 };
+                let backoff_states = to_backoff_views(
+                    self.db
+                        .list_backoff_states_for_account(&profile.id)
+                        .unwrap_or_default(),
+                );
                 AccountView {
                     official_detail_url: profile.provider_id.detail_url(),
                     supports_auto_warmup: adapter.supports_auto_warmup(),
@@ -117,6 +126,7 @@ impl DesktopEngine {
                     status: eval.status,
                     remaining_seconds: eval.remaining_seconds,
                     auto_block_reason,
+                    backoff_states,
                     profile,
                 }
             })
@@ -234,7 +244,42 @@ impl DesktopEngine {
                 continue;
             };
             let now = Utc::now();
-            let decision = evaluate_auto_trigger(&latest, settings.global_mode, now, &Local, |key| {
+
+            if !latest.quota_groups.is_empty() {
+                let groups = latest.quota_groups.clone();
+                let (triggered_any, _) = self
+                    .evaluate_and_run_group_warmups(
+                        Some(app),
+                        &latest,
+                        &settings,
+                        &groups,
+                        &groups,
+                        now,
+                    )
+                    .await;
+                if triggered_any {
+                    let _ = self.probe_after_warmup(Some(app), &latest.id, true).await;
+                }
+                continue;
+            }
+
+            let acct_backoff = self
+                .db
+                .get_backoff_state(&latest.id, ACCOUNT_BACKOFF_SCOPE)
+                .ok()
+                .flatten();
+            let is_half_open = match is_scope_attempt_due(acct_backoff.as_ref(), None, now) {
+                ScopeAttemptGate::Allowed { is_half_open } => is_half_open,
+                ScopeAttemptGate::BackoffWaiting | ScopeAttemptGate::CircuitWaiting => continue,
+            };
+            let eval_target = if is_half_open && !latest.exhausted && latest.session_healthy {
+                let mut clone = latest.clone();
+                clone.circuit_broken = false;
+                clone
+            } else {
+                latest.clone()
+            };
+            let decision = evaluate_auto_trigger(&eval_target, settings.global_mode, now, &Local, |key| {
                 self.db.has_idempotency_lock(key).unwrap_or(true)
             });
 
@@ -244,12 +289,7 @@ impl DesktopEngine {
                     .await
                     .is_ok()
                 {
-                    let was_full = latest.remaining_percent.is_none_or(|p| p >= 99.99)
-                        || latest.quota_groups.iter().any(|g| {
-                            g.five_hour
-                                .as_ref()
-                                .is_some_and(|b| b.unstarted || b.remaining_percent >= 99.99)
-                        });
+                    let was_full = latest.remaining_percent.is_none_or(|p| p >= 99.99);
                     let _ = self
                         .probe_after_warmup(Some(app), &latest.id, was_full)
                         .await;
@@ -261,10 +301,15 @@ impl DesktopEngine {
 
     pub async fn run_probe_cycle(&self, app: Option<&AppHandle>) -> Result<(), String> {
         let accounts = self.db.list_accounts()?;
+        let now = Utc::now();
         for acc in accounts {
             let adapter = get_adapter(acc.provider_id);
+            let has_due_half_open = acc.circuit_broken
+                && !acc.exhausted
+                && acc.session_healthy
+                && self.db.has_due_half_open(&acc.id, now);
             if !adapter.supports_auto_warmup()
-                || (acc.circuit_broken && !acc.exhausted)
+                || (acc.circuit_broken && !acc.exhausted && !has_due_half_open)
                 || matches!(acc.trigger_mode, crate::models::TriggerMode::Paused)
             {
                 continue;
@@ -298,6 +343,211 @@ impl DesktopEngine {
             .await?;
         let probe_outcome = self.probe_after_warmup(app, account_id, was_full).await;
         Ok((msg, probe_outcome))
+    }
+
+    /// 按模型组独立评估「周额度刷新（免时间限制） → 5h 额度就绪（受模板时间约束）」并执行开窗，
+    /// 结合作用域级退避/半开试探状态，彻底避免单一模型组阻断其它模型组。
+    pub async fn evaluate_and_run_group_warmups(
+        &self,
+        app: Option<&AppHandle>,
+        acc: &AccountProfile,
+        settings: &AppSettings,
+        prev_groups: &[ModelQuotaGroup],
+        quota_groups: &[ModelQuotaGroup],
+        now: chrono::DateTime<Utc>,
+    ) -> (bool, bool) {
+        if acc.exhausted || !acc.session_healthy {
+            return (false, false);
+        }
+        let mut base_target = acc.clone();
+        base_target.circuit_broken = false;
+        if is_base_auto_permitted(&base_target, settings.global_mode).is_err() {
+            return (false, false);
+        }
+
+        let acct_backoff = self
+            .db
+            .get_backoff_state(&acc.id, ACCOUNT_BACKOFF_SCOPE)
+            .ok()
+            .flatten();
+        let mut triggered_any = false;
+        let mut loop_errored = false;
+
+        for group in quota_groups {
+            if is_group_quota_exhausted(group.five_hour.as_ref(), group.weekly.as_ref()) {
+                continue;
+            }
+            let group_slug = slugify_group(&group.group_name);
+            let scope_backoff = self
+                .db
+                .get_backoff_state(&acc.id, &group_slug)
+                .ok()
+                .flatten();
+            let is_half_open = match is_scope_attempt_due(
+                scope_backoff.as_ref(),
+                acct_backoff.as_ref(),
+                now,
+            ) {
+                ScopeAttemptGate::Allowed { is_half_open } => is_half_open,
+                ScopeAttemptGate::BackoffWaiting | ScopeAttemptGate::CircuitWaiting => continue,
+            };
+            if acc.circuit_broken && !is_half_open {
+                continue;
+            }
+
+            // 1. 周额度优先：周额度刷新到新周期且未开窗时，不受模板时段/工作日/定时点约束立即开窗
+            let mut handled_by_weekly = false;
+            if let Some(ref curr_wk) = group.weekly {
+                let prev_wk = prev_groups
+                    .iter()
+                    .find(|g| g.group_name == group.group_name)
+                    .and_then(|g| g.weekly.as_ref());
+                if should_trigger_group_bucket(prev_wk, curr_wk, now) {
+                    let wk_prefix = format!("{}:{}:wk:", acc.id, group_slug);
+                    let recent_wk_lock = self
+                        .db
+                        .latest_lock_time_for_prefix(&wk_prefix)
+                        .ok()
+                        .flatten()
+                        .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
+                    let wk_transitioned = prev_wk.map(|b| b.remaining_percent < 99.0).unwrap_or(false);
+                    let wk_cooldown = i64::from(curr_wk.window_duration_minutes.unwrap_or(10_080)).max(60);
+                    let wk_locked = recent_wk_lock.is_some_and(|lock_at| {
+                        let age = now - lock_at;
+                        age < Duration::minutes(2)
+                            || (!wk_transitioned && age < Duration::minutes(wk_cooldown))
+                    });
+                    if !wk_locked {
+                        let window_key = format!("{wk_prefix}{}", now.timestamp_millis());
+                        match self
+                            .execute_warmup(
+                                app,
+                                acc,
+                                &window_key,
+                                "weekly_quota_reset",
+                                group.warmup_model.as_deref(),
+                                Some(&group.group_name),
+                            )
+                            .await
+                        {
+                            Ok(_) => {
+                                triggered_any = true;
+                                handled_by_weekly = true;
+                            }
+                            Err(_) => {
+                                loop_errored = true;
+                                handled_by_weekly = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if handled_by_weekly {
+                if self
+                    .db
+                    .list_accounts()
+                    .ok()
+                    .and_then(|list| list.into_iter().find(|a| a.id == acc.id))
+                    .is_some_and(|a| a.exhausted || !a.session_healthy)
+                {
+                    break;
+                }
+                continue;
+            }
+
+            // 2. 5h 窗口：严格遵守策略模板的活跃时段 / 仅工作日 / 定时触发点约束
+            let Ok((sched_key, _)) = is_five_hour_time_permitted(acc, settings.global_mode, now, &Local, |key| {
+                if quota_groups.len() > 1 {
+                    self.db
+                        .has_idempotency_lock(&format!("{key}:{group_slug}"))
+                        .unwrap_or(true)
+                } else {
+                    self.db.has_idempotency_lock(key).unwrap_or(true)
+                }
+            }) else {
+                continue;
+            };
+            let Some(ref curr_5h) = group.five_hour else {
+                continue;
+            };
+            let prev_5h = prev_groups
+                .iter()
+                .find(|g| g.group_name == group.group_name)
+                .and_then(|g| g.five_hour.as_ref());
+            if !should_trigger_group_bucket(prev_5h, curr_5h, now) {
+                continue;
+            }
+
+            let five_h_prefix = format!("{}:{}:5h:", acc.id, group_slug);
+            let recent_group_lock = self
+                .db
+                .latest_lock_time_for_prefix(&five_h_prefix)
+                .ok()
+                .flatten()
+                .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
+
+            let transitioned = prev_5h.map(|b| b.remaining_percent < 99.9).unwrap_or(false);
+            let group_cooldown = i64::from(
+                curr_5h
+                    .window_duration_minutes
+                    .unwrap_or(acc.window_duration_minutes),
+            )
+            .max(60);
+            if let Some(lock_at) = recent_group_lock {
+                let age = now - lock_at;
+                if age < Duration::minutes(2)
+                    || (!transitioned && age < Duration::minutes(group_cooldown))
+                {
+                    continue;
+                }
+            }
+
+            if !transitioned
+                && !curr_5h.unstarted
+                && recent_group_lock.is_none()
+                && quota_groups.len() == 1
+                && parse_rfc3339_utc(acc.next_reset_at.as_deref())
+                    .map(|t| t > now)
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+
+            let window_key = sched_key
+                .as_ref()
+                .map(|k| format!("{k}:{group_slug}"))
+                .unwrap_or_else(|| format!("{five_h_prefix}{}", now.timestamp_millis()));
+
+            match self
+                .execute_warmup(
+                    app,
+                    acc,
+                    &window_key,
+                    "usage_probe_100pct_reset",
+                    group.warmup_model.as_deref(),
+                    Some(&group.group_name),
+                )
+                .await
+            {
+                Ok(_) => {
+                    triggered_any = true;
+                }
+                Err(_) => {
+                    loop_errored = true;
+                    if self
+                        .db
+                        .list_accounts()
+                        .ok()
+                        .and_then(|list| list.into_iter().find(|a| a.id == acc.id))
+                        .is_some_and(|a| a.exhausted || !a.session_healthy)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        (triggered_any, loop_errored)
     }
 
     /// 对单个账号执行完整「官方 CLI 余量探针 → 分模型组检测未开窗/重置 → 自动激活」流水线（账号级互斥保护）。
@@ -347,144 +597,90 @@ impl DesktopEngine {
 
         let settings = self.db.get_settings()?;
         let now = Utc::now();
-        let policy = is_auto_policy_permitted(
-            &fresh,
-            settings.global_mode,
-            now,
-            &Local,
-            |key| self.db.has_idempotency_lock(key).unwrap_or(true),
-        );
-        let Ok((sched_key, _)) = policy else {
-            return Ok(outcome);
+
+        let (triggered_any_group, loop_errored) = if !quota_groups.is_empty() {
+            self.evaluate_and_run_group_warmups(
+                app,
+                &fresh,
+                &settings,
+                &prev_groups,
+                quota_groups,
+                now,
+            )
+            .await
+        } else {
+            (false, false)
         };
-
-        let cooldown_mins = i64::from(fresh.window_duration_minutes).max(60);
-        let mut triggered_any_group = false;
-        let mut loop_errored = false;
-
-        if !quota_groups.is_empty() {
-            for group in quota_groups {
-                if is_group_quota_exhausted(group.five_hour.as_ref(), group.weekly.as_ref()) {
-                    continue;
-                }
-                let Some(ref curr_5h) = group.five_hour else {
-                    continue;
-                };
-                let prev_5h = prev_groups
-                    .iter()
-                    .find(|g| g.group_name == group.group_name)
-                    .and_then(|g| g.five_hour.as_ref());
-
-                if !should_trigger_group_bucket(prev_5h, curr_5h, now) {
-                    continue;
-                }
-
-                let group_slug = slugify_group(&group.group_name);
-                let group_prefix = format!("{}:{}:", fresh.id, group_slug);
-                let recent_group_lock = self
-                    .db
-                    .latest_lock_time_for_prefix(&group_prefix)
-                    .ok()
-                    .flatten()
-                    .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
-
-                let transitioned = prev_5h.map(|b| b.remaining_percent < 99.9).unwrap_or(false);
-                let group_cooldown = i64::from(
-                    curr_5h
-                        .window_duration_minutes
-                        .unwrap_or(fresh.window_duration_minutes),
-                )
-                .max(60);
-                if let Some(lock_at) = recent_group_lock {
-                    let age = now - lock_at;
-                    // 若刚在 2 分钟内，或未发生消耗态回满跃迁且仍在当前周期内，禁止对 Codex 顺延窗口重复触发
-                    if age < Duration::minutes(2)
-                        || (!transitioned && age < Duration::minutes(group_cooldown))
-                    {
-                        continue;
-                    }
-                }
-
-                // 若当前已持有尚未过期的账号级全局激活锁且仅因缺少 group 锁（且并非 unstarted/恢复），尊重周期冷却
-                if !transitioned
-                    && !curr_5h.unstarted
-                    && recent_group_lock.is_none()
-                    && quota_groups.len() == 1
-                    && parse_rfc3339_utc(fresh.next_reset_at.as_deref())
-                        .map(|t| t > now)
-                        .unwrap_or(false)
-                {
-                    continue;
-                }
-
-                let window_key = sched_key
-                    .as_ref()
-                    .map(|k| format!("{k}:{group_slug}"))
-                    .unwrap_or_else(|| format!("{group_prefix}{}", now.timestamp_millis()));
-
-                match self
-                    .execute_warmup(
-                        app,
-                        &fresh,
-                        &window_key,
-                        "usage_probe_100pct_reset",
-                        group.warmup_model.as_deref(),
-                        Some(&group.group_name),
-                    )
-                    .await
-                {
-                    Ok(_) => triggered_any_group = true,
-                    Err(_) => {
-                        loop_errored = true;
-                        break;
-                    }
-                }
-            }
-
-            if triggered_any_group {
-                if let Some(ref sk) = sched_key {
-                    let _ = self.db.record_idempotency_lock(sk, &fresh.id);
-                }
-            }
-        }
 
         let mut triggered_single = false;
         if !triggered_any_group && !loop_errored && quota_groups.is_empty() {
-            let effective_reset = next_reset_at.as_deref().or(fresh.next_reset_at.as_deref());
-            if should_trigger_after_probe(prev_remaining, remaining_percent, effective_reset, now) {
-                let transitioned = prev_remaining.map(|p| p < 99.9).unwrap_or(false);
-                let prefix = format!("{}:probe:", fresh.id);
-                let recent_lock = self
-                    .db
-                    .latest_lock_time_for_prefix(&prefix)
-                    .ok()
-                    .flatten()
-                    .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
-
-                let blocked_by_cooldown = recent_lock
-                    .map(|t| {
-                        let age = now - t;
-                        age < Duration::minutes(2)
-                            || (!transitioned && age < Duration::minutes(cooldown_mins))
-                    })
-                    .unwrap_or(false);
-
-                if !blocked_by_cooldown {
-                    let window_key = sched_key
-                        .unwrap_or_else(|| format!("{prefix}{}", now.timestamp_millis()));
-                    if self
-                        .execute_warmup(
-                            app,
+            let acct_backoff = self
+                .db
+                .get_backoff_state(&fresh.id, ACCOUNT_BACKOFF_SCOPE)
+                .ok()
+                .flatten();
+            let gate = is_scope_attempt_due(acct_backoff.as_ref(), None, now);
+            if let ScopeAttemptGate::Allowed { is_half_open } = gate {
+                if !fresh.circuit_broken || (is_half_open && fresh.session_healthy && !fresh.exhausted) {
+                    let mut base_target = fresh.clone();
+                    base_target.circuit_broken = false;
+                    if is_base_auto_permitted(&base_target, settings.global_mode).is_ok() {
+                        if let Ok((sched_key, _)) = is_five_hour_time_permitted(
                             &fresh,
-                            &window_key,
-                            "usage_probe_100pct_reset",
-                            None,
-                            None,
-                        )
-                        .await
-                        .is_ok()
-                    {
-                        triggered_single = true;
+                            settings.global_mode,
+                            now,
+                            &Local,
+                            |key| self.db.has_idempotency_lock(key).unwrap_or(true),
+                        ) {
+                            let effective_reset =
+                                next_reset_at.as_deref().or(fresh.next_reset_at.as_deref());
+                            if should_trigger_after_probe(
+                                prev_remaining,
+                                remaining_percent,
+                                effective_reset,
+                                now,
+                            ) {
+                                let cooldown_mins = i64::from(fresh.window_duration_minutes).max(60);
+                                let transitioned =
+                                    prev_remaining.map(|p| p < 99.9).unwrap_or(false);
+                                let prefix = format!("{}:probe:", fresh.id);
+                                let recent_lock = self
+                                    .db
+                                    .latest_lock_time_for_prefix(&prefix)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|ts| parse_rfc3339_utc(Some(&ts)));
+
+                                let blocked_by_cooldown = recent_lock
+                                    .map(|t| {
+                                        let age = now - t;
+                                        age < Duration::minutes(2)
+                                            || (!transitioned
+                                                && age < Duration::minutes(cooldown_mins))
+                                    })
+                                    .unwrap_or(false);
+
+                                if !blocked_by_cooldown {
+                                    let window_key = sched_key.unwrap_or_else(|| {
+                                        format!("{prefix}{}", now.timestamp_millis())
+                                    });
+                                    if self
+                                        .execute_warmup(
+                                            app,
+                                            &fresh,
+                                            &window_key,
+                                            "usage_probe_100pct_reset",
+                                            None,
+                                            None,
+                                        )
+                                        .await
+                                        .is_ok()
+                                    {
+                                        triggered_single = true;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

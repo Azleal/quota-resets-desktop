@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 
 use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo, TokenUsage};
+pub use crate::recovery::{classify_cli_failure, FailureClass};
 
 pub const FIVE_HOUR_EXHAUSTED_PCT: f64 = 0.1;
 pub const WEEKLY_EXHAUSTED_PCT: f64 = 0.5;
@@ -60,13 +61,6 @@ pub enum ProbeOutcome {
     Failed(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FailureClass {
-    AuthRequired,
-    RateLimited,
-    Transient,
-}
-
 pub trait ProviderAdapter: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn supports_auto_warmup(&self) -> bool;
@@ -88,6 +82,27 @@ pub trait ProviderAdapter: Send + Sync {
         _model: Option<&str>,
     ) -> Result<CliInvocation, String> {
         self.build_warmup_command(account, sandbox_dir)
+    }
+
+    fn resolve_target_group_slug(
+        &self,
+        account: &AccountProfile,
+        _model: Option<&str>,
+    ) -> Option<String> {
+        if account.quota_groups.len() == 1 {
+            Some(crate::scheduler::slugify_group(&account.quota_groups[0].group_name))
+        } else {
+            None
+        }
+    }
+
+    fn try_self_heal(
+        &self,
+        _account: &AccountProfile,
+        _sandbox_dir: &Path,
+        _detail: &str,
+    ) -> Result<bool, String> {
+        Ok(false)
     }
 
     fn parse_warmup_usage(&self, _stdout: &str) -> TokenUsage {
@@ -165,51 +180,6 @@ pub fn sanitized_prompt(raw: &str) -> String {
         return format!("ok: {cleaned}");
     }
     cleaned
-}
-
-pub fn classify_cli_failure(exit_code: Option<i32>, stdout: &str, stderr: &str) -> FailureClass {
-    let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
-    if combined.contains("not logged in")
-        || combined.contains("unauthorized")
-        || combined.contains("authentication required")
-        || combined.contains("authentication failed")
-        || combined.contains("invalid authentication")
-        || combined.contains("login required")
-        || combined.contains("please run /login")
-        || combined.contains("please log in")
-        || combined.contains("http 401")
-        || combined.contains("status 401")
-        || combined.contains("status: 401")
-        || combined.contains("401 unauthorized")
-        || combined.contains("http 403")
-        || combined.contains("status 403")
-        || combined.contains("403 forbidden")
-        || combined.contains("expired token")
-    {
-        return FailureClass::AuthRequired;
-    }
-    if combined.contains("rate limit")
-        || combined.contains("rate_limit")
-        || combined.contains("usage limit")
-        || combined.contains("quota exceeded")
-        || combined.contains("quota exhausted")
-        || combined.contains("out of quota")
-        || combined.contains("quota limit")
-        || combined.contains("insufficient quota")
-        || combined.contains("too many requests")
-        || combined.contains("http 429")
-        || combined.contains("status 429")
-        || combined.contains("status: 429")
-        || combined.contains("429 too many")
-        || combined.contains("exhausted")
-        || exit_code == Some(429)
-    {
-        return FailureClass::RateLimited;
-    }
-    if exit_code == Some(401) || exit_code == Some(403) {
-        return FailureClass::AuthRequired;
-    }
-    FailureClass::Transient
 }
 
 /// 剥离终端 ANSI/OSC/VT 控制转义序列并规整换行，供 `/usage` 屏幕文本与 CLI 输出解析使用。

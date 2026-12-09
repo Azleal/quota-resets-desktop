@@ -342,5 +342,14 @@ pub fn record_probe_result(
             ],
         )
         .map_err(|e| format!("record probe result: {e}"))?;
+    let auto_healed_circuit = rows > 0
+        && session_healthy
+        && !exhausted;
+    if auto_healed_circuit {
+        let _ = conn.execute(
+            "DELETE FROM backoff_state WHERE account_id = ?1 AND circuit_broken = 1 AND EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND circuit_broken = 0)",
+            params![account_id],
+        );
+    }
     Ok(rows > 0)
 }

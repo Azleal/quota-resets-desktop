@@ -211,6 +211,31 @@ impl ProviderAdapter for AgyAdapter {
         })
     }
 
+    fn resolve_target_group_slug(
+        &self,
+        account: &AccountProfile,
+        model: Option<&str>,
+    ) -> Option<String> {
+        let resolved = model
+            .map(str::trim)
+            .filter(|m| is_safe_model_id(m))
+            .unwrap_or("gemini-4-hydrogen-low");
+        if let Some(matched) = account.quota_groups.iter().find(|g| {
+            g.warmup_model.as_deref() == Some(resolved)
+                || infer_warmup_model_for_group(&g.group_name).as_deref() == Some(resolved)
+        }) {
+            return Some(crate::scheduler::slugify_group(&matched.group_name));
+        }
+        let lower = resolved.to_ascii_lowercase();
+        if lower.contains("claude") || lower.contains("gpt") {
+            Some("claude-and-gpt-models".to_string())
+        } else if lower.contains("gemini") {
+            Some("gemini-models".to_string())
+        } else {
+            None
+        }
+    }
+
     fn parse_warmup_usage(&self, stdout: &str) -> TokenUsage {
         let val = serde_json::from_str::<Value>(stdout.trim())
             .ok()
