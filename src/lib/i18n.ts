@@ -114,6 +114,11 @@ const ZH = {
   retryBackoffPrefix: "退避重试中",
   nextHalfOpenPrefix: "下次自动试探",
   probeFailPrefix: "连续探测失败",
+  telemetryTitle: "匿名安装与版本统计",
+  telemetryDesc:
+    "仅发送随机安装哈希、系统/架构与版本号，用于统计总安装量与版本分布；零账号、零邮箱、零 CLI 数据，可随时关闭。",
+  telemetryOnLabel: "已开启",
+  telemetryOffLabel: "已关闭",
 } as const;
 
 export type MsgKey = keyof typeof ZH;
@@ -232,6 +237,11 @@ const EN: Record<MsgKey, string> = {
   retryBackoffPrefix: "Retry backoff",
   nextHalfOpenPrefix: "Next auto probe",
   probeFailPrefix: "Probe failed",
+  telemetryTitle: "Anonymous Install & Version Stats",
+  telemetryDesc:
+    "Sends only a random install hash, OS/arch, and app version to track installs and version adoption. Zero accounts, emails, or CLI data; turn off anytime.",
+  telemetryOnLabel: "On",
+  telemetryOffLabel: "Off",
 };
 
 export const MESSAGES: Record<Locale, Record<MsgKey, string>> = { zh: ZH, en: EN };

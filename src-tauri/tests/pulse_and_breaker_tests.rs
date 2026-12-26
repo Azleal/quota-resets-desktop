@@ -14,6 +14,10 @@ use quota_resets_desktop_lib::pulse::{
     sanitize_detail_url, validate_feed_url, PulseSyncOutcome,
 };
 use quota_resets_desktop_lib::scheduler::resolve_warmup_window_timestamps;
+use quota_resets_desktop_lib::telemetry::{
+    plan_telemetry_events, report_telemetry_with_opts, KV_TELEMETRY_INSTALL_ID,
+    KV_TELEMETRY_LAST_ACTIVE_DATE, KV_TELEMETRY_LAST_VERSION,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -384,4 +388,158 @@ async fn pulse_stream_guards_parsing_backoff_and_loopback_push_work() {
     assert_eq!(stream_logs.len(), 2, "duplicate agy:ws-1 must be deduplicated");
     let probe_logs: Vec<_> = all_logs.iter().filter(|l| l.action == "pulse_probe").collect();
     assert_eq!(probe_logs.len(), 1, "stream push must immediately trigger agy pulse_probe (not grok)");
+}
+
+#[tokio::test]
+async fn telemetry_planner_opt_out_and_loopback_delivery_work() {
+    assert_eq!(
+        plan_telemetry_events(false, None, "0.1.3", None, "2026-12-26"),
+        vec!["install", "active"]
+    );
+    assert_eq!(
+        plan_telemetry_events(true, Some("0.1.3"), "0.1.3", Some("2026-12-26"), "2026-12-26"),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        plan_telemetry_events(true, Some("0.1.3"), "0.1.3", Some("2026-12-25"), "2026-12-26"),
+        vec!["active"]
+    );
+    assert_eq!(
+        plan_telemetry_events(true, Some("0.1.2"), "0.1.3", Some("2026-12-26"), "2026-12-26"),
+        vec!["upgrade"]
+    );
+    assert_eq!(
+        plan_telemetry_events(true, Some("0.1.2"), "0.1.3", Some("2026-12-25"), "2026-12-26"),
+        vec!["upgrade", "active"]
+    );
+
+    let db = Arc::new(DbHandle::open_in_memory().unwrap());
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let sandbox = std::env::temp_dir().join("qr-telemetry-test");
+    let engine = DesktopEngine::new(Arc::clone(&db), http, sandbox);
+
+    // Default must be enabled for new and upgraded settings JSON missing the key
+    assert!(db.get_settings().unwrap().telemetry_enabled);
+    db.set_kv(
+        "app_settings",
+        r#"{"globalMode":"auto","probeIntervalSeconds":60,"osNotifications":true,"webhookUrl":"","locale":"zh","theme":"dark"}"#,
+    )
+    .unwrap();
+    assert!(db.get_settings().unwrap().telemetry_enabled);
+
+    // Opt-out skips HTTP and avoids creating an install ID
+    let mut disabled = db.get_settings().unwrap();
+    disabled.telemetry_enabled = false;
+    db.save_settings(&disabled).unwrap();
+    assert_eq!(
+        report_telemetry_with_opts(&engine, "http://127.0.0.1:9/telemetry", "0.1.3", "2026-12-26", true)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(db.get_kv(KV_TELEMETRY_INSTALL_ID).unwrap(), None);
+
+    // Re-enable and verify 500 leaves markers untouched, then 202 persists cleanly
+    disabled.telemetry_enabled = true;
+    db.save_settings(&disabled).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let mut bodies = Vec::new();
+        for idx in 0..5 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0_u8; 4096];
+            let body = loop {
+                let n = sock.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break String::new();
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some((hdr, rest)) = text.split_once("\r\n\r\n") {
+                    let expected_len = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if rest.len() >= expected_len {
+                        break rest[..expected_len].to_string();
+                    }
+                }
+            };
+            bodies.push(body);
+            if idx == 0 {
+                sock.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+            } else {
+                sock.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+                    .await
+                    .unwrap();
+            }
+        }
+        bodies
+    });
+
+    let url = format!("http://127.0.0.1:{}/api/v1/desktop/telemetry", addr.port());
+    assert!(
+        report_telemetry_with_opts(&engine, &url, "0.1.3", "2026-12-26", true)
+            .await
+            .is_err()
+    );
+    assert_eq!(db.get_kv(KV_TELEMETRY_INSTALL_ID).unwrap(), None);
+
+    assert_eq!(
+        report_telemetry_with_opts(&engine, &url, "0.1.3", "2026-12-26", true)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.get_kv(KV_TELEMETRY_LAST_VERSION).unwrap().as_deref(),
+        Some("0.1.3")
+    );
+    assert_eq!(
+        db.get_kv(KV_TELEMETRY_LAST_ACTIVE_DATE).unwrap().as_deref(),
+        Some("2026-12-26")
+    );
+    // Same day same version is a no-op
+    assert_eq!(
+        report_telemetry_with_opts(&engine, &url, "0.1.3", "2026-12-26", true)
+            .await
+            .unwrap(),
+        0
+    );
+    // Next day sends active; version bump same day sends upgrade
+    assert_eq!(
+        report_telemetry_with_opts(&engine, &url, "0.1.3", "2026-12-27", true)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        report_telemetry_with_opts(&engine, &url, "0.1.4", "2026-12-27", true)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let bodies = srv.await.unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(parsed["eventType"], "install");
+    assert_eq!(parsed["appVersion"], "0.1.3");
+    assert!(parsed["installHash"].as_str().is_some_and(|s| s.len() == 32));
+    assert_eq!(parsed.as_object().unwrap().len(), 5, "strict allowlist payload only");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&bodies[2]).unwrap()["eventType"], "active");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&bodies[3]).unwrap()["eventType"], "active");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&bodies[4]).unwrap()["eventType"], "upgrade");
 }

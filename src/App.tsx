@@ -32,6 +32,7 @@ const EMPTY_BROWSER_SNAPSHOT: DashboardSnapshot = {
     webhookUrl: "",
     locale: "zh",
     theme: "dark",
+    telemetryEnabled: true,
   },
   accounts: [],
   templates: [],

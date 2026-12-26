@@ -36,7 +36,7 @@ export function NotificationsPage({
   const t = MESSAGES[locale];
   const hasUpgrade = hasPendingUpdate(updateState);
   const [section, setSection] = useState<SettingsSection>("alerts");
-  const [appVersion, setAppVersion] = useState("0.1.2");
+  const [appVersion, setAppVersion] = useState("0.1.3");
   const [probeIntervalInput, setProbeIntervalInput] = useState(
     String(snapshot.settings.probeIntervalSeconds),
   );
@@ -313,6 +313,32 @@ export function NotificationsPage({
               </button>
             </div>
           </div>
+
+          <div className="settings-pref-row" role="group" aria-label={t.telemetryTitle}>
+            <div>
+              <div className="settings-pref-title">{t.telemetryTitle}</div>
+              <div className="hint-text">{t.telemetryDesc}</div>
+            </div>
+            <div className="btn-row">
+              {([true, false] as const).map((enabledVal) => (
+                <button
+                  key={String(enabledVal)}
+                  type="button"
+                  aria-pressed={snapshot.settings.telemetryEnabled === enabledVal}
+                  className={`pill-btn compact ${snapshot.settings.telemetryEnabled === enabledVal ? "active" : ""}`}
+                  onClick={() => void handleQuickPreference({ telemetryEnabled: enabledVal })}
+                >
+                  {enabledVal ? t.telemetryOnLabel : t.telemetryOffLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {prefError ? (
+            <div className="error-box" role="alert" style={{ marginTop: 10 }}>
+              {prefError}
+            </div>
+          ) : null}
 
           <div className="settings-pref-foot">
             <p className="hint-text">{t.zeroCustodyNote}</p>

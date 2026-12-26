@@ -200,6 +200,10 @@ pub struct AccountView {
     pub last_probe_error: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -209,6 +213,8 @@ pub struct AppSettings {
     pub webhook_url: String,
     pub locale: String,
     pub theme: String,
+    #[serde(default = "default_true")]
+    pub telemetry_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -220,6 +226,7 @@ impl Default for AppSettings {
             webhook_url: String::new(),
             locale: "zh".to_string(),
             theme: "dark".to_string(),
+            telemetry_enabled: true,
         }
     }
 }

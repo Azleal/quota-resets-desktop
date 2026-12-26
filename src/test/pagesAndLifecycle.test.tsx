@@ -60,7 +60,20 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "About" }));
     expect(within(screen.getByRole("main")).getByText("Quota Resets")).toBeInTheDocument();
-    expect(screen.getByText("v0.1.2")).toBeInTheDocument();
+    expect(screen.getByText("v0.1.3")).toBeInTheDocument();
+    const telemetryGroup = screen.getByRole("group", {
+      name: /Anonymous Install & Version Stats/i,
+    });
+    expect(within(telemetryGroup).getByRole("button", { name: "On" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(within(telemetryGroup).getByRole("button", { name: "Off" }));
+    await waitFor(() => {
+      expect(api.updateSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ telemetryEnabled: false }),
+      );
+    });
     fireEvent.click(
       within(screen.getByRole("main")).getByRole("button", { name: "Open quota-resets.com ↗" }),
     );
@@ -76,7 +89,7 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Release feed unreachable");
 
     fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
-    expect(await screen.findByText(/Up to date \(v0\.1\.2\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/Up to date \(v0\.1\.3\)/)).toBeInTheDocument();
 
     const downloadFn = vi.fn(
       async (onProgress?: (pct: number | null, d: number, t: number | null) => void) => {

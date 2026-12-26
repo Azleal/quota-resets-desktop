@@ -17,6 +17,7 @@ export function makeSnapshot(): DashboardSnapshot {
       webhookUrl: "",
       locale: "en",
       theme: "dark",
+      telemetryEnabled: true,
     },
     accounts: [
       {

@@ -16,6 +16,7 @@ pub mod pulse;
 pub mod pulse_stream;
 pub mod recovery;
 pub mod scheduler;
+pub mod telemetry;
 pub mod templates;
 pub mod tray;
 pub mod vt_screen;
@@ -111,6 +112,11 @@ pub fn run() {
                         tray::refresh_tray_menu(&probe_app, &probe_engine);
                     }
                 }
+            });
+
+            let telemetry_engine = Arc::clone(&engine);
+            tauri::async_runtime::spawn(async move {
+                telemetry::run_telemetry_loop(telemetry_engine, env!("CARGO_PKG_VERSION")).await;
             });
 
             Ok(())

@@ -103,6 +103,7 @@ export interface AppSettings {
   webhookUrl: string;
   locale: "zh" | "en";
   theme: "dark" | "light";
+  telemetryEnabled: boolean;
 }
 
 export interface PulseProviderState {

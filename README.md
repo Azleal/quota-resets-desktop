@@ -71,7 +71,7 @@ When saving edits to a template, keep **Sync bound accounts** enabled to push up
 ### 5. Audit Logs, Notifications & Auto-Updates
 
 - **Audit Logs**: View every `/usage` probe, warmup trigger, auth event, token count, and cost record; logs persist across restarts in SQLite + `audit-logs.jsonl` (clickable **Open Log Folder**).
-- **Settings**: Configure probe intervals (`30–3600s`), OS desktop notifications, optional webhooks (`https://`), EN/ZH language, dark/light theme, and **About → Check for Updates** for signed in-app upgrades.
+- **Settings**: Configure probe intervals (`30–3600s`), OS desktop notifications, optional webhooks (`https://`), EN/ZH language, dark/light theme, and **About → Check for Updates** for signed in-app upgrades. The **About** tab also includes a toggle for **Anonymous Install & Version Stats** (enabled by default, disable anytime; sends only a random install hash, OS/arch, and app version with zero account, email, or CLI data).
 
 ## Development
 
