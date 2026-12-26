@@ -119,6 +119,8 @@ const ZH = {
     "仅发送随机安装哈希、系统/架构与版本号，用于统计总安装量与版本分布；零账号、零邮箱、零 CLI 数据，可随时关闭。",
   telemetryOnLabel: "已开启",
   telemetryOffLabel: "已关闭",
+  resetDuePendingRefresh: "已到重置时间 · 待刷新",
+  weeklyDepletedNo5h: "周额度已耗尽",
 } as const;
 
 export type MsgKey = keyof typeof ZH;
@@ -242,6 +244,8 @@ const EN: Record<MsgKey, string> = {
     "Sends only a random install hash, OS/arch, and app version to track installs and version adoption. Zero accounts, emails, or CLI data; turn off anytime.",
   telemetryOnLabel: "On",
   telemetryOffLabel: "Off",
+  resetDuePendingRefresh: "Reset due · refreshing",
+  weeklyDepletedNo5h: "Weekly quota depleted",
 };
 
 export const MESSAGES: Record<Locale, Record<MsgKey, string>> = { zh: ZH, en: EN };

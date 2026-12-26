@@ -427,8 +427,8 @@ fn parse_codex_payload_with_now(
     plan_tier: Option<String>,
     now: DateTime<Utc>,
 ) -> ProbeOutcome {
-    let weekly_depleted = secondary_rem.is_some_and(|w| w <= WEEKLY_EXHAUSTED_PCT);
-    let primary_depleted = primary_rem.is_some_and(|p| p <= FIVE_HOUR_EXHAUSTED_PCT);
+    let weekly_depleted = secondary_rem.is_some_and(|w| w < WEEKLY_EXHAUSTED_PCT);
+    let primary_depleted = primary_rem.is_some_and(|p| p < FIVE_HOUR_EXHAUSTED_PCT);
     let exhausted = primary_depleted || weekly_depleted;
     let blocking_reset = if weekly_depleted {
         secondary_reset_at.clone().or_else(|| next_reset_at.clone())

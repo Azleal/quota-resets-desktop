@@ -65,7 +65,7 @@ When saving edits to a template, keep **Sync bound accounts** enabled to push up
 
 - **Vendor Tabs (`Google Antigravity` · `OpenAI Codex` · `xAI Grok` · `Claude Code`)**: View real-time 5-hour & weekly remaining percentages (two-decimal precision), estimated reset countdowns, and window start times.
 - **Manual Activation / Refresh**: Click **Refresh** on a card to probe `/usage` on demand, or **Trigger Now** when outside automatic policy windows; quota balances automatically re-probe and update right after activation.
-- **Depleted Quotas**: When weekly remaining quota falls to `<= 0.50%` (or 5h quota is depleted), the meter turns red and keeps **Exhausted · Waiting Reset** while read-only `/usage` probes keep checking until recovery.
+- **Low-Quota Warnings, Exhaustion Guard & Exact Reset Wakeup**: Remaining quota `< 10.00%` turns amber, `< 1.00%` turns red and marks **Exhausted · Waiting Reset** (weekly `< 1.00%` also turns the paired 5h meter red). Background scheduling wakes precisely at each bucket's `resetAt` to probe `/usage` and open eligible windows (`Paused` / `Manual` accounts perform read-only refresh only).
 - **Batch Manage & Reorder**: Use **Batch Select** to click cards and batch **Pause** / **Resume** accounts, or click **Reorder** to drag cards into your preferred order.
 
 ### 5. Audit Logs, Notifications & Auto-Updates

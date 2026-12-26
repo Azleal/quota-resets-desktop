@@ -262,19 +262,32 @@ fn agy_parser_and_vt_screen_handle_tui_edge_cases() {
         ProbeOutcome::Failed(_)
     ));
 
-    // Weekly <= 0.5% marks exhausted while 0.51% does not
+    // Strictly < 1.0% marks exhausted for both weekly and 5h; 1.00% remains usable (warn only)
     let zoe_depleted = concat!(
         "Models & Quota\nGEMINI MODELS\n",
-        "  Weekly Limit Remaining\n    [░░] 0.49%\n    Refreshes in 5d 16h 50m\n",
+        "  Weekly Limit Remaining\n    [░░] 0.99%\n    Refreshes in 5d 16h 50m\n",
         "  Five Hour Limit Remaining\n    [██] 69.27%\n    Refreshes in 2h 33m\n",
     );
     assert!(matches!(
         agy.parse_probe_stdout(zoe_depleted),
-        ProbeOutcome::UsageSnapshot { exhausted: true, weekly_remaining_percent: Some(0.49), .. }
+        ProbeOutcome::UsageSnapshot { exhausted: true, weekly_remaining_percent: Some(0.99), .. }
     ));
     assert!(matches!(
-        agy.parse_probe_stdout(&zoe_depleted.replace("0.49%", "0.51%")),
-        ProbeOutcome::UsageSnapshot { exhausted: false, weekly_remaining_percent: Some(0.51), .. }
+        agy.parse_probe_stdout(&zoe_depleted.replace("0.99%", "1.00%")),
+        ProbeOutcome::UsageSnapshot { exhausted: false, weekly_remaining_percent: Some(1.0), .. }
+    ));
+    let five_h_depleted = concat!(
+        "Models & Quota\nGEMINI MODELS\n",
+        "  Weekly Limit Remaining\n    [██] 50.00%\n    Refreshes in 5d 16h 50m\n",
+        "  Five Hour Limit Remaining\n    [░░] 0.99%\n    Refreshes in 2h 33m\n",
+    );
+    assert!(matches!(
+        agy.parse_probe_stdout(five_h_depleted),
+        ProbeOutcome::UsageSnapshot { exhausted: true, remaining_percent: Some(0.99), .. }
+    ));
+    assert!(matches!(
+        agy.parse_probe_stdout(&five_h_depleted.replace("0.99%", "1.00%")),
+        ProbeOutcome::UsageSnapshot { exhausted: false, remaining_percent: Some(1.0), .. }
     ));
 
     // Banner lines like (v1.5.25) or (1-11 of 30 lines) do NOT clobber Google AI Ultra

@@ -362,8 +362,8 @@ pub fn parse_claude_usage_screen(raw: &str) -> ProbeOutcome {
         });
     }
 
-    let weekly_depleted = weekly_remaining.is_some_and(|w| w <= WEEKLY_EXHAUSTED_PCT);
-    let session_depleted = session_remaining.is_some_and(|p| p <= FIVE_HOUR_EXHAUSTED_PCT);
+    let weekly_depleted = weekly_remaining.is_some_and(|w| w < WEEKLY_EXHAUSTED_PCT);
+    let session_depleted = session_remaining.is_some_and(|p| p < FIVE_HOUR_EXHAUSTED_PCT);
     let exhausted = session_depleted || weekly_depleted;
     let blocking_reset = if weekly_depleted {
         weekly_reset_at.clone().or_else(|| next_reset_at.clone())

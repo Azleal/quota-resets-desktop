@@ -7,7 +7,16 @@ use common::make_account;
 use quota_resets_desktop_lib::db::DbHandle;
 use quota_resets_desktop_lib::engine::DesktopEngine;
 use quota_resets_desktop_lib::engine_exec::sanitize_webhook_detail;
-use quota_resets_desktop_lib::models::{ProviderId, PulseProviderState};
+use quota_resets_desktop_lib::engine_pulse::PulseResetContext;
+use quota_resets_desktop_lib::engine_reset_timer::{
+    advance_reset_wave, collect_reset_targets, earliest_pending_reset_fire,
+    is_reset_target_resolved, should_probe_readonly_on_exact_reset, sync_reset_waves,
+    RESET_CATCHUP_MAX_AGE_SECS, RESET_PROBE_WAVE_OFFSETS_SECS,
+};
+use quota_resets_desktop_lib::models::{
+    ModelQuotaGroup, ProviderId, PulseProviderState, QuotaBucketInfo, StrategyTemplate,
+    TriggerMode,
+};
 use quota_resets_desktop_lib::notify::send_webhook_with_opts;
 use quota_resets_desktop_lib::pulse::{
     detect_newly_reset_providers, fetch_pulse_json_with_opts, parse_rss_to_pulse,
@@ -542,4 +551,119 @@ async fn telemetry_planner_opt_out_and_loopback_delivery_work() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(&bodies[2]).unwrap()["eventType"], "active");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&bodies[3]).unwrap()["eventType"], "active");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&bodies[4]).unwrap()["eventType"], "upgrade");
+}
+
+#[tokio::test]
+async fn exact_reset_timer_collects_waves_resolves_and_enforces_readonly_for_paused() {
+    use std::collections::HashMap;
+
+    let _ = std::any::type_name::<PulseResetContext>();
+    let now = Utc::now();
+    let due_5h = now - Duration::seconds(2);
+    let future_wk = now + Duration::hours(5);
+
+    let mut acc_auto = make_account("agy-exact", ProviderId::Agy);
+    acc_auto.isolation_dir = String::new();
+    acc_auto.trigger_mode = TriggerMode::Auto;
+    acc_auto.exhausted = true;
+    acc_auto.quota_groups = vec![ModelQuotaGroup {
+        group_name: "Gemini Models".to_string(),
+        models_summary: "Gemini".to_string(),
+        warmup_model: None,
+        five_hour: Some(QuotaBucketInfo {
+            id: "0-5h".to_string(),
+            label: "5h".to_string(),
+            remaining_percent: 0.0,
+            reset_at: Some(due_5h.to_rfc3339()),
+            unstarted: false,
+            window_duration_minutes: Some(300),
+        }),
+        weekly: Some(QuotaBucketInfo {
+            id: "0-wk".to_string(),
+            label: "weekly".to_string(),
+            remaining_percent: 70.0,
+            reset_at: Some(future_wk.to_rfc3339()),
+            unstarted: false,
+            window_duration_minutes: Some(10_080),
+        }),
+    }];
+
+    let mut acc_unstarted = make_account("codex-unstarted", ProviderId::Codex);
+    acc_unstarted.quota_groups = vec![ModelQuotaGroup {
+        group_name: "Codex Models".to_string(),
+        models_summary: "GPT".to_string(),
+        warmup_model: None,
+        five_hour: Some(QuotaBucketInfo {
+            id: "c-5h".to_string(),
+            label: "5h".to_string(),
+            remaining_percent: 100.0,
+            reset_at: Some(future_wk.to_rfc3339()),
+            unstarted: true,
+            window_duration_minutes: Some(300),
+        }),
+        weekly: None,
+    }];
+
+    let mut acc_paused = make_account("agy-paused", ProviderId::Agy);
+    acc_paused.trigger_mode = TriggerMode::Paused;
+    assert!(should_probe_readonly_on_exact_reset(&acc_paused, TriggerMode::Auto));
+    assert!(should_probe_readonly_on_exact_reset(&acc_auto, TriggerMode::Manual));
+    assert!(should_probe_readonly_on_exact_reset(&acc_auto, TriggerMode::Paused));
+    assert!(!should_probe_readonly_on_exact_reset(&acc_auto, TriggerMode::Auto));
+    let mut acc_notify = acc_auto.clone();
+    acc_notify.template = StrategyTemplate::NotifyOnly;
+    assert!(should_probe_readonly_on_exact_reset(&acc_notify, TriggerMode::Auto));
+
+    let targets = collect_reset_targets(&[acc_auto.clone(), acc_unstarted]);
+    assert_eq!(targets.len(), 2, "unstarted bucket must be excluded from exact reset targets");
+    assert!(!targets[0].is_weekly);
+    assert!(targets[1].is_weekly);
+
+    let mut waves = HashMap::new();
+    sync_reset_waves(&mut waves, &targets, now);
+    assert_eq!(earliest_pending_reset_fire(&waves), Some(due_5h));
+
+    // Wave progression covers [+30, +70, +120, +300] then completes
+    let t_5h = &targets[0];
+    let w = waves.get_mut(&t_5h.key).unwrap();
+    for expected in &RESET_PROBE_WAVE_OFFSETS_SECS[1..] {
+        advance_reset_wave(w, false, due_5h);
+        assert!(!w.completed);
+        assert_eq!(w.next_fire_at, due_5h + Duration::seconds(*expected));
+    }
+    advance_reset_wave(w, false, due_5h);
+    assert!(w.completed);
+
+    // Resolution detection: recovered 100% or rolled forward >= 60s resolves early
+    assert!(!is_reset_target_resolved(t_5h, Some(&acc_auto)));
+    let mut recovered = acc_auto.clone();
+    recovered.quota_groups[0].five_hour.as_mut().unwrap().remaining_percent = 100.0;
+    assert!(is_reset_target_resolved(t_5h, Some(&recovered)));
+    let mut rolled = acc_auto.clone();
+    rolled.quota_groups[0].five_hour.as_mut().unwrap().reset_at =
+        Some((due_5h + Duration::seconds(60)).to_rfc3339());
+    assert!(is_reset_target_resolved(t_5h, Some(&rolled)));
+
+    // Stale target > 2h completes after single catch-up attempt
+    let stale_at = now - Duration::seconds(RESET_CATCHUP_MAX_AGE_SECS + 10);
+    let mut stale_wave = quota_resets_desktop_lib::engine_reset_timer::ResetWaveState {
+        key: "stale".to_string(),
+        account_id: "agy-exact".to_string(),
+        target_at: stale_at,
+        next_wave_idx: 0,
+        next_fire_at: stale_at,
+        completed: false,
+    };
+    advance_reset_wave(&mut stale_wave, false, now);
+    assert!(stale_wave.completed);
+
+    // Live process_due_exact_resets logs reset_timer for due account and schedules next wake
+    let db = Arc::new(DbHandle::open_in_memory().unwrap());
+    db.upsert_account(&acc_auto).unwrap();
+    let http = reqwest::Client::builder().build().unwrap();
+    let engine = DesktopEngine::new(Arc::clone(&db), http, std::env::temp_dir().join("qr-exact-test"));
+    let next_wake = engine.process_due_exact_resets(None, now).await;
+    assert!(next_wake.is_some());
+    let logs = db.list_logs(10).unwrap();
+    assert!(logs.iter().any(|l| l.action == "reset_timer"));
 }

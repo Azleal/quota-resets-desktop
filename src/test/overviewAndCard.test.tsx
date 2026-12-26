@@ -258,10 +258,11 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
     expect(screen.queryByText(/Resets \d{2}\/\d{2}/)).not.toBeInTheDocument();
   });
 
-  it("renders two-decimal percentages, marks <=0.5% depleted red, and shows Codex Free 30d label", () => {
+  it("renders two-decimal percentages, <1% red with weekly->5h cascade, <10% yellow, overdue reset text, and Codex Free 30d label", () => {
     const baseMain = makeSnapshot().accounts[0]!;
     const future5h = new Date(Date.now() + 3 * 3600_000).toISOString();
     const futureWeekly = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    const past5h = new Date(Date.now() - 60_000).toISOString();
     const { container: exhaustedContainer } = render(
       <AccountCard
         account={{
@@ -272,8 +273,8 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
           exhausted: true,
           status: "exhausted_waiting",
           remainingSeconds: 490_000,
-          remainingPercent: 69.27,
-          weeklyRemainingPercent: 0.49,
+          remainingPercent: 100.0,
+          weeklyRemainingPercent: 0.99,
           quotaGroups: [
             {
               groupName: "Gemini Models",
@@ -282,14 +283,27 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
               fiveHour: {
                 id: "0-5h",
                 label: "5h",
-                remainingPercent: 69.27,
+                remainingPercent: 100.0,
                 resetAt: future5h,
                 unstarted: false,
               },
               weekly: {
                 id: "0-weekly",
                 label: "weekly",
-                remainingPercent: 0.49,
+                remainingPercent: 0.99,
+                resetAt: futureWeekly,
+                unstarted: false,
+              },
+            },
+            {
+              groupName: "Claude and GPT models",
+              modelsSummary: "Claude Sonnet 5.5",
+              warmupModel: "claude-sonnet-5-5-low",
+              fiveHour: null,
+              weekly: {
+                id: "1-weekly",
+                label: "weekly",
+                remainingPercent: 0.0,
                 resetAt: futureWeekly,
                 unstarted: false,
               },
@@ -306,26 +320,29 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
         onResetBreaker={() => undefined}
       />,
     );
-    expect(within(exhaustedContainer as HTMLElement).getByText("69.27%")).toBeInTheDocument();
-    expect(within(exhaustedContainer as HTMLElement).getByText("0.49%")).toBeInTheDocument();
+    expect(within(exhaustedContainer as HTMLElement).getByText("100.00%")).toBeInTheDocument();
+    expect(within(exhaustedContainer as HTMLElement).getByText("0.99%")).toBeInTheDocument();
     expect(within(exhaustedContainer as HTMLElement).getByText(/已耗尽 · 等待 Reset/)).toBeInTheDocument();
-    expect(exhaustedContainer.querySelectorAll(".quota-meter-cell.is-exhausted")).toHaveLength(1);
+    expect(within(exhaustedContainer as HTMLElement).getByText("周额度已耗尽")).toBeInTheDocument();
+    // Weekly < 1% marks BOTH weekly and 5h cells red across both groups (4 cells total)
+    expect(exhaustedContainer.querySelectorAll(".quota-meter-cell.is-exhausted")).toHaveLength(4);
     expect(
       exhaustedContainer.querySelector(".quota-meter-cell.is-exhausted .quota-meter-fill"),
     ).toHaveStyle({ background: "var(--danger)" });
 
-    const { container: boundaryHealthyContainer } = render(
+    // 1.00% <= pct < 10.00% renders yellow (.is-low), never red; overdue resetAt stays visible
+    const { container: warnContainer } = render(
       <AccountCard
         account={{
           ...baseMain,
-          id: "zoe-healthy",
-          alias: "zoe-ok",
+          id: "zoe-warn",
+          alias: "zoe-warn",
           providerId: "agy",
           exhausted: false,
           status: "active_counting",
-          remainingSeconds: 7200,
-          remainingPercent: 69.27,
-          weeklyRemainingPercent: 0.51,
+          remainingSeconds: 0,
+          remainingPercent: 9.99,
+          weeklyRemainingPercent: 1.0,
           quotaGroups: [
             {
               groupName: "Gemini Models",
@@ -334,15 +351,15 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
               fiveHour: {
                 id: "0-5h",
                 label: "5h",
-                remainingPercent: 69.27,
-                resetAt: "2026-12-07T15:00:00.000Z",
+                remainingPercent: 9.99,
+                resetAt: past5h,
                 unstarted: false,
               },
               weekly: {
                 id: "0-weekly",
                 label: "weekly",
-                remainingPercent: 0.51,
-                resetAt: "2026-12-12T22:00:00.000Z",
+                remainingPercent: 1.0,
+                resetAt: futureWeekly,
                 unstarted: false,
               },
             },
@@ -358,8 +375,61 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
         onResetBreaker={() => undefined}
       />,
     );
-    expect(within(boundaryHealthyContainer as HTMLElement).getByText("0.51%")).toBeInTheDocument();
+    expect(within(warnContainer as HTMLElement).getByText("1.00%")).toBeInTheDocument();
+    expect(within(warnContainer as HTMLElement).getByText(/已到重置时间 · 待刷新/)).toBeInTheDocument();
+    expect(warnContainer.querySelectorAll(".quota-meter-cell.is-exhausted")).toHaveLength(0);
+    expect(warnContainer.querySelectorAll(".quota-meter-cell.is-low")).toHaveLength(2);
+    expect(
+      warnContainer.querySelector(".quota-meter-cell.is-low .quota-meter-fill"),
+    ).toHaveStyle({ background: "var(--warn)" });
+
+    const { container: boundaryHealthyContainer } = render(
+      <AccountCard
+        account={{
+          ...baseMain,
+          id: "zoe-healthy",
+          alias: "zoe-ok",
+          providerId: "agy",
+          exhausted: false,
+          status: "active_counting",
+          remainingSeconds: 7200,
+          remainingPercent: 10.0,
+          weeklyRemainingPercent: 10.0,
+          quotaGroups: [
+            {
+              groupName: "Gemini Models",
+              modelsSummary: "Gemini 4 Hydrogen",
+              warmupModel: "gemini-4-hydrogen-low",
+              fiveHour: {
+                id: "0-5h",
+                label: "5h",
+                remainingPercent: 10.0,
+                resetAt: future5h,
+                unstarted: false,
+              },
+              weekly: {
+                id: "0-weekly",
+                label: "weekly",
+                remainingPercent: 10.0,
+                resetAt: futureWeekly,
+                unstarted: false,
+              },
+            },
+          ],
+        }}
+        locale="zh"
+        theme="dark"
+        onTriggerNow={() => undefined}
+        onProbeUsage={() => undefined}
+        onStartAuth={() => undefined}
+        onEdit={() => undefined}
+        onRenameAlias={() => undefined}
+        onResetBreaker={() => undefined}
+      />,
+    );
+    expect(within(boundaryHealthyContainer as HTMLElement).getAllByText("10.00%")).toHaveLength(2);
     expect(boundaryHealthyContainer.querySelectorAll(".quota-meter-cell.is-exhausted")).toHaveLength(0);
+    expect(boundaryHealthyContainer.querySelectorAll(".quota-meter-cell.is-low")).toHaveLength(0);
 
     const reset30dIso = new Date(Date.now() + 30 * 24 * 60 * 60_000).toISOString();
     const { container: codexFreeContainer } = render(

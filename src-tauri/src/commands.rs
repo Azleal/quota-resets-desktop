@@ -137,6 +137,7 @@ pub async fn upsert_account(
     account.quota_groups.clear();
     let saved_id = account.id.clone();
     engine.db.upsert_account(&account)?;
+    engine.notify_reset_schedule_changed();
     refresh_tray_menu(&app, &engine);
 
     // 若账号未处于暂停态，保存后立即后台探测一次真实 /usage，并在就绪时当场触发开窗
@@ -183,6 +184,7 @@ pub async fn delete_account(
         }
     }
     engine.remove_account_runtime_state(&account_id);
+    engine.notify_reset_schedule_changed();
     refresh_tray_menu(&app, &engine);
     engine.build_dashboard_snapshot()
 }
@@ -353,6 +355,7 @@ pub fn set_global_mode(
     mode: TriggerMode,
 ) -> Result<DashboardSnapshot, String> {
     engine.db.set_global_mode_atomic(mode)?;
+    engine.notify_reset_schedule_changed();
     refresh_tray_menu(&app, &engine);
     engine.build_dashboard_snapshot()
 }
@@ -482,6 +485,7 @@ pub fn set_accounts_paused(
         return Err("请至少选择一个账号".to_string());
     }
     engine.db.set_accounts_paused(&account_ids, paused)?;
+    engine.notify_reset_schedule_changed();
     refresh_tray_menu(&app, &engine);
     let _ = app.emit("dashboard-updated", ());
     engine.build_dashboard_snapshot()

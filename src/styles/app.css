@@ -851,6 +851,21 @@ body {
   background: var(--danger);
 }
 
+.quota-meter-cell.is-low .quota-meter-k,
+.quota-meter-cell.is-low .quota-meter-pct,
+.quota-meter-sub.is-low,
+.quota-meter-sub.is-overdue {
+  color: var(--warn);
+}
+
+.quota-meter-cell.is-low .quota-meter-track {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+}
+
+.quota-meter-cell.is-low .quota-meter-fill {
+  background: var(--warn);
+}
+
 .unstarted-badge {
   font-size: 0.68rem;
   font-weight: 700;

@@ -31,9 +31,10 @@ function formatFutureCountdown(iso: string | null, nowMs = Date.now()): string |
   if (!iso) return null;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
-  const diffSec = Math.floor((ms - nowMs) / 1000);
-  if (diffSec <= 0) return null;
-  return formatCountdown(diffSec);
+  const diffMs = ms - nowMs;
+  if (diffMs <= 0) return null;
+  if (diffMs < 1000) return "1s";
+  return formatCountdown(Math.floor(diffMs / 1000));
 }
 
 /** 提炼简洁的主模型展示短名，避免与分组标题重复并保持单行排布（完整名称收进 Tooltip）。 */
@@ -46,18 +47,26 @@ function compactModelLabel(modelName: string, groupName: string): string {
   return modelName;
 }
 
-export const FIVE_HOUR_EXHAUSTED_PCT = 0.1;
-export const WEEKLY_EXHAUSTED_PCT = 0.5;
+export const FIVE_HOUR_EXHAUSTED_PCT = 1.0;
+export const WEEKLY_EXHAUSTED_PCT = 1.0;
+export const QUOTA_LOW_WARN_PCT = 10.0;
 
 export function isBucketDepleted(bucket: QuotaBucketInfo | null, isWeekly = false): boolean {
   if (!bucket) return false;
-  return bucket.remainingPercent <= (isWeekly ? WEEKLY_EXHAUSTED_PCT : FIVE_HOUR_EXHAUSTED_PCT);
+  return bucket.remainingPercent < (isWeekly ? WEEKLY_EXHAUSTED_PCT : FIVE_HOUR_EXHAUSTED_PCT);
+}
+
+export function isBucketLow(bucket: QuotaBucketInfo | null, isWeekly = false): boolean {
+  if (!bucket || isBucketDepleted(bucket, isWeekly)) return false;
+  return bucket.remainingPercent < QUOTA_LOW_WARN_PCT;
 }
 
 interface QuotaBucketMeterProps {
   label: string;
   bucket: QuotaBucketInfo | null;
   isWeekly?: boolean;
+  forceDanger?: boolean;
+  weeklyDepletedHint?: boolean;
   accent: string;
   locale: Locale;
   nowMs?: number;
@@ -67,21 +76,26 @@ export function QuotaBucketMeter({
   label,
   bucket,
   isWeekly = false,
+  forceDanger = false,
+  weeklyDepletedHint = false,
   accent,
   locale,
   nowMs = Date.now(),
 }: QuotaBucketMeterProps) {
   const t = MESSAGES[locale];
   const resetMs = bucket?.resetAt ? Date.parse(bucket.resetAt) : Number.NaN;
-  const hasFutureReset = Number.isFinite(resetMs) && resetMs > nowMs;
+  const hasValidReset = Number.isFinite(resetMs);
+  const hasFutureReset = hasValidReset && resetMs > nowMs;
   const countdown = bucket && hasFutureReset ? formatFutureCountdown(bucket.resetAt, nowMs) : null;
-  const shortReset = bucket && hasFutureReset ? formatShortTime(bucket.resetAt, locale, true) : null;
-  const fullReset = bucket && hasFutureReset ? formatFullTime(bucket.resetAt, locale) : null;
-  const depleted = isBucketDepleted(bucket, isWeekly);
-  const fillColor = depleted ? "var(--danger)" : accent;
+  const shortReset = bucket && hasValidReset ? formatShortTime(bucket.resetAt, locale, true) : null;
+  const fullReset = bucket && hasValidReset ? formatFullTime(bucket.resetAt, locale) : null;
+  const isOverdue = Boolean(bucket && hasValidReset && resetMs <= nowMs);
+  const depleted = isBucketDepleted(bucket, isWeekly) || forceDanger;
+  const low = !depleted && isBucketLow(bucket, isWeekly);
+  const fillColor = depleted ? "var(--danger)" : low ? "var(--warn)" : accent;
 
   return (
-    <div className={`quota-meter-cell ${depleted ? "is-exhausted" : ""}`}>
+    <div className={`quota-meter-cell ${depleted ? "is-exhausted" : low ? "is-low" : ""}`}>
       <div className="quota-meter-line">
         <span className="quota-meter-k">{label}</span>
         {bucket ? (
@@ -103,19 +117,38 @@ export function QuotaBucketMeter({
           <span className="hint-text tabular">--</span>
         )}
       </div>
-      {bucket?.unstarted && !depleted ? (
-        <div className="quota-meter-sub">
-          <span className="unstarted-badge">{t.unstartedWindow}</span>
+      {!bucket && weeklyDepletedHint ? (
+        <div className="quota-meter-sub is-exhausted">
+          <span className="ellipsis-line">{t.weeklyDepletedNo5h}</span>
         </div>
-      ) : countdown || shortReset ? (
+      ) : bucket?.unstarted && !depleted ? (
+        <div className="quota-meter-sub">
+          <span
+            className="unstarted-badge"
+            data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
+          >
+            {t.unstartedWindow}
+          </span>
+        </div>
+      ) : hasFutureReset && (countdown || shortReset) ? (
         <div
-          className={`quota-meter-sub tabular ${depleted ? "is-exhausted" : ""}`}
+          className={`quota-meter-sub tabular ${depleted ? "is-exhausted" : low ? "is-low" : ""}`}
           data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
         >
           <span className="ellipsis-line">
             {countdown ?? ""}
             {countdown && shortReset ? " · " : ""}
             {shortReset ? `${t.resetsPrefix} ${shortReset}` : ""}
+          </span>
+        </div>
+      ) : isOverdue ? (
+        <div
+          className={`quota-meter-sub tabular ${depleted ? "is-exhausted" : "is-overdue"}`}
+          data-tooltip={fullReset ? `${t.resetsPrefix}: ${fullReset}` : undefined}
+        >
+          <span className="ellipsis-line">
+            {t.resetDuePendingRefresh}
+            {shortReset ? ` · ${shortReset}` : ""}
           </span>
         </div>
       ) : null}
@@ -258,6 +291,8 @@ export function QuotaGroupRow({ group, accent, locale, nowMs = Date.now() }: Quo
       <QuotaBucketMeter
         label={primaryLabel}
         bucket={group.fiveHour}
+        forceDanger={isBucketDepleted(group.weekly, true)}
+        weeklyDepletedHint={isBucketDepleted(group.weekly, true) && !group.fiveHour}
         accent={accent}
         locale={locale}
         nowMs={nowMs}

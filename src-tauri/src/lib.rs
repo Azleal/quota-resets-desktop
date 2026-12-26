@@ -8,6 +8,7 @@ pub mod engine;
 pub mod engine_exec;
 pub mod engine_probe;
 pub mod engine_pulse;
+pub mod engine_reset_timer;
 pub mod models;
 pub mod notify;
 pub mod providers;
@@ -117,6 +118,12 @@ pub fn run() {
             let telemetry_engine = Arc::clone(&engine);
             tauri::async_runtime::spawn(async move {
                 telemetry::run_telemetry_loop(telemetry_engine, env!("CARGO_PKG_VERSION")).await;
+            });
+
+            let reset_app = app.handle().clone();
+            let reset_engine = Arc::clone(&engine);
+            tauri::async_runtime::spawn(async move {
+                engine_reset_timer::run_exact_reset_loop(reset_engine, reset_app).await;
             });
 
             Ok(())

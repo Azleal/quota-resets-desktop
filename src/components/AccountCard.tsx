@@ -10,6 +10,7 @@ import {
   formatFullTime,
   formatPrimaryBucketLabel,
   formatShortTime,
+  isBucketDepleted,
 } from "./QuotaGroupRow";
 
 export interface AccountCardProps {
@@ -497,6 +498,8 @@ export function AccountCard({
             <QuotaBucketMeter
               label={formatPrimaryBucketLabel(fallback5h, t.remaining5hShort, locale)}
               bucket={fallback5h}
+              forceDanger={isBucketDepleted(fallbackWeekly, true)}
+              weeklyDepletedHint={isBucketDepleted(fallbackWeekly, true) && !fallback5h}
               accent={accent}
               locale={locale}
               nowMs={nowMs}

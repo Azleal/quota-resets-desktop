@@ -12,8 +12,8 @@ use chrono::{DateTime, Utc};
 use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo, TokenUsage};
 pub use crate::recovery::{classify_cli_failure, FailureClass};
 
-pub const FIVE_HOUR_EXHAUSTED_PCT: f64 = 0.1;
-pub const WEEKLY_EXHAUSTED_PCT: f64 = 0.5;
+pub const FIVE_HOUR_EXHAUSTED_PCT: f64 = 1.0;
+pub const WEEKLY_EXHAUSTED_PCT: f64 = 1.0;
 /// 距离重置时间不足此阈值（或与完整周期偏差在此范围内）且满额时，视为未开窗/待激活
 pub const UNSTARTED_RESET_GRACE_SECS: i64 = 30;
 
@@ -292,8 +292,8 @@ pub fn is_group_quota_exhausted(
     five_hour: Option<&QuotaBucketInfo>,
     weekly: Option<&QuotaBucketInfo>,
 ) -> bool {
-    five_hour.is_some_and(|b| b.remaining_percent <= FIVE_HOUR_EXHAUSTED_PCT)
-        || weekly.is_some_and(|b| b.remaining_percent <= WEEKLY_EXHAUSTED_PCT)
+    five_hour.is_some_and(|b| b.remaining_percent < FIVE_HOUR_EXHAUSTED_PCT)
+        || weekly.is_some_and(|b| b.remaining_percent < WEEKLY_EXHAUSTED_PCT)
 }
 
 pub fn is_all_groups_exhausted(groups: &[ModelQuotaGroup]) -> bool {
@@ -324,7 +324,7 @@ pub fn resolve_blocking_reset_at(
                 let w_depleted = g
                     .weekly
                     .as_ref()
-                    .is_some_and(|w| w.remaining_percent <= WEEKLY_EXHAUSTED_PCT);
+                    .is_some_and(|w| w.remaining_percent < WEEKLY_EXHAUSTED_PCT);
                 let iso = if w_depleted {
                     g.weekly
                         .as_ref()
@@ -346,7 +346,7 @@ pub fn resolve_blocking_reset_at(
         .filter(|g| {
             !g.weekly
                 .as_ref()
-                .is_some_and(|w| w.remaining_percent <= WEEKLY_EXHAUSTED_PCT)
+                .is_some_and(|w| w.remaining_percent < WEEKLY_EXHAUSTED_PCT)
         })
         .filter_map(|g| parse_future(g.five_hour.as_ref()?.reset_at.as_deref()))
         .min()

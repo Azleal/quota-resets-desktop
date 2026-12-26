@@ -31,6 +31,8 @@ pub struct DesktopEngine {
     auth_fail_streaks: Mutex<HashMap<String, u32>>,
     probe_fail_states: Mutex<HashMap<String, (u32, String)>>,
     last_broken_probe_at: Mutex<HashMap<String, chrono::DateTime<Utc>>>,
+    pub(crate) reset_waves: Mutex<HashMap<String, crate::engine_reset_timer::ResetWaveState>>,
+    pub reset_timer_notify: Arc<tokio::sync::Notify>,
 }
 
 /// 判定账号在常规轮询周期中是否应执行只读 `/usage` 探测（与是否允许发唤醒消息彻底解耦）。
@@ -61,6 +63,8 @@ impl DesktopEngine {
             auth_fail_streaks: Mutex::new(HashMap::new()),
             probe_fail_states: Mutex::new(HashMap::new()),
             last_broken_probe_at: Mutex::new(HashMap::new()),
+            reset_waves: Mutex::new(HashMap::new()),
+            reset_timer_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -104,6 +108,9 @@ impl DesktopEngine {
         self.clear_probe_failure(account_id);
         if let Ok(mut map) = self.last_broken_probe_at.lock() {
             map.remove(account_id);
+        }
+        if let Ok(mut waves) = self.reset_waves.lock() {
+            waves.retain(|_, w| w.account_id != account_id);
         }
         if let Ok(mut locks) = self.account_locks.lock() {
             if let Some(lock) = locks.get(account_id) {

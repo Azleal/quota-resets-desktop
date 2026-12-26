@@ -279,6 +279,7 @@ impl DesktopEngine {
                     plan_tier.as_deref(),
                     quota_groups,
                 );
+                self.notify_reset_schedule_changed();
                 if acc.circuit_broken && !*exhausted {
                     let remaining = self
                         .db

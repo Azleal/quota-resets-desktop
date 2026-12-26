@@ -75,6 +75,8 @@ function formatActionLabel(action: string, locale: Locale): string {
       return isZh ? "官网脉冲" : "Pulse Sync";
     case "pulse_probe":
       return isZh ? "脉冲核验" : "Pulse Probe";
+    case "reset_timer":
+      return isZh ? "定点核验" : "Exact Reset";
     default:
       return action;
   }
