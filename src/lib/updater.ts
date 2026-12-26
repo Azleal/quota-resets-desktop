@@ -39,6 +39,16 @@ export const INITIAL_UPDATE_STATE: AppUpdateState = {
   error: null,
 };
 
+export function hasPendingUpdate(state?: AppUpdateState | null): boolean {
+  return Boolean(
+    state?.info &&
+      (state.status === "available" ||
+        state.status === "downloading" ||
+        state.status === "ready_to_restart" ||
+        state.status === "error"),
+  );
+}
+
 export async function checkTauriAppUpdate(): Promise<AvailableUpdateInfo | null> {
   if (!isTauriRuntime()) {
     return null;

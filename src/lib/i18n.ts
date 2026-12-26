@@ -113,6 +113,7 @@ const ZH = {
     "策略模板中的时段、仅工作日与固定触发点仅对 5 小时窗口生效；当周额度刷新进入新周期且未开窗时，将不受模板时间限制立即开窗以最大化周额度利用。",
   retryBackoffPrefix: "退避重试中",
   nextHalfOpenPrefix: "下次自动试探",
+  probeFailPrefix: "连续探测失败",
 } as const;
 
 export type MsgKey = keyof typeof ZH;
@@ -230,6 +231,7 @@ const EN: Record<MsgKey, string> = {
     "Template schedules, weekdays-only, and fixed daily times apply only to 5-hour windows. Weekly quota resets open immediately regardless of schedule limits to maximize weekly quota usage.",
   retryBackoffPrefix: "Retry backoff",
   nextHalfOpenPrefix: "Next auto probe",
+  probeFailPrefix: "Probe failed",
 };
 
 export const MESSAGES: Record<Locale, Record<MsgKey, string>> = { zh: ZH, en: EN };

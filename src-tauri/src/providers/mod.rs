@@ -245,6 +245,49 @@ pub fn round_two_decimals(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
+/// 判定满额桶（>=99.99%）是否处于“未开窗/待激活”态：
+/// - `reset_at` 为空、或已到期/距今不足 `UNSTARTED_RESET_GRACE_SECS`（30s）；
+/// - 或剩余时间贴近完整周期（覆盖 Codex 滑动 `resetsAt` 与 AGY 分钟取整的 `Refreshes in`）。
+pub fn is_full_cycle_unstarted(
+    remaining_percent: f64,
+    reset_at: Option<&str>,
+    window_mins: u32,
+    now: DateTime<Utc>,
+    top_grace_secs: i64,
+) -> bool {
+    if remaining_percent < 99.99 {
+        return false;
+    }
+    let Some(iso) = reset_at else {
+        return true;
+    };
+    let Some(reset_dt) = DateTime::parse_from_rfc3339(iso)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+    else {
+        return false;
+    };
+    let window_secs = i64::from(window_mins.max(1)) * 60;
+    let remaining_secs = (reset_dt - now).num_seconds();
+    if remaining_secs <= UNSTARTED_RESET_GRACE_SECS
+        || (window_secs - top_grace_secs..=window_secs + UNSTARTED_RESET_GRACE_SECS)
+            .contains(&remaining_secs)
+    {
+        return true;
+    }
+    if window_mins >= 28 * 1440 {
+        for days in [28_i64, 29, 30, 31] {
+            let span = days * 86_400;
+            if (span - top_grace_secs..=span + UNSTARTED_RESET_GRACE_SECS)
+                .contains(&remaining_secs)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn is_group_quota_exhausted(
     five_hour: Option<&QuotaBucketInfo>,
     weekly: Option<&QuotaBucketInfo>,

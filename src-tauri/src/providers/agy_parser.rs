@@ -3,7 +3,13 @@ use chrono::{DateTime, Duration, Utc};
 use crate::models::{ModelQuotaGroup, QuotaBucketInfo};
 
 use super::agy::infer_warmup_model_for_group;
-use super::{is_all_groups_exhausted, resolve_blocking_reset_at, round_two_decimals, strip_ansi, ProbeOutcome};
+use super::{
+    is_all_groups_exhausted, is_full_cycle_unstarted, resolve_blocking_reset_at,
+    round_two_decimals, strip_ansi, ProbeOutcome,
+};
+
+/// AGY `Refreshes in` 按整分钟向下取整，完整未开窗周期通常显示 `6d 23h 59m` / `4h 59m`（较满额少 ≤60s）。
+const AGY_UNSTARTED_TOP_GRACE_SECS: i64 = 60;
 
 pub fn parse_refreshes_in_iso(line: &str, now: DateTime<Utc>) -> Option<String> {
     let lower = line.to_ascii_lowercase();
@@ -243,7 +249,13 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                         window_duration_minutes: Some(10_080),
                     });
                     b.remaining_percent = pct;
-                    b.unstarted = pct >= 99.99 && b.reset_at.is_none();
+                    b.unstarted = is_full_cycle_unstarted(
+                        pct,
+                        b.reset_at.as_deref(),
+                        b.window_duration_minutes.unwrap_or(10_080),
+                        now,
+                        AGY_UNSTARTED_TOP_GRACE_SECS,
+                    );
                     if is_bar {
                         bar_locked_weekly[idx] = true;
                     }
@@ -261,7 +273,13 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                         window_duration_minutes: Some(300),
                     });
                     b.remaining_percent = pct;
-                    b.unstarted = pct >= 99.99 && b.reset_at.is_none();
+                    b.unstarted = is_full_cycle_unstarted(
+                        pct,
+                        b.reset_at.as_deref(),
+                        b.window_duration_minutes.unwrap_or(300),
+                        now,
+                        AGY_UNSTARTED_TOP_GRACE_SECS,
+                    );
                     if is_bar {
                         bar_locked_5h[idx] = true;
                     }
@@ -277,7 +295,13 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                     Some("weekly") => {
                         if let Some(ref mut b) = quota_groups[idx].weekly {
                             b.reset_at = Some(reset_iso);
-                            b.unstarted = false;
+                            b.unstarted = is_full_cycle_unstarted(
+                                b.remaining_percent,
+                                b.reset_at.as_deref(),
+                                b.window_duration_minutes.unwrap_or(10_080),
+                                now,
+                                AGY_UNSTARTED_TOP_GRACE_SECS,
+                            );
                         } else {
                             pending_reset_weekly = Some(reset_iso);
                         }
@@ -285,7 +309,13 @@ pub fn parse_agy_usage_screen(raw: &str) -> ProbeOutcome {
                     Some("5h") => {
                         if let Some(ref mut b) = quota_groups[idx].five_hour {
                             b.reset_at = Some(reset_iso);
-                            b.unstarted = false;
+                            b.unstarted = is_full_cycle_unstarted(
+                                b.remaining_percent,
+                                b.reset_at.as_deref(),
+                                b.window_duration_minutes.unwrap_or(300),
+                                now,
+                                AGY_UNSTARTED_TOP_GRACE_SECS,
+                            );
                         } else {
                             pending_reset_5h = Some(reset_iso);
                         }

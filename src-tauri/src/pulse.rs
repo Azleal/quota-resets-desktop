@@ -1,14 +1,31 @@
 use std::net::{IpAddr, Ipv4Addr};
 
-use chrono::DateTime;
+use chrono::{DateTime, Duration, Utc};
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use reqwest::StatusCode;
 
 use crate::models::{ProviderId, PulseProviderState, PulseResponsePayload};
 
-/// 内置低频官网兜底同步地址（仅当本地 CLI `/usage` 未能覆盖或需要感知厂商级公告时每 15 分钟兜底拉取一次）。
+/// 内置低频官网脉冲同步地址：每 5 分钟同步一次并叠加 ±10s 随机偏移，配合 ETag / 304 边缘缓存实现低延迟感知。
 pub const BUILTIN_PULSE_URL: &str = "https://quota-resets.com/api/v1/pulse.json";
-pub const BUILTIN_PULSE_FALLBACK_INTERVAL_SECS: u64 = 900;
+pub const BUILTIN_PULSE_FALLBACK_INTERVAL_SECS: u64 = 300;
+pub const PULSE_JITTER_MAX_SECS: u64 = 10;
+pub const PULSE_RESET_FRESH_WINDOW_SECS: i64 = 24 * 3600;
+
+/// 生成 `300 ± 10` 秒（`290..=310` 秒）的随机轮询间隔，避免多客户端整齐撞击边缘节点。
+pub fn next_pulse_interval_secs() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let seed = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    compute_jittered_pulse_interval(seed)
+}
+
+pub fn compute_jittered_pulse_interval(seed: u64) -> u64 {
+    let span = PULSE_JITTER_MAX_SECS * 2 + 1;
+    let offset = (seed % span) as i64 - PULSE_JITTER_MAX_SECS as i64;
+    (BUILTIN_PULSE_FALLBACK_INTERVAL_SECS as i64 + offset).max(60) as u64
+}
 
 #[derive(Debug, Clone)]
 pub enum PulseSyncOutcome {
@@ -16,7 +33,7 @@ pub enum PulseSyncOutcome {
     Updated { providers: Vec<PulseProviderState>, etag: Option<String> },
 }
 
-fn is_forbidden_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_forbidden_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, c, _] = v4.octets();
@@ -457,6 +474,56 @@ pub fn detect_newly_reset_providers(
         }
     }
     changed
+}
+
+/// 仅筛选适合触发主动探测抢跑的新鲜全局 Reset：
+/// - 首次冷启动（`previous` 为空）时仅建立基线缓存，绝不为历史事件群发唤醒；
+/// - 拒绝过期（>24h）、异常未来（>10m）或时间戳倒退的旧事件。
+pub fn detect_fresh_global_resets(
+    previous: &[PulseProviderState],
+    next: &[PulseProviderState],
+    now: DateTime<Utc>,
+) -> Vec<PulseProviderState> {
+    if previous.is_empty() {
+        return Vec::new();
+    }
+    let prev_map: std::collections::HashMap<&str, &PulseProviderState> =
+        previous.iter().map(|p| (p.provider_id.as_str(), p)).collect();
+    let max_age = Duration::seconds(PULSE_RESET_FRESH_WINDOW_SECS);
+    let max_future = Duration::minutes(10);
+    let mut fresh = Vec::new();
+    for item in next {
+        let Some(new_id) = item.latest_reset_id.as_deref() else {
+            continue;
+        };
+        let prev_entry = prev_map.get(item.provider_id.as_str()).copied();
+        let old_id = prev_entry.and_then(|p| p.latest_reset_id.as_deref());
+        if Some(new_id) == old_id {
+            continue;
+        }
+        let Some(new_dt) = item
+            .latest_reset_at
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc))
+        else {
+            continue;
+        };
+        if (now - new_dt) > max_age || (new_dt - now) > max_future {
+            continue;
+        }
+        if let Some(prev_dt) = prev_entry
+            .and_then(|p| p.latest_reset_at.as_deref())
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc))
+        {
+            if new_dt < prev_dt {
+                continue;
+            }
+        }
+        fresh.push(item.clone());
+    }
+    fresh
 }
 
 pub fn save_pulses_db(conn: &mut rusqlite::Connection, pulses: &[PulseProviderState]) -> Result<(), String> {

@@ -1,5 +1,5 @@
 import { MESSAGES, type Locale } from "../lib/i18n";
-import type { AppUpdateState } from "../lib/updater";
+import { hasPendingUpdate, type AppUpdateState } from "../lib/updater";
 import {
   IconChevron,
   IconDashboard,
@@ -48,16 +48,18 @@ export function Sidebar({
   onOpenWebsite,
 }: SidebarProps) {
   const t = MESSAGES[locale];
-  const hasUpgrade = Boolean(
-    updateState?.info &&
-      (updateState.status === "available" ||
-        updateState.status === "downloading" ||
-        updateState.status === "ready_to_restart" ||
-        updateState.status === "error"),
-  );
+  const hasUpgrade = hasPendingUpdate(updateState);
   const upgradeTooltip = updateState?.info
     ? `${t.newVersionPrefix} v${updateState.info.version} · ${t.upgradeBadgeTooltip}`
     : t.upgradeBadgeTooltip;
+  const upgradeChipLabel =
+    updateState?.status === "ready_to_restart"
+      ? locale === "zh"
+        ? "待重启"
+        : "Restart"
+      : locale === "zh"
+        ? "有更新"
+        : "Update";
 
   return (
     <aside
@@ -80,7 +82,8 @@ export function Sidebar({
                     data-tooltip-pos="bottom"
                     onClick={onOpenUpdate}
                   >
-                    <IconUpgrade size={14} />
+                    <span className="update-red-dot" aria-hidden="true" />
+                    <span>{upgradeChipLabel}</span>
                   </button>
                 ) : null}
               </div>
@@ -89,13 +92,14 @@ export function Sidebar({
           ) : hasUpgrade && onOpenUpdate ? (
             <button
               type="button"
-              className="brand-upgrade-btn"
+              className="brand-upgrade-btn collapsed-icon"
               aria-label={upgradeTooltip}
               data-tooltip={upgradeTooltip}
               data-tooltip-align="left"
               onClick={onOpenUpdate}
             >
               <IconUpgrade size={14} />
+              <span className="update-red-dot badge-corner" aria-hidden="true" />
             </button>
           ) : null}
         </div>
@@ -115,6 +119,7 @@ export function Sidebar({
       <nav className="sidebar-nav">
         {NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
           const label = t[labelKey];
+          const showSettingsDot = id === "settings" && hasUpgrade;
           return (
             <button
               key={id}
@@ -122,12 +127,30 @@ export function Sidebar({
               className={`nav-item ${activeTab === id ? "active" : ""}`}
               aria-current={activeTab === id ? "page" : undefined}
               aria-label={label}
-              data-tooltip={collapsed ? label : undefined}
+              data-tooltip={
+                collapsed ? (showSettingsDot ? `${label} · ${upgradeTooltip}` : label) : undefined
+              }
               data-tooltip-align="left"
               onClick={() => onSelectTab(id)}
             >
-              <Icon className="nav-item-icon" />
+              <span className="nav-icon-wrap">
+                <Icon className="nav-item-icon" />
+                {collapsed && showSettingsDot ? (
+                  <span
+                    className="update-red-dot badge-corner"
+                    aria-hidden="true"
+                    data-testid="nav-settings-update-dot"
+                  />
+                ) : null}
+              </span>
               {!collapsed ? <span className="nav-item-label">{label}</span> : null}
+              {!collapsed && showSettingsDot ? (
+                <span
+                  className="update-red-dot nav-item-dot"
+                  aria-hidden="true"
+                  data-testid="nav-settings-update-dot"
+                />
+              ) : null}
             </button>
           );
         })}

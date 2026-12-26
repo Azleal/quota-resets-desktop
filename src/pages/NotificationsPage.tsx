@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { MarkdownNotes } from "../components/MarkdownNotes";
 import { MESSAGES, formatBytes, localizeBackendText, type Locale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/tauri";
-import { INITIAL_UPDATE_STATE, type AppUpdateState } from "../lib/updater";
+import { INITIAL_UPDATE_STATE, hasPendingUpdate, type AppUpdateState } from "../lib/updater";
 import type { AppSettings, DashboardSnapshot } from "../types";
 
 export interface NotificationsPageProps {
@@ -33,8 +34,9 @@ export function NotificationsPage({
   onRelaunchUpdate,
 }: NotificationsPageProps) {
   const t = MESSAGES[locale];
+  const hasUpgrade = hasPendingUpdate(updateState);
   const [section, setSection] = useState<SettingsSection>("alerts");
-  const [appVersion, setAppVersion] = useState("0.1.1");
+  const [appVersion, setAppVersion] = useState("0.1.2");
   const [probeIntervalInput, setProbeIntervalInput] = useState(
     String(snapshot.settings.probeIntervalSeconds),
   );
@@ -111,8 +113,8 @@ export function NotificationsPage({
   const subtitleText =
     section === "alerts"
       ? locale === "zh"
-        ? "额度实时数据由本地官方 CLI /usage 探针直接获取；官网公告仅在后台低频（每 15 分钟）内置兜底。"
-        : "Quotas are probed directly via local official CLI /usage; official reset notices run silently as a low-frequency fallback."
+        ? "额度实时数据由本地官方 CLI /usage 探针获取；官网 Reset 通过 WebSocket 实时推送（断线每 5 分钟 ±10s 兜底），收到后立即核验开窗。"
+        : "Quotas are probed via local official CLI /usage; official resets push live over WebSocket (5m ±10s fallback poll) and trigger immediate verification."
       : section === "preferences"
         ? locale === "zh"
           ? "调整界面主题与显示语言。"
@@ -156,14 +158,13 @@ export function NotificationsPage({
           className={`settings-tab ${section === "about" ? "active" : ""}`}
           onClick={() => setSection("about")}
         >
-          {t.navSettingsAbout}
-          {updateState.info &&
-          (updateState.status === "available" ||
-            updateState.status === "downloading" ||
-            updateState.status === "ready_to_restart") ? (
-            <span className="tab-update-badge" aria-label={t.upgradeBtnLabel}>
-              v{updateState.info.version}
-            </span>
+          <span>{t.navSettingsAbout}</span>
+          {hasUpgrade ? (
+            <span
+              className="update-red-dot tab-update-dot"
+              aria-hidden="true"
+              data-testid="about-tab-update-dot"
+            />
           ) : null}
         </button>
       </div>
@@ -175,10 +176,7 @@ export function NotificationsPage({
             <div>
               <div className="settings-pref-title">{t.appName}</div>
               <div className="hint-text">
-                {updateState.info &&
-                (updateState.status === "available" ||
-                  updateState.status === "downloading" ||
-                  updateState.status === "ready_to_restart")
+                {hasUpgrade && updateState.info
                   ? locale === "zh"
                     ? `发现新版本 v${updateState.info.version}`
                     : `Update available: v${updateState.info.version}`
@@ -193,13 +191,15 @@ export function NotificationsPage({
               <span className="tier-badge tabular">v{appVersion}</span>
               {updateState.status === "ready_to_restart" && onRelaunchUpdate ? (
                 <button type="button" className="primary-btn compact" onClick={onRelaunchUpdate}>
-                  {t.restartToUpdateBtn}
+                  <span className="update-red-dot" aria-hidden="true" />
+                  <span>{t.restartToUpdateBtn}</span>
                 </button>
               ) : (updateState.status === "available" ||
                   (updateState.status === "error" && updateState.info)) &&
                 onOpenUpdateModal ? (
                 <button type="button" className="primary-btn compact" onClick={onOpenUpdateModal}>
-                  {t.downloadAndUpdateBtn}
+                  <span className="update-red-dot" aria-hidden="true" />
+                  <span>{t.downloadAndUpdateBtn}</span>
                 </button>
               ) : onCheckUpdate ? (
                 <button
@@ -248,7 +248,9 @@ export function NotificationsPage({
               {updateState.info.body ? (
                 <div className="log-detail-block" style={{ marginTop: 10 }}>
                   <div className="log-detail-label">{t.updateDetailsLabel}</div>
-                  <pre className="log-detail-pre update-notes-pre">{updateState.info.body}</pre>
+                  <div className="log-detail-pre update-notes-md">
+                    <MarkdownNotes content={updateState.info.body} />
+                  </div>
                 </div>
               ) : null}
               {updateState.error ? (

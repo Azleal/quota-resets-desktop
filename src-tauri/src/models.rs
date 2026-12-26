@@ -194,6 +194,10 @@ pub struct AccountView {
     pub auto_block_reason: Option<String>,
     #[serde(default)]
     pub backoff_states: Vec<ScopeBackoffView>,
+    #[serde(default)]
+    pub consecutive_probe_failures: u32,
+    #[serde(default)]
+    pub last_probe_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

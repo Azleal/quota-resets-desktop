@@ -317,6 +317,43 @@ fn agy_parser_and_vt_screen_handle_tui_edge_cases() {
         }
         other => panic!("unexpected agy weekly started probe: {other:?}"),
     }
+    // AGY full-cycle Refreshes in (7d 0h 0m / 6d 23h 59m / 4h 59m) at 100.00% marks unstarted = true
+    let agy_weekly_full_cycle = concat!(
+        "Models & Quota\n",
+        "GEMINI MODELS\n",
+        "  Weekly Limit Remaining\n    [████] 100.00%\n    Refreshes in 6d 23h 59m\n",
+        "  Five Hour Limit Remaining\n    [████] 100.00%\n    Refreshes in 4h 59m\n",
+    );
+    match agy.parse_probe_stdout(agy_weekly_full_cycle) {
+        ProbeOutcome::UsageSnapshot { quota_groups, .. } => {
+            assert!(quota_groups[0].weekly.as_ref().unwrap().unstarted);
+            assert!(quota_groups[0].five_hour.as_ref().unwrap().unstarted);
+        }
+        other => panic!("unexpected agy full-cycle unstarted probe: {other:?}"),
+    }
+
+    // Transient "not signed in" waits past 6s (aborts at >=10s) to avoid false auth warnings
+    use quota_resets_desktop_lib::pty_auth::{decide_probe_step, ProbeStepAction, ProbeStepState};
+    assert_eq!(
+        decide_probe_step(
+            "You are currently not signed in.",
+            ProbeStepState {
+                elapsed: std::time::Duration::from_secs(7),
+                ..Default::default()
+            }
+        ),
+        ProbeStepAction::Wait
+    );
+    assert_eq!(
+        decide_probe_step(
+            "You are currently not signed in.",
+            ProbeStepState {
+                elapsed: std::time::Duration::from_secs(11),
+                ..Default::default()
+            }
+        ),
+        ProbeStepAction::AuthAbort
+    );
 
     // AGY group slug resolution maps default Gemini model ONLY to gemini-models (never locking Claude group)
     let mut agy_multi = make_account("agy-multi", ProviderId::Agy);

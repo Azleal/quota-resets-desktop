@@ -514,8 +514,22 @@ export function AccountCard({
       ) : null}
 
       <footer className="card-micro-foot tabular">
-        <span data-tooltip={fullProbe ?? undefined}>
+        <span
+          style={
+            (account.consecutiveProbeFailures ?? 0) > 0
+              ? { color: "var(--warn)" }
+              : undefined
+          }
+          data-tooltip={
+            (account.consecutiveProbeFailures ?? 0) > 0
+              ? `${t.probeFailPrefix} ${account.consecutiveProbeFailures}×${account.lastProbeError ? `: ${account.lastProbeError}` : ""}${fullProbe ? ` (${fullProbe})` : ""}`
+              : (fullProbe ?? undefined)
+          }
+        >
           {t.lastProbeShort} {shortProbe ?? "--"}
+          {(account.consecutiveProbeFailures ?? 0) > 0
+            ? ` · ${account.consecutiveProbeFailures}×!`
+            : ""}
         </span>
         <span aria-hidden="true">·</span>
         <span

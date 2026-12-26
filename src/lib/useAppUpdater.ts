@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { MESSAGES, type Locale } from "./i18n";
-import { desktopApi, isTauriRuntime, type DesktopApi } from "./tauri";
+import { isTauriRuntime, type DesktopApi } from "./tauri";
 import {
   INITIAL_UPDATE_STATE,
   checkTauriAppUpdate,
@@ -9,11 +9,33 @@ import {
   type AppUpdateState,
 } from "./updater";
 
-export function useAppUpdater(api: DesktopApi, locale: Locale, onToast: (msg: string) => void) {
+const DEFAULT_INITIAL_DELAY_MS = 1500;
+const DEFAULT_RETRY_DELAYS_MS = [30_000, 120_000] as const;
+const DEFAULT_PERIODIC_INTERVAL_MS = 4 * 60 * 60 * 1000;
+const DEFAULT_FOCUS_COOLDOWN_MS = 30 * 60 * 1000;
+
+export interface UseAppUpdaterOptions {
+  enableAutoCheck?: boolean;
+  initialDelayMs?: number;
+  retryDelaysMs?: readonly number[];
+  periodicIntervalMs?: number;
+  focusCooldownMs?: number;
+}
+
+export function useAppUpdater(
+  api: DesktopApi,
+  locale: Locale,
+  onToast: (msg: string) => void,
+  options?: UseAppUpdaterOptions,
+) {
   const [updateState, setUpdateState] = useState<AppUpdateState>(INITIAL_UPDATE_STATE);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState<string | null>(null);
-  const manualTriggeredRef = useRef(false);
+  const checkingRef = useRef(false);
+  const lastAttemptAtRef = useRef(0);
+  const lastFoundVersionRef = useRef<string | null>(null);
+  const retryCountRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
   const localeRef = useRef(locale);
   const onToastRef = useRef(onToast);
   localeRef.current = locale;
@@ -22,6 +44,13 @@ export function useAppUpdater(api: DesktopApi, locale: Locale, onToast: (msg: st
   const statusRef = useRef(updateState.status);
   statusRef.current = updateState.status;
 
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
+
   const handleCheckUpdate = useCallback(
     async (fromMenu = false) => {
       const currentStatus = statusRef.current;
@@ -29,16 +58,20 @@ export function useAppUpdater(api: DesktopApi, locale: Locale, onToast: (msg: st
         setUpdateModalOpen(true);
         return;
       }
-      if (currentStatus === "checking") {
+      if (checkingRef.current || currentStatus === "checking") {
         return;
       }
-      manualTriggeredRef.current = true;
+      clearRetryTimer();
+      checkingRef.current = true;
+      lastAttemptAtRef.current = Date.now();
       statusRef.current = "checking";
       setUpdateState((prev) => ({ ...prev, status: "checking", error: null }));
       try {
         const checker = api.checkAppUpdate ?? checkTauriAppUpdate;
         const info = await checker();
+        retryCountRef.current = 0;
         if (!info) {
+          lastFoundVersionRef.current = null;
           statusRef.current = "up_to_date";
           setUpdateState({
             ...INITIAL_UPDATE_STATE,
@@ -49,6 +82,7 @@ export function useAppUpdater(api: DesktopApi, locale: Locale, onToast: (msg: st
           }
           return;
         }
+        lastFoundVersionRef.current = info.version;
         setUpdateBannerDismissed(null);
         statusRef.current = "available";
         setUpdateState({
@@ -68,9 +102,11 @@ export function useAppUpdater(api: DesktopApi, locale: Locale, onToast: (msg: st
         if (fromMenu) {
           onToastRef.current(msg);
         }
+      } finally {
+        checkingRef.current = false;
       }
     },
-    [api],
+    [api, clearRetryTimer],
   );
 
   useEffect(() => {
@@ -96,33 +132,99 @@ export function useAppUpdater(api: DesktopApi, locale: Locale, onToast: (msg: st
     };
   }, [handleCheckUpdate]);
 
+  const autoEnabled = options?.enableAutoCheck ?? isTauriRuntime();
+  const initialDelayMs = options?.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS;
+  const retryDelaysMs = options?.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const periodicIntervalMs = options?.periodicIntervalMs ?? DEFAULT_PERIODIC_INTERVAL_MS;
+  const focusCooldownMs = options?.focusCooldownMs ?? DEFAULT_FOCUS_COOLDOWN_MS;
+
   useEffect(() => {
-    if (!isTauriRuntime() && !api.checkAppUpdate) return;
-    if (!isTauriRuntime() && api !== desktopApi) return;
+    if (!autoEnabled) return;
     let active = true;
-    const timer = window.setTimeout(() => {
-      if (manualTriggeredRef.current) return;
+
+    const runSilentCheck = () => {
+      const currentStatus = statusRef.current;
+      if (
+        !active ||
+        checkingRef.current ||
+        currentStatus === "checking" ||
+        currentStatus === "downloading" ||
+        currentStatus === "ready_to_restart"
+      ) {
+        return;
+      }
+      checkingRef.current = true;
+      lastAttemptAtRef.current = Date.now();
       const checker = api.checkAppUpdate ?? checkTauriAppUpdate;
       void checker()
         .then((info) => {
-          if (!active || !info || manualTriggeredRef.current) return;
-          setUpdateState((prev) =>
-            prev.status === "idle"
-              ? {
-                  ...INITIAL_UPDATE_STATE,
-                  status: "available",
-                  info,
-                }
-              : prev,
-          );
+          if (!active) return;
+          retryCountRef.current = 0;
+          if (!info) return;
+          if (statusRef.current === "downloading" || statusRef.current === "ready_to_restart") {
+            return;
+          }
+          if (lastFoundVersionRef.current !== info.version) {
+            setUpdateBannerDismissed(null);
+          }
+          lastFoundVersionRef.current = info.version;
+          statusRef.current = "available";
+          setUpdateState({
+            ...INITIAL_UPDATE_STATE,
+            status: "available",
+            info,
+          });
         })
-        .catch(() => undefined);
-    }, 4500);
+        .catch(() => {
+          if (!active) return;
+          if (retryCountRef.current < retryDelaysMs.length) {
+            const delay = retryDelaysMs[retryCountRef.current]!;
+            retryCountRef.current += 1;
+            clearRetryTimer();
+            retryTimerRef.current = window.setTimeout(() => {
+              if (active) runSilentCheck();
+            }, delay);
+          }
+        })
+        .finally(() => {
+          checkingRef.current = false;
+        });
+    };
+
+    const initialTimer = window.setTimeout(runSilentCheck, initialDelayMs);
+    const periodicTimer = window.setInterval(() => {
+      if (Date.now() - lastAttemptAtRef.current >= periodicIntervalMs - 1000) {
+        runSilentCheck();
+      }
+    }, periodicIntervalMs);
+
+    const handleResumeCheck = () => {
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - lastAttemptAtRef.current >= focusCooldownMs) {
+        runSilentCheck();
+      }
+    };
+
+    window.addEventListener("focus", handleResumeCheck);
+    document.addEventListener("visibilitychange", handleResumeCheck);
+
     return () => {
       active = false;
-      window.clearTimeout(timer);
+      window.clearTimeout(initialTimer);
+      window.clearInterval(periodicTimer);
+      clearRetryTimer();
+      window.removeEventListener("focus", handleResumeCheck);
+      document.removeEventListener("visibilitychange", handleResumeCheck);
     };
-  }, [api]);
+  }, [
+    api,
+    autoEnabled,
+    clearRetryTimer,
+    focusCooldownMs,
+    initialDelayMs,
+    periodicIntervalMs,
+    retryDelaysMs,
+  ]);
 
   async function handleDownloadAndInstall() {
     const info = updateState.info;

@@ -383,3 +383,219 @@ async fn backoff_state_db_lifecycle_snapshot_and_breaker_reset_work() {
     let healed_retry = db.list_accounts().unwrap().into_iter().find(|a| a.id == "agy-retry").unwrap();
     assert!(!healed_retry.circuit_broken);
 }
+
+#[tokio::test]
+async fn semantic_weekly_lock_pulse_fastpath_jitter_and_probe_decoupling_hold() {
+    use quota_resets_desktop_lib::engine::should_run_readonly_probe;
+    use quota_resets_desktop_lib::models::PulseProviderState;
+    use quota_resets_desktop_lib::pulse::{
+        compute_jittered_pulse_interval, detect_fresh_global_resets,
+        BUILTIN_PULSE_FALLBACK_INTERVAL_SECS,
+    };
+    use quota_resets_desktop_lib::scheduler::{
+        build_weekly_lock_key, has_weekly_bucket_transitioned, is_weekly_lock_blocking,
+        should_trigger_group_bucket_with_hint,
+    };
+
+    // 1) Pulse interval is 5m (300s) with deterministic ±10s jitter bounds [290, 310]
+    assert_eq!(BUILTIN_PULSE_FALLBACK_INTERVAL_SECS, 300);
+    for seed in 0..100_u64 {
+        let secs = compute_jittered_pulse_interval(seed);
+        assert!((290..=310).contains(&secs), "unexpected jittered secs: {secs}");
+    }
+    assert_eq!(compute_jittered_pulse_interval(0), 290);
+    assert_eq!(compute_jittered_pulse_interval(10), 300);
+    assert_eq!(compute_jittered_pulse_interval(20), 310);
+
+    // 2) Semantic weekly locks replace blind 7-day lock while preventing duplicates
+    let now = Utc::now();
+    let old_reset = now + Duration::days(5);
+    let new_reset = now + Duration::days(7);
+    let wk_old = QuotaBucketInfo {
+        id: "wk".to_string(),
+        label: "weekly".to_string(),
+        remaining_percent: 100.0,
+        reset_at: Some(old_reset.to_rfc3339()),
+        unstarted: false,
+        window_duration_minutes: Some(10_080),
+    };
+    let wk_new = QuotaBucketInfo {
+        reset_at: Some(new_reset.to_rfc3339()),
+        ..wk_old.clone()
+    };
+    let cyc_key = build_weekly_lock_key("acc", "gemini-models", &wk_old, now);
+    // Short 2-min debounce blocks immediately back-to-back calls
+    assert!(is_weekly_lock_blocking(
+        Some(now - Duration::seconds(30)),
+        Some((&cyc_key, now - Duration::seconds(30))),
+        &wk_old,
+        now,
+        false,
+        None,
+        false
+    ));
+    // Same cycle lock blocks 30 min later (even without transition)
+    assert!(is_weekly_lock_blocking(
+        Some(now - Duration::minutes(30)),
+        Some((&cyc_key, now - Duration::minutes(30))),
+        &QuotaBucketInfo {
+            reset_at: Some((old_reset + Duration::minutes(5)).to_rfc3339()),
+            ..wk_old.clone()
+        },
+        now,
+        false,
+        None,
+        false
+    ));
+    // Different cycle (2 days apart, mid-week official reset!) is NOT blocked by previous cycle lock
+    assert!(!is_weekly_lock_blocking(
+        Some(now - Duration::days(2)),
+        Some((&cyc_key, now - Duration::days(2))),
+        &wk_new,
+        now,
+        false,
+        None,
+        false
+    ));
+    // Legacy lock (no :cyc:) older than 2 min does NOT block a real reset
+    assert!(!is_weekly_lock_blocking(
+        Some(now - Duration::days(2)),
+        None,
+        &wk_new,
+        now,
+        false,
+        None,
+        false
+    ));
+    // Missing reset_at uses 6h bounded cooldown on :wk:ts:, bypassed on genuine transition or pulse_reset_id
+    let ts_key = "acc:gemini-models:wk:ts:12345";
+    let wk_no_reset = QuotaBucketInfo { reset_at: None, unstarted: true, ..wk_old.clone() };
+    assert!(is_weekly_lock_blocking(
+        Some(now - Duration::hours(1)),
+        Some((ts_key, now - Duration::hours(1))),
+        &wk_no_reset,
+        now,
+        false,
+        None,
+        false
+    ));
+    assert!(!is_weekly_lock_blocking(
+        Some(now - Duration::hours(1)),
+        Some((ts_key, now - Duration::hours(1))),
+        &wk_no_reset,
+        now,
+        true,
+        None,
+        false
+    ));
+    assert!(!is_weekly_lock_blocking(
+        Some(now - Duration::hours(1)),
+        Some((ts_key, now - Duration::hours(1))),
+        &wk_no_reset,
+        now,
+        false,
+        Some("agy:ev-new"),
+        false
+    ));
+    assert!(is_weekly_lock_blocking(
+        Some(now - Duration::hours(1)),
+        Some((ts_key, now - Duration::hours(1))),
+        &wk_no_reset,
+        now,
+        false,
+        Some("agy:ev-new"),
+        true
+    ));
+
+    // 3) Weekly bucket transition catches official refill (99.5 -> 100 w/ pulse, 74.94 -> 100 same reset_at, 100 -> 100 rolled forward)
+    let prev_995 = QuotaBucketInfo { remaining_percent: 99.5, ..wk_old.clone() };
+    assert!(should_trigger_group_bucket_with_hint(Some(&prev_995), &wk_old, now, true));
+    let prev_74 = QuotaBucketInfo { remaining_percent: 74.94, ..wk_old.clone() };
+    assert!(should_trigger_group_bucket_with_hint(Some(&prev_74), &wk_old, now, false));
+    assert!(has_weekly_bucket_transitioned(Some(&prev_74), &wk_old));
+    assert!(should_trigger_group_bucket_with_hint(Some(&wk_old), &wk_new, now, false));
+    assert!(!should_trigger_group_bucket_with_hint(
+        Some(&QuotaBucketInfo { remaining_percent: 99.9, ..wk_old.clone() }),
+        &QuotaBucketInfo { remaining_percent: 99.95, ..wk_old.clone() },
+        now,
+        false
+    ));
+
+    // 4) Pulse fresh-reset detection skips cold start, stale >24h, and regressed timestamps, and skips grok
+    let agy_old = PulseProviderState {
+        provider_id: "agy".to_string(),
+        display_name: "Google Antigravity".to_string(),
+        latest_reset_id: Some("agy:1".to_string()),
+        latest_reset_at: Some((now - Duration::hours(5)).to_rfc3339()),
+        reset_type: Some("regular".to_string()),
+        latest_event_at: None,
+        latest_event_kind: Some("reset".to_string()),
+        outage_status: "operational".to_string(),
+        detail_url: "https://quota-resets.com/providers/agy".to_string(),
+    };
+    let agy_new = PulseProviderState {
+        latest_reset_id: Some("agy:2".to_string()),
+        latest_reset_at: Some((now - Duration::minutes(2)).to_rfc3339()),
+        ..agy_old.clone()
+    };
+    let agy_stale = PulseProviderState {
+        latest_reset_id: Some("agy:old".to_string()),
+        latest_reset_at: Some((now - Duration::hours(30)).to_rfc3339()),
+        ..agy_old.clone()
+    };
+    let agy_regressed = PulseProviderState {
+        latest_reset_id: Some("agy:reg".to_string()),
+        latest_reset_at: Some((now - Duration::hours(6)).to_rfc3339()),
+        ..agy_old.clone()
+    };
+    let grok_new = PulseProviderState {
+        provider_id: "grok".to_string(),
+        display_name: "xAI Grok".to_string(),
+        latest_reset_id: Some("grok:2".to_string()),
+        latest_reset_at: Some((now - Duration::minutes(1)).to_rfc3339()),
+        ..agy_old.clone()
+    };
+    assert!(detect_fresh_global_resets(&[], std::slice::from_ref(&agy_new), now).is_empty());
+    assert!(detect_fresh_global_resets(std::slice::from_ref(&agy_old), &[agy_stale], now).is_empty());
+    assert!(detect_fresh_global_resets(std::slice::from_ref(&agy_old), &[agy_regressed], now).is_empty());
+    let fresh = detect_fresh_global_resets(std::slice::from_ref(&agy_old), &[agy_new.clone(), grok_new], now);
+    assert_eq!(fresh.len(), 2);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Arc::new(DbHandle::open_in_memory().unwrap());
+    let engine = DesktopEngine::new(
+        Arc::clone(&db),
+        reqwest::Client::new(),
+        tmp.path().join("sandbox"),
+    );
+    engine.enqueue_pulse_resets(&fresh, now);
+    let pending = engine.load_pending_pulse_resets();
+    assert!(pending.contains_key("agy"));
+    assert!(!pending.contains_key("grok"), "grok must never enqueue automated probe/warmup");
+
+    // 5) Read-only probe decoupling: Paused IS probed; circuit_broken && !exhausted probes every 5 min; Grok skipped
+    let mut paused = make_account("p1", ProviderId::Agy);
+    paused.trigger_mode = TriggerMode::Paused;
+    assert!(should_run_readonly_probe(&paused, true, false, Some(now), now));
+    assert!(!should_run_readonly_probe(&paused, false, false, None, now));
+    let mut broken = make_account("b1", ProviderId::Agy);
+    broken.circuit_broken = true;
+    broken.exhausted = false;
+    assert!(!should_run_readonly_probe(&broken, true, false, Some(now - Duration::seconds(60)), now));
+    assert!(should_run_readonly_probe(&broken, true, false, Some(now - Duration::seconds(301)), now));
+    assert!(should_run_readonly_probe(&broken, true, true, Some(now - Duration::seconds(10)), now));
+
+    // 6) Probe failure counters propagate into AccountView and clear cleanly
+    db.upsert_account(&paused).unwrap();
+    engine.record_probe_failure("p1", "PTY modal timeout");
+    engine.record_probe_failure("p1", "PTY modal timeout 2");
+    let snap_fail = engine.build_dashboard_snapshot().unwrap();
+    let view_fail = snap_fail.accounts.iter().find(|a| a.profile.id == "p1").unwrap();
+    assert_eq!(view_fail.consecutive_probe_failures, 2);
+    assert_eq!(view_fail.last_probe_error.as_deref(), Some("PTY modal timeout 2"));
+    engine.clear_probe_failure("p1");
+    let snap_ok = engine.build_dashboard_snapshot().unwrap();
+    let view_ok = snap_ok.accounts.iter().find(|a| a.profile.id == "p1").unwrap();
+    assert_eq!(view_ok.consecutive_probe_failures, 0);
+    assert_eq!(view_ok.last_probe_error, None);
+}

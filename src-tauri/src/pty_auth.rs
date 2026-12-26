@@ -397,14 +397,15 @@ pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepActi
         || lower.contains("? for shortcuts")
         || lower.contains("type your message");
 
+    let looks_signed_out = recent_lower.contains("not logged in")
+        || recent_lower.contains("not signed in")
+        || recent_lower.contains("launch the cli without arguments to sign in");
+
     if recent_lower.contains("please run /login")
         || recent_lower.contains("please log in")
         || recent_lower.contains("authentication required")
-        || ((recent_lower.contains("not logged in")
-            || recent_lower.contains("not signed in")
-            || recent_lower.contains("launch the cli without arguments to sign in"))
-            && state.elapsed >= Duration::from_secs(6)
-            && !saw_interactive)
+        // AGY 启动加载本地 OAuth 文件时常在 6–9 秒内短暂显示未登录提示，适当放宽避免误报鉴权波动
+        || (looks_signed_out && state.elapsed >= Duration::from_secs(10) && !saw_interactive)
     {
         return ProbeStepAction::AuthAbort;
     }
@@ -420,6 +421,7 @@ pub fn decide_probe_step(snapshot: &str, state: ProbeStepState) -> ProbeStepActi
     let trust_resolved = state.sent_trust
         || (!lower.contains("files in this folder") && !lower.contains("contents of this project"));
     let prompt_ready = trust_resolved
+        && !(looks_signed_out && !saw_interactive)
         && (state.elapsed >= Duration::from_millis(5500)
             || (state.elapsed >= Duration::from_millis(if state.need_pre_cmd { 2500 } else { 700 })
                 && (lower.contains("? for shortcuts") || lower.contains("claude"))));

@@ -7,11 +7,13 @@ pub mod db_backoff;
 pub mod engine;
 pub mod engine_exec;
 pub mod engine_probe;
+pub mod engine_pulse;
 pub mod models;
 pub mod notify;
 pub mod providers;
 pub mod pty_auth;
 pub mod pulse;
+pub mod pulse_stream;
 pub mod recovery;
 pub mod scheduler;
 pub mod templates;
@@ -26,7 +28,7 @@ use tauri::{Manager, RunEvent, WindowEvent};
 use crate::db::DbHandle;
 use crate::engine::DesktopEngine;
 use crate::pty_auth::AuthPtyManager;
-use crate::pulse::BUILTIN_PULSE_FALLBACK_INTERVAL_SECS;
+use crate::pulse::next_pulse_interval_secs;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -58,41 +60,56 @@ pub fn run() {
             tray::setup_app_menu(app.handle(), &engine)?;
             tray::setup_tray(app.handle(), &engine)?;
 
-            let app_handle = app.handle().clone();
-            let loop_engine = Arc::clone(&engine);
+            // 独立四条异步循环：实时推送 + 5m±10s 轮询兜底 + 调度/复探波次 + 本地 /usage 探测
+            let stream_app = app.handle().clone();
+            let stream_engine = Arc::clone(&engine);
             tauri::async_runtime::spawn(async move {
-                // 启动时立刻跑一轮本地 CLI `/usage` 探测与低频官网兜底同步，不空等首个周期
-                let _ = loop_engine.run_probe_cycle(Some(&app_handle)).await;
-                let _ = loop_engine.sync_pulse(Some(&app_handle)).await;
-                tray::refresh_tray_menu(&app_handle, &loop_engine);
+                pulse_stream::run_pulse_stream_loop(stream_engine, stream_app).await;
+            });
 
-                let mut last_sched = Instant::now();
+            let pulse_app = app.handle().clone();
+            let pulse_engine = Arc::clone(&engine);
+            tauri::async_runtime::spawn(async move {
+                let _ = pulse_engine.sync_pulse(Some(&pulse_app)).await;
+                loop {
+                    let wait_secs = next_pulse_interval_secs();
+                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                    let _ = pulse_engine.sync_pulse(Some(&pulse_app)).await;
+                    tray::refresh_tray_menu(&pulse_app, &pulse_engine);
+                }
+            });
+
+            let sched_app = app.handle().clone();
+            let sched_engine = Arc::clone(&engine);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    if sched_engine.db.get_settings().is_err() {
+                        // Fail-Closed: 读取配置失败时跳过本轮自动调度
+                        continue;
+                    }
+                    let _ = sched_engine.process_due_pulse_resets(Some(&sched_app)).await;
+                    let _ = sched_engine.run_scheduler_tick(&sched_app).await;
+                    tray::refresh_tray_menu(&sched_app, &sched_engine);
+                }
+            });
+
+            let probe_app = app.handle().clone();
+            let probe_engine = Arc::clone(&engine);
+            tauri::async_runtime::spawn(async move {
+                let _ = probe_engine.run_probe_cycle(Some(&probe_app)).await;
+                tray::refresh_tray_menu(&probe_app, &probe_engine);
                 let mut last_probe = Instant::now();
-                let mut last_pulse = Instant::now();
-
                 loop {
                     tokio::time::sleep(Duration::from_secs(15)).await;
-                    let Ok(settings) = loop_engine.db.get_settings() else {
-                        // Fail-Closed: 读取配置失败时跳过本轮自动调度/探测，绝不静默回退为 Auto
+                    let Ok(settings) = probe_engine.db.get_settings() else {
                         continue;
                     };
-
-                    if last_sched.elapsed().as_secs() >= 30 {
-                        let _ = loop_engine.run_scheduler_tick(&app_handle).await;
-                        last_sched = Instant::now();
-                    }
-
                     if last_probe.elapsed().as_secs() >= settings.probe_interval_seconds.max(30) {
-                        let _ = loop_engine.run_probe_cycle(Some(&app_handle)).await;
+                        let _ = probe_engine.run_probe_cycle(Some(&probe_app)).await;
                         last_probe = Instant::now();
+                        tray::refresh_tray_menu(&probe_app, &probe_engine);
                     }
-
-                    if last_pulse.elapsed().as_secs() >= BUILTIN_PULSE_FALLBACK_INTERVAL_SECS {
-                        let _ = loop_engine.sync_pulse(Some(&app_handle)).await;
-                        last_pulse = Instant::now();
-                    }
-
-                    tray::refresh_tray_menu(&app_handle, &loop_engine);
                 }
             });
 

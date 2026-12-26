@@ -282,14 +282,27 @@ pub fn evaluate_auto_trigger<Tz: TimeZone>(
     }
 }
 
+pub const WEEKLY_CYCLE_MATCH_SECS: i64 = 15 * 60;
+pub const WEEKLY_MISSING_RESET_COOLDOWN_HOURS: i64 = 6;
+
 /// 若 CLI 报告该模型组已恢复满额（>=99.99%）：
 /// - 未开窗 (`unstarted`) 或倒计时已到期/距今不足 30s/缺失 (`!has_future_reset`) -> 返回 true 立即自动激活；
-/// - 若从真实消耗态 (<99.0%) 跃迁回 >=99.99% 且 reset_at 相比上次重置已顺延新周期（或原周期已到期），也返回 true；
-/// - 同一活跃周期内的微量浮点抖动（如 99.0%~99.9% 且 reset_at 未变）返回 false，避免重复开窗。
+/// - 相比上次有显著回升（>=1.0% 跳变回满额，覆盖官方原地重置未变 `reset_at` 的场景）-> 返回 true；
+/// - `reset_at` 向未来跃迁 >=20 分钟（覆盖官方重置时账号本就空闲 100% 或 >=99.0% 的场景）-> 返回 true；
+/// - 同一活跃周期内的微量浮点抖动返回 false，避免重复开窗。
 pub fn should_trigger_group_bucket(
     prev: Option<&QuotaBucketInfo>,
     curr: &QuotaBucketInfo,
     now: DateTime<Utc>,
+) -> bool {
+    should_trigger_group_bucket_with_hint(prev, curr, now, false)
+}
+
+pub fn should_trigger_group_bucket_with_hint(
+    prev: Option<&QuotaBucketInfo>,
+    curr: &QuotaBucketInfo,
+    now: DateTime<Utc>,
+    pulse_reset_active: bool,
 ) -> bool {
     if curr.remaining_percent < 99.99 {
         return false;
@@ -305,20 +318,103 @@ pub fn should_trigger_group_bucket(
         return true;
     }
 
-    let recovered_from_used = prev.map(|p| p.remaining_percent < 99.0).unwrap_or(false);
-    if recovered_from_used {
-        let prev_reset = prev.and_then(|p| parse_rfc3339_utc(p.reset_at.as_deref()));
-        let new_cycle_started = match (prev_reset, curr_reset) {
+    if let Some(p) = prev {
+        if curr.remaining_percent - p.remaining_percent >= 1.0 {
+            return true;
+        }
+        let prev_reset = parse_rfc3339_utc(p.reset_at.as_deref());
+        let reset_rolled_forward = match (prev_reset, curr_reset) {
             (Some(pr), Some(cr)) => pr <= now || (cr - pr) >= Duration::minutes(20),
             (None, Some(_)) => true,
             _ => false,
         };
-        if new_cycle_started {
+        if reset_rolled_forward && (p.remaining_percent < 99.99 || pulse_reset_active || curr_reset.is_some()) {
+            return true;
+        }
+        if pulse_reset_active && p.remaining_percent < 99.9 {
             return true;
         }
     }
 
     false
+}
+
+pub fn has_weekly_bucket_transitioned(prev: Option<&QuotaBucketInfo>, curr: &QuotaBucketInfo) -> bool {
+    let Some(p) = prev else {
+        return false;
+    };
+    if curr.remaining_percent < 99.99 {
+        return false;
+    }
+    if curr.remaining_percent - p.remaining_percent >= 1.0 {
+        return true;
+    }
+    match (
+        parse_rfc3339_utc(p.reset_at.as_deref()),
+        parse_rfc3339_utc(curr.reset_at.as_deref()),
+    ) {
+        (Some(pr), Some(cr)) => (cr - pr) >= Duration::minutes(20),
+        _ => false,
+    }
+}
+
+pub fn build_weekly_lock_key(
+    account_id: &str,
+    group_slug: &str,
+    curr_wk: &QuotaBucketInfo,
+    now: DateTime<Utc>,
+) -> String {
+    if let Some(dt) = parse_rfc3339_utc(curr_wk.reset_at.as_deref()) {
+        format!(
+            "{account_id}:{group_slug}:wk:cyc:{}:{}",
+            dt.timestamp(),
+            now.timestamp_millis()
+        )
+    } else {
+        format!("{account_id}:{group_slug}:wk:ts:{}", now.timestamp_millis())
+    }
+}
+
+pub fn extract_weekly_cycle_reset_secs(window_key: &str) -> Option<i64> {
+    let rest = window_key.split(":wk:cyc:").nth(1)?;
+    let secs_str = rest.split(':').next()?;
+    secs_str.parse::<i64>().ok()
+}
+
+/// 语义化判断周额度锁是否应阻止本次开窗（废除盲目 7 天时间戳锁）：
+/// - 若本次官方全局重置 `pulse_reset_id` 已被锁定 -> 阻止重复开窗；
+/// - 任意 `:wk:` 锁在 2 分钟内 -> 短防抖阻止紧邻重复开窗；
+/// - 有新 `pulse_reset_id` 或真实跃迁 (`wk_transitioned`) -> 放行；
+/// - 若最近 `:wk:cyc:` 锁对应的周期 `reset_at` 与当前 `curr_wk.reset_at` 相差 <= 15 分钟 -> 同周期幂等阻止；
+/// - 若 `curr_wk.reset_at` 缺失且最近 `:wk:ts:` 锁在 6 小时内 -> 有界防重复，避免上游长期不更新 `reset_at` 时死循环唤醒。
+pub fn is_weekly_lock_blocking(
+    latest_any_lock_at: Option<DateTime<Utc>>,
+    latest_cycle_lock: Option<(&str, DateTime<Utc>)>,
+    curr_wk: &QuotaBucketInfo,
+    now: DateTime<Utc>,
+    wk_transitioned: bool,
+    pulse_reset_id: Option<&str>,
+    pulse_already_locked: bool,
+) -> bool {
+    if pulse_already_locked {
+        return true;
+    }
+    if latest_any_lock_at.is_some_and(|t| (now - t) < Duration::minutes(2)) {
+        return true;
+    }
+    if pulse_reset_id.is_some() || wk_transitioned {
+        return false;
+    }
+    if let Some(curr_dt) = parse_rfc3339_utc(curr_wk.reset_at.as_deref()) {
+        if let Some((lock_key, _)) = latest_cycle_lock {
+            if let Some(locked_secs) = extract_weekly_cycle_reset_secs(lock_key) {
+                return (curr_dt.timestamp() - locked_secs).abs() <= WEEKLY_CYCLE_MATCH_SECS;
+            }
+        }
+        return false;
+    }
+    latest_cycle_lock
+        .is_some_and(|(key, lock_at)| key.contains(":wk:ts:") && (now - lock_at) < Duration::hours(WEEKLY_MISSING_RESET_COOLDOWN_HOURS))
 }
 
 pub fn slugify_group(name: &str) -> String {

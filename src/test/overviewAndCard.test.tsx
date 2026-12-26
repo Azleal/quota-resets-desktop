@@ -181,6 +181,30 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
     ).toBe("[Claude and GPT models] Retries exhausted; circuit-broken (auto-probe scheduled): line1\nline2");
   });
 
+  it("shows consecutive probe failure warning indicator and tooltip in AccountCard footer", () => {
+    const acc = {
+      ...makeSnapshot().accounts[1]!,
+      consecutiveProbeFailures: 3,
+      lastProbeError: "PTY modal timeout",
+    };
+    render(
+      <AccountCard
+        account={acc}
+        locale="en"
+        theme="dark"
+        onTriggerNow={vi.fn()}
+        onProbeUsage={vi.fn()}
+        onStartAuth={vi.fn()}
+        onEdit={vi.fn()}
+        onRenameAlias={vi.fn()}
+        onResetBreaker={vi.fn()}
+      />,
+    );
+    const indicator = screen.getByText(/3×!/);
+    expect(indicator).toBeInTheDocument();
+    expect(indicator).toHaveAttribute("data-tooltip", expect.stringContaining("PTY modal timeout"));
+  });
+
   it("ticks live sub-minute countdowns every second without showing stale 0m after expiration", async () => {
     vi.useFakeTimers();
     const baseMs = Date.parse("2026-12-07T12:00:00.000Z");

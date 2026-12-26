@@ -1,5 +1,6 @@
 import { MESSAGES, formatBytes, type Locale } from "../lib/i18n";
 import type { AppUpdateState } from "../lib/updater";
+import { MarkdownNotes } from "./MarkdownNotes";
 
 export interface UpdateModalProps {
   updateState: AppUpdateState;
@@ -51,7 +52,9 @@ export function UpdateModal({
         {info.body ? (
           <div className="log-detail-block">
             <div className="log-detail-label">{locale === "zh" ? "更新说明" : "Release Notes"}</div>
-            <pre className="log-detail-pre update-notes-pre">{info.body}</pre>
+            <div className="log-detail-pre update-notes-md">
+              <MarkdownNotes content={info.body} />
+            </div>
           </div>
         ) : null}
 

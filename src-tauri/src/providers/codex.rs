@@ -7,9 +7,9 @@ use crate::models::{AccountProfile, ModelQuotaGroup, ProviderId, QuotaBucketInfo
 
 use super::isolation::ensure_profile_dir_exists;
 use super::{
-    parse_json_lines_tail, round_two_decimals, sanitized_prompt, strip_ansi, CliInvocation,
-    ProbeOutcome, ProbeSpec, ProbeTransport, ProviderAdapter, FIVE_HOUR_EXHAUSTED_PCT,
-    UNSTARTED_RESET_GRACE_SECS, WEEKLY_EXHAUSTED_PCT,
+    is_full_cycle_unstarted, parse_json_lines_tail, round_two_decimals, sanitized_prompt,
+    strip_ansi, CliInvocation, ProbeOutcome, ProbeSpec, ProbeTransport, ProviderAdapter,
+    FIVE_HOUR_EXHAUSTED_PCT, UNSTARTED_RESET_GRACE_SECS, WEEKLY_EXHAUSTED_PCT,
 };
 
 pub struct CodexAdapter;
@@ -396,38 +396,13 @@ pub fn is_codex_bucket_unstarted(
     window_mins: u32,
     now: DateTime<Utc>,
 ) -> bool {
-    if remaining_percent < 99.99 {
-        return false;
-    }
-    let Some(iso) = reset_at else {
-        return true;
-    };
-    let Some(reset_dt) = DateTime::parse_from_rfc3339(iso)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
-    else {
-        return false;
-    };
-    let window_secs = i64::from(window_mins.max(1)) * 60;
-    let remaining_secs = (reset_dt - now).num_seconds();
-    if remaining_secs <= UNSTARTED_RESET_GRACE_SECS
-        || (window_secs - UNSTARTED_RESET_GRACE_SECS..=window_secs + UNSTARTED_RESET_GRACE_SECS)
-            .contains(&remaining_secs)
-    {
-        return true;
-    }
-    // 兼容按自然月长度（28/29/31 天）动态下发的月度 Free 周期
-    if window_mins >= 28 * 1440 {
-        for days in [28_i64, 29, 30, 31] {
-            let span = days * 86_400;
-            if (span - UNSTARTED_RESET_GRACE_SECS..=span + UNSTARTED_RESET_GRACE_SECS)
-                .contains(&remaining_secs)
-            {
-                return true;
-            }
-        }
-    }
-    false
+    is_full_cycle_unstarted(
+        remaining_percent,
+        reset_at,
+        window_mins,
+        now,
+        UNSTARTED_RESET_GRACE_SECS,
+    )
 }
 
 fn format_window_summary_label(mins: u32) -> String {

@@ -92,6 +92,8 @@ export interface AccountView extends AccountProfile {
   officialDetailUrl: string;
   autoBlockReason: string | null;
   backoffStates?: ScopeBackoffView[];
+  consecutiveProbeFailures?: number;
+  lastProbeError?: string | null;
 }
 
 export interface AppSettings {

@@ -25,6 +25,7 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
     expect(navButtons[navButtons.length - 1]).toHaveTextContent("Settings");
     expect(navButtons[navButtons.length - 1]).not.toHaveClass("nav-item-bottom");
     expect(document.querySelector(".brand-upgrade-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nav-settings-update-dot")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const probeInput = screen.getByLabelText(/Local CLI \/usage Probe Interval/i);
@@ -59,7 +60,7 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "About" }));
     expect(within(screen.getByRole("main")).getByText("Quota Resets")).toBeInTheDocument();
-    expect(screen.getByText("v0.1.1")).toBeInTheDocument();
+    expect(screen.getByText("v0.1.2")).toBeInTheDocument();
     fireEvent.click(
       within(screen.getByRole("main")).getByRole("button", { name: "Open quota-resets.com ↗" }),
     );
@@ -75,7 +76,7 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Release feed unreachable");
 
     fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
-    expect(await screen.findByText(/Up to date \(v0\.1\.1\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/Up to date \(v0\.1\.2\)/)).toBeInTheDocument();
 
     const downloadFn = vi.fn(
       async (onProgress?: (pct: number | null, d: number, t: number | null) => void) => {
@@ -87,21 +88,31 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
       version: "0.2.0",
       currentVersion: "0.1.0",
       date: "2026-12-07T12:00:00Z",
-      body: "Added cross-platform updater",
+      body: "### Release Highlights\n\n- **Updater**: Added cross-platform updater with `--model haiku` support\n  - Nested verification item",
       downloadAndInstall: downloadFn,
     });
     fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
     const updateDialog = await screen.findByRole("dialog", { name: "Software Update" });
     expect(within(updateDialog).getByText("New Version Available: v0.2.0")).toBeInTheDocument();
+    expect(within(updateDialog).getByRole("heading", { name: "Release Highlights" })).toBeInTheDocument();
+    expect(within(updateDialog).getByText("Updater")).toBeInTheDocument();
+    expect(within(updateDialog).getByText("--model haiku").tagName).toBe("CODE");
+    expect(within(updateDialog).getByText("Nested verification item")).toBeInTheDocument();
+    expect(within(updateDialog).queryByText(/### Release Highlights/)).not.toBeInTheDocument();
 
-    // Closing modal preserves upgrade icon next to Quota Resets + version details inside About tab
+    // Closing modal preserves update prompt next to Quota Resets, Settings & About red-dot badges, and rendered notes
     fireEvent.click(within(updateDialog).getByRole("button", { name: "Later" }));
     const upgradeBtn = document.querySelector<HTMLButtonElement>(".brand-upgrade-btn");
     expect(upgradeBtn).toBeInTheDocument();
+    expect(upgradeBtn).toHaveTextContent("Update");
+    expect(screen.getByTestId("nav-settings-update-dot")).toBeInTheDocument();
+    expect(screen.getByTestId("about-tab-update-dot")).toBeInTheDocument();
 
     const aboutRegion = screen.getByRole("region", { name: "Update Details" });
     expect(within(aboutRegion).getByText(/Released 2026-12-07/)).toBeInTheDocument();
-    expect(within(aboutRegion).getByText("Added cross-platform updater")).toBeInTheDocument();
+    expect(within(aboutRegion).getByText(/Added cross-platform updater/)).toBeInTheDocument();
+    expect(within(aboutRegion).getByRole("heading", { name: "Release Highlights" })).toBeInTheDocument();
+    expect(within(aboutRegion).getByText("--model haiku").tagName).toBe("CODE");
 
     // Clicking sidebar upgrade icon re-opens upgrade flow directly
     fireEvent.click(upgradeBtn!);
@@ -251,5 +262,64 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
       await dlPromise;
     });
     expect(result.current.updateState.status).toBe("ready_to_restart");
+  });
+
+  it("runs automatic startup update check with retry and focus re-check after up_to_date", async () => {
+    vi.useFakeTimers();
+    try {
+      const api = makeMockApi();
+      const checkMock = api.checkAppUpdate as ReturnType<typeof vi.fn>;
+      checkMock
+        .mockRejectedValueOnce(new Error("Temporary network error"))
+        .mockResolvedValueOnce(null);
+
+      const { result } = renderHook(() =>
+        useAppUpdater(api, "zh", vi.fn(), {
+          enableAutoCheck: true,
+          initialDelayMs: 50,
+          retryDelaysMs: [100],
+          periodicIntervalMs: 600_000,
+          focusCooldownMs: 200,
+        }),
+      );
+
+      // Initial startup check fires and fails silently, then schedules retry
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60);
+      });
+      expect(checkMock).toHaveBeenCalledTimes(1);
+      expect(result.current.updateState.status).toBe("idle");
+
+      // Bounded retry runs and finds no update yet
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(110);
+      });
+      expect(checkMock).toHaveBeenCalledTimes(2);
+
+      // Manual check says up_to_date; background focus re-check after cooldown must still discover 0.3.0
+      checkMock.mockResolvedValueOnce(null);
+      await act(async () => {
+        await result.current.handleCheckUpdate(false);
+      });
+      expect(result.current.updateState.status).toBe("up_to_date");
+
+      checkMock.mockResolvedValueOnce({
+        version: "0.3.0",
+        currentVersion: "0.1.0",
+        body: "### Auto Fix\n\n- Focus re-check discovered v0.3.0",
+        downloadAndInstall: vi.fn(),
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+        window.dispatchEvent(new Event("focus"));
+        await Promise.resolve();
+      });
+
+      expect(result.current.updateState.status).toBe("available");
+      expect(result.current.updateState.info?.version).toBe("0.3.0");
+      expect(result.current.updateModalOpen).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -69,8 +69,12 @@ function formatActionLabel(action: string, locale: Locale): string {
       return isZh ? "解除熔断" : "Reset Breaker";
     case "circuit_break":
       return isZh ? "限流熔断" : "Circuit Break";
+    case "pulse_stream":
+      return isZh ? "实时推送" : "Pulse Stream";
     case "pulse_fallback":
-      return isZh ? "官网兜底" : "Pulse Sync";
+      return isZh ? "官网脉冲" : "Pulse Sync";
+    case "pulse_probe":
+      return isZh ? "脉冲核验" : "Pulse Probe";
     default:
       return action;
   }

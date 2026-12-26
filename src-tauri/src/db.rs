@@ -522,6 +522,15 @@ impl DbHandle {
     }
 
     pub fn latest_lock_time_for_prefix(&self, key_prefix: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .latest_lock_entry_for_prefix(key_prefix)?
+            .map(|(_, triggered_at)| triggered_at))
+    }
+
+    pub fn latest_lock_entry_for_prefix(
+        &self,
+        key_prefix: &str,
+    ) -> Result<Option<(String, String)>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let escaped = key_prefix
             .replace('\\', "\\\\")
@@ -529,9 +538,9 @@ impl DbHandle {
             .replace('_', "\\_");
         let pattern = format!("{escaped}%");
         conn.query_row(
-            "SELECT triggered_at FROM idempotency_locks WHERE window_key LIKE ?1 ESCAPE '\\' ORDER BY triggered_at DESC LIMIT 1",
+            "SELECT window_key, triggered_at FROM idempotency_locks WHERE window_key LIKE ?1 ESCAPE '\\' ORDER BY triggered_at DESC LIMIT 1",
             params![pattern],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|e| format!("query latest lock: {e}"))

@@ -279,3 +279,109 @@ async fn circuit_breaker_isolation_swap_and_auth_streak_recovery_behave_safely()
     dup_acc.isolation_dir = swapped.isolation_dir.clone() + "/";
     assert!(db.upsert_account(&dup_acc).is_err());
 }
+
+#[tokio::test]
+async fn pulse_stream_guards_parsing_backoff_and_loopback_push_work() {
+    use futures_util::SinkExt;
+    use quota_resets_desktop_lib::pulse_stream::{
+        compute_reconnect_delay_secs, parse_pulse_stream_message, run_pulse_stream_once,
+        validate_stream_url_with_opts, STREAM_RECONNECT_BACKOFF_SECS,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+
+    assert!(validate_stream_url_with_opts("wss://quota-resets.com/api/v1/pulse/stream", false).is_ok());
+    assert!(validate_stream_url_with_opts("ws://quota-resets.com/api/v1/pulse/stream", false).is_err());
+    assert!(validate_stream_url_with_opts("wss://127.0.0.1/stream", false).is_err());
+    assert!(validate_stream_url_with_opts("wss://localhost/stream", false).is_err());
+    assert!(validate_stream_url_with_opts("wss://user:pass@quota-resets.com/stream", false).is_err());
+    assert!(validate_stream_url_with_opts("wss://quota-resets.com./stream", false).is_err());
+    assert!(validate_stream_url_with_opts("ws://127.0.0.1:9001/stream", true).is_ok());
+
+    assert_eq!(parse_pulse_stream_message("pong"), None);
+    assert_eq!(parse_pulse_stream_message("{bad"), None);
+    assert_eq!(
+        parse_pulse_stream_message(
+            r#"{"type":"policy","providerId":"agy","resetId":"r1","announcedAt":"2026-12-26T12:00:00Z"}"#
+        ),
+        None
+    );
+    assert_eq!(
+        parse_pulse_stream_message(
+            r#"{"type":"reset","providerId":"unknown","resetId":"r1","announcedAt":"2026-12-26T12:00:00Z"}"#
+        ),
+        None
+    );
+    let parsed = parse_pulse_stream_message(
+        r#"{"type":"reset","providerId":"agy","resetId":"agy:r1","announcedAt":"2026-12-26T12:00:00Z","resetType":"regular"}"#,
+    )
+    .expect("valid reset frame");
+    assert_eq!(parsed.provider_id, "agy");
+    assert_eq!(parsed.reset_id, "agy:r1");
+
+    for (idx, expected) in STREAM_RECONNECT_BACKOFF_SECS.iter().enumerate() {
+        assert_eq!(compute_reconnect_delay_secs(idx, 0), *expected);
+        assert_eq!(compute_reconnect_delay_secs(idx, 5), *expected + 5);
+    }
+    assert_eq!(compute_reconnect_delay_secs(99, 3), 303);
+
+    let now = Utc::now();
+    let fresh_iso = (now - Duration::seconds(10)).to_rfc3339();
+    let stale_iso = (now - Duration::hours(30)).to_rfc3339();
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Arc::new(DbHandle::open_in_memory().unwrap());
+    let mut agy_acc = make_account("agy-stream-test", ProviderId::Agy);
+    agy_acc.isolation_dir = String::new(); // Deterministic fail before spawn (no PATH dependency)
+    db.upsert_account(&agy_acc).unwrap();
+    let engine = DesktopEngine::new(
+        Arc::clone(&db),
+        reqwest::Client::new(),
+        tmp.path().join("sandbox"),
+    );
+
+    let stale_ev = parse_pulse_stream_message(&format!(
+        r#"{{"type":"reset","providerId":"agy","resetId":"agy:stale","announcedAt":"{stale_iso}","resetType":"regular"}}"#
+    ))
+    .unwrap();
+    assert!(!engine.apply_stream_reset_event(None, &stale_ev, now).await.unwrap());
+    assert!(db.list_pulses().unwrap().is_empty());
+
+    // Live loopback WebSocket pushes fresh agy reset + grok reset + duplicate agy reset
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let fresh_iso_srv = fresh_iso.clone();
+    let srv = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let agy_msg = format!(
+            r#"{{"type":"reset","providerId":"agy","resetId":"agy:ws-1","announcedAt":"{fresh_iso_srv}","resetType":"regular"}}"#
+        );
+        let grok_msg = format!(
+            r#"{{"type":"reset","providerId":"grok","resetId":"grok:ws-1","announcedAt":"{fresh_iso_srv}","resetType":"regular"}}"#
+        );
+        ws.send(Message::Text("pong".into())).await.unwrap();
+        ws.send(Message::Text(agy_msg.clone().into())).await.unwrap();
+        ws.send(Message::Text(agy_msg.into())).await.unwrap();
+        ws.send(Message::Text(grok_msg.into())).await.unwrap();
+        let _ = ws.close(None).await;
+    });
+
+    let ws_url = format!("ws://127.0.0.1:{}/api/v1/pulse/stream", addr.port());
+    run_pulse_stream_once(&engine, None, &ws_url, true, false)
+        .await
+        .unwrap();
+    srv.await.unwrap();
+
+    let pulses = db.list_pulses().unwrap();
+    assert_eq!(pulses.len(), 2);
+    let agy_pulse = pulses.iter().find(|p| p.provider_id == "agy").unwrap();
+    assert_eq!(agy_pulse.latest_reset_id.as_deref(), Some("agy:ws-1"));
+    let pending = engine.load_pending_pulse_resets();
+    assert!(pending.contains_key("agy"), "pending retry waves must stay armed until rollout completes");
+    assert_eq!(pending["agy"].next_wave_idx, 1, "wave 0 must execute immediately upon stream push");
+    assert!(!pending.contains_key("grok"));
+    let all_logs = db.list_logs(20).unwrap();
+    let stream_logs: Vec<_> = all_logs.iter().filter(|l| l.action == "pulse_stream").collect();
+    assert_eq!(stream_logs.len(), 2, "duplicate agy:ws-1 must be deduplicated");
+    let probe_logs: Vec<_> = all_logs.iter().filter(|l| l.action == "pulse_probe").collect();
+    assert_eq!(probe_logs.len(), 1, "stream push must immediately trigger agy pulse_probe (not grok)");
+}
