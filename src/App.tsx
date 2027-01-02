@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AccountModal } from "./components/AccountModal";
-import { AuthTerminalModal } from "./components/AuthTerminalModal";
 import { FloatingTooltip } from "./components/FloatingTooltip";
+
+const AuthTerminalModal = lazy(() =>
+  import("./components/AuthTerminalModal").then((mod) => ({ default: mod.AuthTerminalModal })),
+);
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { UpdateModal } from "./components/UpdateModal";
 import { MESSAGES, type Locale } from "./lib/i18n";
@@ -564,16 +567,18 @@ export function App({ api = desktopApi }: AppProps) {
       ) : null}
 
       {authTarget ? (
-        <AuthTerminalModal
-          account={authTarget}
-          locale={locale}
-          api={api}
-          onVerified={(dashboard, summary) => {
-            commitSnapshot(dashboard);
-            showToast(summary);
-          }}
-          onClose={() => setAuthTarget(null)}
-        />
+        <Suspense fallback={null}>
+          <AuthTerminalModal
+            account={authTarget}
+            locale={locale}
+            api={api}
+            onVerified={(dashboard, summary) => {
+              commitSnapshot(dashboard);
+              showToast(summary);
+            }}
+            onClose={() => setAuthTarget(null)}
+          />
+        </Suspense>
       ) : null}
     </div>
   );
