@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { buildAccountId, formatErrorMessage } from "../lib/format";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_LIST, PROVIDER_META_MAP } from "../lib/providers";
 import {
@@ -152,12 +153,7 @@ export function AccountModal({
         return;
       }
     }
-    const slug = trimmedAlias
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)/g, "");
-    const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const id = initial?.id ?? `${providerId}-${slug || "acc"}-${suffix}`;
+    const id = initial?.id ?? buildAccountId(providerId, trimmedAlias);
 
     setSaving(true);
     setError(null);
@@ -197,14 +193,19 @@ export function AccountModal({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatErrorMessage(err));
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={initial ? t.editBtn : t.addAccountBtn}
+    >
       <form className="modal-card modal-spacious" onSubmit={(e) => void handleSubmit(e)}>
         <div className="modal-header-clean">
           <h3>{initial ? t.editBtn : t.addAccountBtn}</h3>

@@ -131,7 +131,20 @@ export function TemplateModal({
   }
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={
+        isEditing
+          ? locale === "zh"
+            ? "编辑策略模板"
+            : "Edit Strategy Template"
+          : locale === "zh"
+            ? "新建策略模板"
+            : "New Strategy Template"
+      }
+    >
       <form className="modal-card modal-spacious" onSubmit={(e) => void handleSubmit(e)}>
         <div className="modal-header-clean">
           <h3>

@@ -247,6 +247,7 @@ export function App({ api = desktopApi }: AppProps) {
         {tab === "logs" ? (
           <LogsPage
             logs={snapshot.logs}
+            summary7dFromServer={snapshot.logSummary7d}
             accounts={snapshot.accounts}
             logFilePath={snapshot.logFilePath}
             locale={locale}

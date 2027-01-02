@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { MarkdownNotes } from "./MarkdownNotes";
 import { WEBSITE_BASE_URL } from "../lib/constants";
 import { buildFeedbackIssueUrl, buildSanitizedDiagnostics } from "../lib/diagnostics";
+import { formatErrorMessage, formatLocalShortTime } from "../lib/format";
 import { MESSAGES, formatBytes, type Locale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { hasPendingUpdate, type AppUpdateState } from "../lib/updater";
@@ -55,6 +56,14 @@ export function AboutSettingsTab({
       .catch(() => undefined);
   }, []);
 
+  const getDiagnosticsText = () =>
+    buildSanitizedDiagnostics({
+      appVersion,
+      platform: typeof navigator !== "undefined" ? navigator.platform : "unknown",
+      snapshot,
+      updateState,
+    });
+
   return (
     <div className="panel-card settings-pref-card">
       <div className="settings-pref-row">
@@ -71,7 +80,7 @@ export function AboutSettingsTab({
                   : `Up to date (v${appVersion})`
                 : t.appSubtitle}
             {updateState.lastCheckedAt
-              ? ` · ${locale === "zh" ? "上次检查" : "Checked"} ${updateState.lastCheckedAt.slice(11, 16)} UTC`
+              ? ` · ${locale === "zh" ? "上次检查" : "Checked"} ${formatLocalShortTime(updateState.lastCheckedAt, locale)}`
               : ""}
           </div>
         </div>
@@ -242,9 +251,7 @@ export function AboutSettingsTab({
               setDoctorError(null);
               void onRunDoctor()
                 .then((res) => setDoctorItems(res))
-                .catch((err) =>
-                  setDoctorError(err instanceof Error ? err.message : String(err)),
-                )
+                .catch((err) => setDoctorError(formatErrorMessage(err)))
                 .finally(() => setDoctorBusy(false));
             }}
           >
@@ -269,17 +276,18 @@ export function AboutSettingsTab({
             type="button"
             className="pill-btn compact"
             onClick={() => {
-              const text = buildSanitizedDiagnostics({
-                appVersion,
-                platform: typeof navigator !== "undefined" ? navigator.platform : "unknown",
-                snapshot,
-                updateState,
-              });
+              const text = getDiagnosticsText();
               if (typeof navigator !== "undefined" && navigator.clipboard) {
                 void navigator.clipboard
                   .writeText(text)
                   .then(() => onNotify?.(t.diagnosticsCopiedToast))
-                  .catch(() => undefined);
+                  .catch(() =>
+                    onNotify?.(
+                      locale === "zh"
+                        ? "复制失败，请检查系统剪贴板权限"
+                        : "Copy failed; check clipboard permissions",
+                    ),
+                  );
               }
             }}
           >
@@ -290,16 +298,10 @@ export function AboutSettingsTab({
               type="button"
               className="pill-btn compact"
               onClick={() => {
-                const diagnostics = buildSanitizedDiagnostics({
-                  appVersion,
-                  platform: typeof navigator !== "undefined" ? navigator.platform : "unknown",
-                  snapshot,
-                  updateState,
-                });
                 onOpenIssues(
                   buildFeedbackIssueUrl({
                     appVersion: appVersion === "--" ? undefined : appVersion,
-                    diagnostics,
+                    diagnostics: getDiagnosticsText(),
                   }),
                 );
               }}

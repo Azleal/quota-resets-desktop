@@ -313,7 +313,11 @@ export function AuthTerminalModal({
           {t.authModalHint}
         </p>
 
-        {error ? <div className="error-box">{error}</div> : null}
+        {error ? (
+          <div className="error-box" role="alert">
+            {error}
+          </div>
+        ) : null}
         {statusText ? (
           <p className="hint-text" style={{ marginBottom: 8 }}>
             {statusText}

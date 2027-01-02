@@ -166,5 +166,44 @@ describe("Security, formatting & localization invariants", () => {
         }),
       ),
     ).toThrow(/invalid scheduled time/);
+
+    expect(() =>
+      parseImportedConfig(
+        JSON.stringify({
+          version: 1,
+          accounts: [
+            {
+              alias: "Dup",
+              providerId: "claude",
+              template: "always_rolling",
+              triggerMode: "auto",
+              scheduledTimes: [],
+            },
+            {
+              alias: "dup",
+              providerId: "claude",
+              template: "always_rolling",
+              triggerMode: "auto",
+              scheduledTimes: [],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/Duplicate account alias/);
+
+    expect(() =>
+      parseImportedConfig(
+        JSON.stringify({
+          version: 1,
+          accounts: Array.from({ length: 101 }, (_, i) => ({
+            alias: `acc-${i}`,
+            providerId: "agy",
+            template: "always_rolling",
+            triggerMode: "auto",
+            scheduledTimes: [],
+          })),
+        }),
+      ),
+    ).toThrow(/Too many accounts/);
   });
 });

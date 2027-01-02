@@ -209,6 +209,9 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
     expect(screen.getByText("Notify Only")).toBeInTheDocument();
     expect(screen.queryByText("Notify Only (00:00–23:59)")).not.toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "Delete" })[0]!);
+    const deleteDialog = await screen.findByRole("dialog", { name: "Confirm Delete Account" });
+    expect(api.deleteAccount).not.toHaveBeenCalled();
+    fireEvent.click(within(deleteDialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => {
       expect(api.deleteAccount).toHaveBeenCalled();
     });

@@ -161,12 +161,19 @@ export interface DoctorCheckItem {
   latencyMs: number | null;
 }
 
+export interface LogSummary7d {
+  warmups: number;
+  blocks: number;
+  probes: number;
+}
+
 export interface DashboardSnapshot {
   settings: AppSettings;
   accounts: AccountView[];
   templates: StrategyTemplateRecord[];
   pulses: PulseProviderState[];
   logs: AuditLogEntry[];
+  logSummary7d?: LogSummary7d | null;
   logFilePath: string | null;
   lastPulseSyncAt: string | null;
   lastPulseStatus: string | null;

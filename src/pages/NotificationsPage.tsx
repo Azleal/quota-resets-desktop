@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AboutSettingsTab } from "../components/AboutSettingsTab";
+import { formatErrorMessage } from "../lib/format";
 import { MESSAGES, localizeBackendText, type Locale } from "../lib/i18n";
 import { isValidHhmm } from "../lib/templateUtils";
 import { INITIAL_UPDATE_STATE, hasPendingUpdate, type AppUpdateState } from "../lib/updater";
@@ -138,7 +139,7 @@ export function NotificationsPage({
       });
       setFeedback(locale === "zh" ? "设置已保存" : "Settings saved");
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : String(err));
+      setFeedback(formatErrorMessage(err));
     }
   }
 
@@ -147,7 +148,7 @@ export function NotificationsPage({
       const res = await onTestWebhook(webhookUrl);
       setFeedback(localizeBackendText(res, locale) ?? res);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatErrorMessage(err);
       setFeedback(localizeBackendText(msg, locale) ?? msg);
     }
   }
@@ -160,7 +161,7 @@ export function NotificationsPage({
         ...patch,
       });
     } catch (err) {
-      setPrefError(err instanceof Error ? err.message : String(err));
+      setPrefError(formatErrorMessage(err));
     }
   }
 
@@ -172,7 +173,7 @@ export function NotificationsPage({
       const actual = await onSetAutostart(nextEnabled);
       setAutostartEnabled(Boolean(actual));
     } catch (err) {
-      setPrefError(err instanceof Error ? err.message : String(err));
+      setPrefError(formatErrorMessage(err));
     } finally {
       setAutostartBusy(false);
     }
@@ -473,7 +474,7 @@ export function NotificationsPage({
           </div>
 
           {feedback ? (
-            <p className="hint-text" style={{ marginTop: 10 }}>
+            <p className="hint-text block-mt-10" role="status">
               {feedback}
             </p>
           ) : null}

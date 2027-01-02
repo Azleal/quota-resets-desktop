@@ -1,3 +1,5 @@
+import { buildAccountId } from "./format";
+import { PROVIDER_META_LIST } from "./providers";
 import { isValidHhmm } from "./templateUtils";
 import type {
   AccountProfile,
@@ -8,8 +10,13 @@ import type {
 } from "../types";
 
 export const CONFIG_BACKUP_VERSION = 1 as const;
+export const MAX_IMPORT_FILE_BYTES = 1024 * 1024;
+export const MAX_IMPORT_ACCOUNTS = 100;
+const MAX_SCHEDULED_TIMES = 24;
+const MAX_PROMPT_CHARS = 120;
+const MAX_TEMPLATE_ID_CHARS = 64;
 
-const VALID_PROVIDERS = new Set<ProviderId>(["claude", "codex", "agy", "grok"]);
+const VALID_PROVIDERS = new Set<ProviderId>(PROVIDER_META_LIST.map((m) => m.id));
 const VALID_TRIGGERS = new Set<TriggerMode>(["auto", "scheduled", "manual", "paused"]);
 const VALID_TEMPLATES = new Set<StrategyTemplate>([
   "workday_prewarm",
@@ -81,7 +88,11 @@ export function parseImportedConfig(rawJson: string): SanitizedAccountBackup[] {
   if (!Array.isArray(obj.accounts)) {
     throw new Error("Config accounts field must be an array");
   }
+  if (obj.accounts.length > MAX_IMPORT_ACCOUNTS) {
+    throw new Error(`Too many accounts in import file (max ${MAX_IMPORT_ACCOUNTS})`);
+  }
 
+  const seenAliases = new Set<string>();
   return obj.accounts.map((item, idx) => {
     if (!item || typeof item !== "object") {
       throw new Error(`Account entry #${idx + 1} must be an object`);
@@ -95,6 +106,11 @@ export function parseImportedConfig(rawJson: string): SanitizedAccountBackup[] {
     if (!VALID_PROVIDERS.has(providerId)) {
       throw new Error(`Account entry #${idx + 1} has invalid providerId`);
     }
+    const dedupeKey = `${providerId}:${alias.toLowerCase()}`;
+    if (seenAliases.has(dedupeKey)) {
+      throw new Error(`Duplicate account alias in import file: ${alias}`);
+    }
+    seenAliases.add(dedupeKey);
     const template = rec.template as StrategyTemplate;
     if (!VALID_TEMPLATES.has(template)) {
       throw new Error(`Account entry #${idx + 1} has invalid template`);
@@ -112,6 +128,9 @@ export function parseImportedConfig(rawJson: string): SanitizedAccountBackup[] {
         ? rec.activeEndHhmm
         : "23:59";
     const rawScheduled = Array.isArray(rec.scheduledTimes) ? rec.scheduledTimes : [];
+    if (rawScheduled.length > MAX_SCHEDULED_TIMES) {
+      throw new Error(`Account entry #${idx + 1} exceeds max ${MAX_SCHEDULED_TIMES} scheduled times`);
+    }
     const scheduledTimes = rawScheduled
       .filter((t): t is string => typeof t === "string" && isValidHhmm(t.trim()))
       .map((t) => t.trim());
@@ -130,11 +149,11 @@ export function parseImportedConfig(rawJson: string): SanitizedAccountBackup[] {
       rawDur === 0 ? 0 : Math.min(10080, Math.max(60, rawDur));
     const promptText =
       typeof rec.promptText === "string" && rec.promptText.trim()
-        ? rec.promptText.trim().slice(0, 200)
+        ? rec.promptText.trim().slice(0, MAX_PROMPT_CHARS)
         : ".";
     const templateId =
       typeof rec.templateId === "string" && rec.templateId.trim()
-        ? rec.templateId.trim()
+        ? rec.templateId.trim().slice(0, MAX_TEMPLATE_ID_CHARS)
         : null;
 
     return {
@@ -157,12 +176,8 @@ export function toNewAccountProfile(
   item: SanitizedAccountBackup,
   suffixSeed: string = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
 ): AccountProfile {
-  const slug = item.alias
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
   return {
-    id: `${item.providerId}-${slug || "acc"}-${suffixSeed}`,
+    id: buildAccountId(item.providerId, item.alias, suffixSeed),
     providerId: item.providerId,
     alias: item.alias,
     isolationDir: "",

@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { ProviderIcon } from "../components/ProviderIcon";
 import { MESSAGES, localizeOutcome, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
-import type { AccountView, AuditLogEntry, ProviderId } from "../types";
+import type { AccountView, AuditLogEntry, LogSummary7d, ProviderId } from "../types";
 
 export type LogCategory = "all" | "operations" | "probe";
 
 export interface LogsPageProps {
   logs: AuditLogEntry[];
+  summary7dFromServer?: LogSummary7d | null;
   accounts?: AccountView[];
   logFilePath?: string | null;
   locale: Locale;
@@ -77,6 +78,14 @@ function formatActionLabel(action: string, locale: Locale): string {
       return isZh ? "脉冲核验" : "Pulse Probe";
     case "reset_timer":
       return isZh ? "定点核验" : "Exact Reset";
+    case "half_open_retry":
+      return isZh ? "半开试探" : "Half-Open Retry";
+    case "warmup_retry":
+      return isZh ? "退避重试" : "Backoff Retry";
+    case "self_heal":
+      return isZh ? "环境自愈" : "Self-Heal";
+    case "circuit_auto_recovered":
+      return isZh ? "熔断恢复" : "Auto-Recovered";
     default:
       return action;
   }
@@ -84,6 +93,7 @@ function formatActionLabel(action: string, locale: Locale): string {
 
 export function LogsPage({
   logs,
+  summary7dFromServer = null,
   accounts = [],
   logFilePath = null,
   locale,
@@ -105,6 +115,7 @@ export function LogsPage({
   );
 
   const summary7d = useMemo(() => {
+    if (summary7dFromServer) return summary7dFromServer;
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
     let warmups = 0;
     let blocks = 0;
@@ -124,7 +135,7 @@ export function LogsPage({
       }
     }
     return { warmups, blocks, probes };
-  }, [logs]);
+  }, [logs, summary7dFromServer]);
 
   const operationCount = useMemo(
     () => logs.filter((entry) => entry.action !== "probe").length,
@@ -229,7 +240,13 @@ export function LogsPage({
           <button
             type="button"
             className="pill-btn danger"
-            disabled={filteredLogs.length === 0}
+            disabled={
+              category === "all"
+                ? logs.length === 0
+                : category === "operations"
+                  ? operationCount === 0
+                  : probeCount === 0
+            }
             onClick={() => setConfirmClearScope(category)}
           >
             {locale === "zh" ? "清理日志" : "Clear Logs"}
@@ -261,8 +278,8 @@ export function LogsPage({
         <div className="btn-row log-filter-right">
           <span className="hint-text tabular log-summary-line">
             {locale === "zh"
-              ? `近 7 天：唤醒 ${summary7d.warmups} · 异常 ${summary7d.blocks} · 探测 ${summary7d.probes}`
-              : `7d: Warmups ${summary7d.warmups} · Issues ${summary7d.blocks} · Probes ${summary7d.probes}`}
+              ? `近 7 天（全账号）：唤醒 ${summary7d.warmups} · 异常 ${summary7d.blocks} · 探测 ${summary7d.probes}`
+              : `7d (all): Warmups ${summary7d.warmups} · Issues ${summary7d.blocks} · Probes ${summary7d.probes}`}
           </span>
           <button
             type="button"
@@ -417,6 +434,13 @@ export function LogsPage({
                 ? `即将删除当前分类「${scopeLabel(confirmClearScope)}」下的审计记录，清理后无法恢复。`
                 : `This will permanently delete "${scopeLabel(confirmClearScope)}". This action cannot be undone.`}
             </p>
+            {(errorsOnly || accountFilter !== "all") ? (
+              <div className="error-box block-mt-10" role="alert">
+                {locale === "zh"
+                  ? "注意：清理将作用于整个分类，忽略当前的「仅异常」与账号筛选条件。"
+                  : "Warning: Clearing removes the entire category and ignores the current Errors Only / Account filters."}
+              </div>
+            ) : null}
             {confirmClearScope !== "all" ? (
               <div className="modal-actions" style={{ justifyContent: "space-between" }}>
                 <button
