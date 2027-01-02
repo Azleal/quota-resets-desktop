@@ -206,6 +206,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_quiet_start() -> String {
+    "23:00".to_string()
+}
+
+fn default_quiet_end() -> String {
+    "08:00".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -217,6 +225,18 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default = "default_true")]
     pub telemetry_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_critical: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_pulse_reset: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_warmup: bool,
+    #[serde(default)]
+    pub quiet_hours_enabled: bool,
+    #[serde(default = "default_quiet_start")]
+    pub quiet_hours_start: String,
+    #[serde(default = "default_quiet_end")]
+    pub quiet_hours_end: String,
 }
 
 impl Default for AppSettings {
@@ -229,6 +249,12 @@ impl Default for AppSettings {
             locale: "zh".to_string(),
             theme: "dark".to_string(),
             telemetry_enabled: true,
+            notify_on_critical: true,
+            notify_on_pulse_reset: true,
+            notify_on_warmup: true,
+            quiet_hours_enabled: false,
+            quiet_hours_start: default_quiet_start(),
+            quiet_hours_end: default_quiet_end(),
         }
     }
 }

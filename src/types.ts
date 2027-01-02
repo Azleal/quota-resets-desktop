@@ -104,6 +104,12 @@ export interface AppSettings {
   locale: "zh" | "en";
   theme: "dark" | "light";
   telemetryEnabled: boolean;
+  notifyOnCritical?: boolean;
+  notifyOnPulseReset?: boolean;
+  notifyOnWarmup?: boolean;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
 }
 
 export interface PulseProviderState {

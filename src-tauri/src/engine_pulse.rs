@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter};
 use crate::db::AuditLogRecord;
 use crate::engine::DesktopEngine;
 use crate::models::{ProviderId, PulseProviderState};
-use crate::notify::dispatch_notification;
+use crate::notify::{dispatch_notification_with_category, NotificationCategory};
 use crate::providers::{get_adapter, ProbeOutcome};
 use crate::pulse::{
     detect_fresh_global_resets, detect_newly_reset_providers, fetch_pulse_json_with_opts,
@@ -99,10 +99,11 @@ impl DesktopEngine {
                                 let title = format!("{} 官方 Reset 动态", item.display_name);
                                 let body = msg.clone();
                                 tokio::spawn(async move {
-                                    dispatch_notification(
+                                    dispatch_notification_with_category(
                                         &h_clone,
                                         &http_clone,
                                         &settings_clone,
+                                        NotificationCategory::PulseReset,
                                         &title,
                                         &body,
                                     )

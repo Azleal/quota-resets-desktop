@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::db::AuditLogRecord;
 use crate::engine::DesktopEngine;
 use crate::models::{ProviderId, PulseProviderState};
-use crate::notify::dispatch_notification;
+use crate::notify::{dispatch_notification_with_category, NotificationCategory};
 use crate::pulse::{is_forbidden_ip, PULSE_RESET_FRESH_WINDOW_SECS};
 
 /// 匿名只读全局 Reset 实时推送通道（CF Durable Object WebSocket Hibernation）。
@@ -253,7 +253,15 @@ impl DesktopEngine {
                 let title = format!("{} 官方 Reset 实时推送", updated.display_name);
                 let body = msg.clone();
                 tokio::spawn(async move {
-                    dispatch_notification(&h_clone, &http_clone, &settings, &title, &body).await;
+                    dispatch_notification_with_category(
+                        &h_clone,
+                        &http_clone,
+                        &settings,
+                        NotificationCategory::PulseReset,
+                        &title,
+                        &body,
+                    )
+                    .await;
                 });
             }
         }

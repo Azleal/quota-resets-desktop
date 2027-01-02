@@ -705,3 +705,53 @@ fn desktop_release_stream_event_parsing_and_jitter_guards() {
         assert!(j <= 30, "jitter {j} out of 0..=30 bounds");
     }
 }
+
+#[test]
+fn notification_categories_and_cross_midnight_quiet_hours() {
+    use chrono::NaiveTime;
+    use quota_resets_desktop_lib::models::AppSettings;
+    use quota_resets_desktop_lib::notify::{
+        is_in_quiet_hours, should_dispatch_notification, NotificationCategory,
+    };
+
+    let t = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
+    // Cross-midnight window 23:00 -> 08:00
+    assert!(is_in_quiet_hours("23:00", "08:00", t(23, 30)));
+    assert!(is_in_quiet_hours("23:00", "08:00", t(2, 15)));
+    assert!(!is_in_quiet_hours("23:00", "08:00", t(8, 0)));
+    assert!(!is_in_quiet_hours("23:00", "08:00", t(12, 0)));
+    // Same-day window 13:00 -> 14:30
+    assert!(is_in_quiet_hours("13:00", "14:30", t(13, 30)));
+    assert!(!is_in_quiet_hours("13:00", "14:30", t(14, 30)));
+    // Degenerate/invalid windows never block notifications
+    assert!(!is_in_quiet_hours("23:00", "23:00", t(23, 0)));
+    assert!(!is_in_quiet_hours("bad", "08:00", t(2, 0)));
+
+    let settings = AppSettings {
+        quiet_hours_enabled: true,
+        quiet_hours_start: "23:00".to_string(),
+        quiet_hours_end: "08:00".to_string(),
+        notify_on_warmup: false,
+        ..Default::default()
+    };
+    assert!(should_dispatch_notification(
+        &settings,
+        NotificationCategory::Critical,
+        t(2, 0)
+    ));
+    assert!(!should_dispatch_notification(
+        &settings,
+        NotificationCategory::PulseReset,
+        t(2, 0)
+    ));
+    assert!(should_dispatch_notification(
+        &settings,
+        NotificationCategory::PulseReset,
+        t(12, 0)
+    ));
+    assert!(!should_dispatch_notification(
+        &settings,
+        NotificationCategory::Warmup,
+        t(12, 0)
+    ));
+}

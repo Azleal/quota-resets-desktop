@@ -879,6 +879,23 @@
 .doctor-dot.status-warn { background: var(--warn); }
 .doctor-dot.status-error { background: var(--danger); }
 
+.notify-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+.quiet-hours-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.quiet-time-input {
+  width: 82px;
+  text-align: center;
+}
+
 .accounts-col-alias { width: 16%; }
 .accounts-col-vendor { width: 54px; }
 .accounts-col-email { width: 26%; }

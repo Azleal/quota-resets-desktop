@@ -1,10 +1,7 @@
 import { useEffect, useState } from "react";
-import { getVersion } from "@tauri-apps/api/app";
-import { MarkdownNotes } from "../components/MarkdownNotes";
-import { WEBSITE_BASE_URL } from "../lib/constants";
-import { buildFeedbackIssueUrl, buildSanitizedDiagnostics } from "../lib/diagnostics";
-import { MESSAGES, formatBytes, localizeBackendText, type Locale } from "../lib/i18n";
-import { isTauriRuntime } from "../lib/tauri";
+import { AboutSettingsTab } from "../components/AboutSettingsTab";
+import { MESSAGES, localizeBackendText, type Locale } from "../lib/i18n";
+import { isValidHhmm } from "../lib/templateUtils";
 import { INITIAL_UPDATE_STATE, hasPendingUpdate, type AppUpdateState } from "../lib/updater";
 import type { AppSettings, DashboardSnapshot, DoctorCheckItem } from "../types";
 
@@ -44,36 +41,51 @@ export function NotificationsPage({
   const t = MESSAGES[locale];
   const hasUpgrade = hasPendingUpdate(updateState);
   const [section, setSection] = useState<SettingsSection>("alerts");
-  const [appVersion, setAppVersion] = useState("--");
   const [probeIntervalInput, setProbeIntervalInput] = useState(
     String(snapshot.settings.probeIntervalSeconds),
   );
   const [osNotifications, setOsNotifications] = useState(snapshot.settings.osNotifications);
   const [webhookUrl, setWebhookUrl] = useState(snapshot.settings.webhookUrl);
+  const [notifyOnCritical, setNotifyOnCritical] = useState(
+    snapshot.settings.notifyOnCritical ?? true,
+  );
+  const [notifyOnPulseReset, setNotifyOnPulseReset] = useState(
+    snapshot.settings.notifyOnPulseReset ?? true,
+  );
+  const [notifyOnWarmup, setNotifyOnWarmup] = useState(snapshot.settings.notifyOnWarmup ?? true);
+  const [quietHoursEnabled, setQuietHoursEnabled] = useState(
+    snapshot.settings.quietHoursEnabled ?? false,
+  );
+  const [quietHoursStart, setQuietHoursStart] = useState(
+    snapshot.settings.quietHoursStart ?? "23:00",
+  );
+  const [quietHoursEnd, setQuietHoursEnd] = useState(
+    snapshot.settings.quietHoursEnd ?? "08:00",
+  );
   const [feedback, setFeedback] = useState<string | null>(null);
   const [prefError, setPrefError] = useState<string | null>(null);
-  const [doctorItems, setDoctorItems] = useState<DoctorCheckItem[] | null>(null);
-  const [doctorBusy, setDoctorBusy] = useState(false);
-  const [doctorError, setDoctorError] = useState<string | null>(null);
 
   useEffect(() => {
     setProbeIntervalInput(String(snapshot.settings.probeIntervalSeconds));
     setOsNotifications(snapshot.settings.osNotifications);
     setWebhookUrl(snapshot.settings.webhookUrl);
+    setNotifyOnCritical(snapshot.settings.notifyOnCritical ?? true);
+    setNotifyOnPulseReset(snapshot.settings.notifyOnPulseReset ?? true);
+    setNotifyOnWarmup(snapshot.settings.notifyOnWarmup ?? true);
+    setQuietHoursEnabled(snapshot.settings.quietHoursEnabled ?? false);
+    setQuietHoursStart(snapshot.settings.quietHoursStart ?? "23:00");
+    setQuietHoursEnd(snapshot.settings.quietHoursEnd ?? "08:00");
   }, [
     snapshot.settings.probeIntervalSeconds,
     snapshot.settings.osNotifications,
     snapshot.settings.webhookUrl,
+    snapshot.settings.notifyOnCritical,
+    snapshot.settings.notifyOnPulseReset,
+    snapshot.settings.notifyOnWarmup,
+    snapshot.settings.quietHoursEnabled,
+    snapshot.settings.quietHoursStart,
+    snapshot.settings.quietHoursEnd,
   ]);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    void getVersion()
-      .then((ver) => {
-        if (ver) setAppVersion(ver);
-      })
-      .catch(() => undefined);
-  }, []);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -86,12 +98,22 @@ export function NotificationsPage({
       setFeedback(t.invalidProbeIntervalErr);
       return;
     }
+    if (quietHoursEnabled && (!isValidHhmm(quietHoursStart) || !isValidHhmm(quietHoursEnd))) {
+      setFeedback(t.invalidHhmmErr);
+      return;
+    }
     try {
       await onUpdateSettings({
         ...snapshot.settings,
         probeIntervalSeconds: parsedInterval,
         osNotifications,
         webhookUrl,
+        notifyOnCritical,
+        notifyOnPulseReset,
+        notifyOnWarmup,
+        quietHoursEnabled,
+        quietHoursStart,
+        quietHoursEnd,
       });
       setFeedback(locale === "zh" ? "设置已保存" : "Settings saved");
     } catch (err) {
@@ -182,292 +204,21 @@ export function NotificationsPage({
 
       <div className="page-scroll-body">
         {section === "about" ? (
-        <div className="panel-card settings-pref-card">
-          <div className="settings-pref-row">
-            <div>
-              <div className="settings-pref-title">{t.appName}</div>
-              <div className="hint-text">
-                {hasUpgrade && updateState.info
-                  ? locale === "zh"
-                    ? `发现新版本 v${updateState.info.version}`
-                    : `Update available: v${updateState.info.version}`
-                  : updateState.status === "up_to_date"
-                    ? locale === "zh"
-                      ? `当前已是最新版本 (v${appVersion})`
-                      : `Up to date (v${appVersion})`
-                    : t.appSubtitle}
-                {updateState.lastCheckedAt
-                  ? ` · ${locale === "zh" ? "上次检查" : "Checked"} ${updateState.lastCheckedAt.slice(11, 16)} UTC`
-                  : ""}
-              </div>
-            </div>
-            <div className="btn-row">
-              <span className="tier-badge tabular">v{appVersion}</span>
-              {updateState.status === "ready_to_restart" && onRelaunchUpdate ? (
-                <button type="button" className="primary-btn compact" onClick={onRelaunchUpdate}>
-                  <span className="update-red-dot" aria-hidden="true" />
-                  <span>{t.restartToUpdateBtn}</span>
-                </button>
-              ) : (updateState.status === "available" ||
-                  (updateState.status === "error" && updateState.info)) &&
-                onOpenUpdateModal ? (
-                <button type="button" className="primary-btn compact" onClick={onOpenUpdateModal}>
-                  <span className="update-red-dot" aria-hidden="true" />
-                  <span>{t.downloadAndUpdateBtn}</span>
-                </button>
-              ) : onCheckUpdate ? (
-                <button
-                  type="button"
-                  className="pill-btn compact"
-                  disabled={updateState.status === "checking" || updateState.status === "downloading"}
-                  onClick={onCheckUpdate}
-                >
-                  {updateState.status === "checking"
-                    ? t.checkingUpdateBtn
-                    : updateState.status === "downloading"
-                      ? updateState.totalBytes && updateState.progressPct !== null
-                        ? `${t.downloadingUpdateBtn} ${updateState.progressPct}%`
-                        : `${t.downloadingUpdateBtn} (${formatBytes(updateState.downloadedBytes)})`
-                      : t.checkUpdateBtn}
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {updateState.error && !updateState.info ? (
-            <div className="error-box error-box-my" role="alert">
-              {updateState.error}
-            </div>
-          ) : null}
-
-          {updateState.info &&
-          (updateState.status === "available" ||
-            updateState.status === "downloading" ||
-            updateState.status === "ready_to_restart" ||
-            updateState.status === "error") ? (
-            <div className="about-update-card" role="region" aria-label={t.updateDetailsLabel}>
-              <div className="about-update-head">
-                <div>
-                  <div className="settings-pref-title">
-                    {t.newVersionPrefix}: v{updateState.info.version}
-                  </div>
-                  <div className="hint-text tabular">
-                    {locale === "zh"
-                      ? `当前 v${updateState.info.currentVersion}${updateState.info.date ? ` · 发布于 ${updateState.info.date.slice(0, 10)}` : ""}`
-                      : `Current v${updateState.info.currentVersion}${updateState.info.date ? ` · Released ${updateState.info.date.slice(0, 10)}` : ""}`}
-                  </div>
-                </div>
-                <span className="tier-badge tabular">v{updateState.info.version}</span>
-              </div>
-              {updateState.info.body ? (
-                <div className="log-detail-block block-mt-10">
-                  <div className="log-detail-label">{t.updateDetailsLabel}</div>
-                  <div className="log-detail-pre update-notes-md">
-                    <MarkdownNotes content={updateState.info.body} />
-                  </div>
-                </div>
-              ) : null}
-              {updateState.error ? (
-                <div className="error-box block-mt-10" role="alert">
-                  {updateState.error}
-                </div>
-              ) : null}
-              {updateState.status === "downloading" || updateState.status === "ready_to_restart" ? (
-                <div className="update-progress-wrap block-mt-10">
-                  <div className="template-select-head">
-                    <span className="hint-text">
-                      {updateState.status === "ready_to_restart"
-                        ? locale === "zh"
-                          ? "安装包校验完成，重启即可生效"
-                          : "Update verified and ready to install"
-                        : updateState.totalBytes && updateState.progressPct !== null
-                          ? `${t.downloadingUpdateBtn} ${updateState.progressPct}%`
-                          : `${t.downloadingUpdateBtn} (${formatBytes(updateState.downloadedBytes)})`}
-                    </span>
-                    {updateState.totalBytes ? (
-                      <span className="table-sub-muted tabular">
-                        {formatBytes(updateState.downloadedBytes)} /{" "}
-                        {formatBytes(updateState.totalBytes)}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="update-progress-track" aria-hidden="true">
-                    <div
-                      className={`update-progress-fill ${updateState.status === "downloading" && !(updateState.totalBytes && updateState.progressPct !== null) ? "indeterminate" : ""}`}
-                      style={{
-                        width:
-                          updateState.status === "ready_to_restart"
-                            ? "100%"
-                            : updateState.totalBytes && updateState.progressPct !== null
-                              ? `${updateState.progressPct}%`
-                              : "42%",
-                      }}
-                    />
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          <div className="settings-pref-row">
-            <div>
-              <div className="settings-pref-title">
-                {locale === "zh" ? "官方网站与版本发布" : "Official Website & Releases"}
-              </div>
-              <div className="hint-text">{WEBSITE_BASE_URL}</div>
-            </div>
-            <div className="btn-row">
-              {onOpenReleases ? (
-                <button type="button" className="pill-btn compact" onClick={onOpenReleases}>
-                  {t.openReleasesBtn}
-                </button>
-              ) : null}
-              <button type="button" className="pill-btn compact" onClick={onOpenWebsite}>
-                {t.openWebsite}
-              </button>
-            </div>
-          </div>
-
-          {onRunDoctor ? (
-            <div className="settings-pref-row doctor-row">
-              <div className="doctor-main">
-                <div className="settings-pref-title">
-                  {locale === "zh" ? "环境与网络自检" : "Environment Diagnostics"}
-                </div>
-                <div className="hint-text">
-                  {locale === "zh"
-                    ? "检测本地 CLI 安装状态以及官网与 GitHub 更新源连通性。"
-                    : "Verify local CLI availability and reachability to website and GitHub Releases."}
-                </div>
-                {doctorError ? (
-                  <div className="error-box block-mt-10" role="alert">
-                    {doctorError}
-                  </div>
-                ) : null}
-                {doctorItems ? (
-                  <div className="doctor-list block-mt-10">
-                    {doctorItems.map((item) => (
-                      <div key={item.id} className="doctor-item">
-                        <span className={`doctor-dot status-${item.status}`} aria-hidden="true" />
-                        <span className="doctor-label">{item.label}</span>
-                        <span className="hint-text tabular">
-                          {item.detail}
-                          {item.latencyMs !== null ? ` · ${item.latencyMs}ms` : ""}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                className="pill-btn compact"
-                disabled={doctorBusy}
-                onClick={() => {
-                  setDoctorBusy(true);
-                  setDoctorError(null);
-                  void onRunDoctor()
-                    .then((res) => setDoctorItems(res))
-                    .catch((err) =>
-                      setDoctorError(err instanceof Error ? err.message : String(err)),
-                    )
-                    .finally(() => setDoctorBusy(false));
-                }}
-              >
-                {doctorBusy
-                  ? locale === "zh"
-                    ? "检测中..."
-                    : "Checking..."
-                  : locale === "zh"
-                    ? "运行自检"
-                    : "Run Doctor"}
-              </button>
-            </div>
-          ) : null}
-
-          <div className="settings-pref-row">
-            <div>
-              <div className="settings-pref-title">{t.feedbackRowTitle}</div>
-              <div className="hint-text">{t.feedbackRowDesc}</div>
-            </div>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="pill-btn compact"
-                onClick={() => {
-                  const text = buildSanitizedDiagnostics({
-                    appVersion,
-                    platform:
-                      typeof navigator !== "undefined" ? navigator.platform : "unknown",
-                    snapshot,
-                    updateState,
-                  });
-                  if (typeof navigator !== "undefined" && navigator.clipboard) {
-                    void navigator.clipboard
-                      .writeText(text)
-                      .then(() => onNotify?.(t.diagnosticsCopiedToast))
-                      .catch(() => undefined);
-                  }
-                }}
-              >
-                {t.copyDiagnosticsBtn}
-              </button>
-              {onOpenIssues ? (
-                <button
-                  type="button"
-                  className="pill-btn compact"
-                  onClick={() => {
-                    const diagnostics = buildSanitizedDiagnostics({
-                      appVersion,
-                      platform:
-                        typeof navigator !== "undefined" ? navigator.platform : "unknown",
-                      snapshot,
-                      updateState,
-                    });
-                    onOpenIssues(
-                      buildFeedbackIssueUrl({
-                        appVersion: appVersion === "--" ? undefined : appVersion,
-                        diagnostics,
-                      }),
-                    );
-                  }}
-                >
-                  {t.openIssuesBtn}
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="settings-pref-row" role="group" aria-label={t.telemetryTitle}>
-            <div>
-              <div className="settings-pref-title">{t.telemetryTitle}</div>
-              <div className="hint-text">{t.telemetryDesc}</div>
-            </div>
-            <div className="btn-row">
-              {([true, false] as const).map((enabledVal) => (
-                <button
-                  key={String(enabledVal)}
-                  type="button"
-                  aria-pressed={snapshot.settings.telemetryEnabled === enabledVal}
-                  className={`pill-btn compact ${snapshot.settings.telemetryEnabled === enabledVal ? "active" : ""}`}
-                  onClick={() => void handleQuickPreference({ telemetryEnabled: enabledVal })}
-                >
-                  {enabledVal ? t.telemetryOnLabel : t.telemetryOffLabel}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {prefError ? (
-            <div className="error-box block-mt-10" role="alert">
-              {prefError}
-            </div>
-          ) : null}
-
-          <div className="settings-pref-foot">
-            <p className="hint-text">{t.zeroCustodyNote}</p>
-          </div>
-        </div>
+        <AboutSettingsTab
+          snapshot={snapshot}
+          locale={locale}
+          updateState={updateState}
+          prefError={prefError}
+          onQuickPreference={handleQuickPreference}
+          onOpenWebsite={onOpenWebsite}
+          onOpenReleases={onOpenReleases}
+          onOpenIssues={onOpenIssues}
+          onRunDoctor={onRunDoctor}
+          onNotify={onNotify}
+          onCheckUpdate={onCheckUpdate}
+          onOpenUpdateModal={onOpenUpdateModal}
+          onRelaunchUpdate={onRelaunchUpdate}
+        />
       ) : section === "preferences" ? (
         <div className="panel-card settings-pref-card">
           {prefError ? (
@@ -577,6 +328,75 @@ export function NotificationsPage({
                 : "Enable OS native desktop notifications"}
             </span>
           </label>
+
+          <div className="notify-grid block-mt-12">
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={notifyOnCritical}
+                onChange={(e) => setNotifyOnCritical(e.target.checked)}
+              />
+              <span>
+                {locale === "zh"
+                  ? "异常告警（熔断 / 需重新授权）"
+                  : "Critical alerts (breaker / re-auth)"}
+              </span>
+            </label>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={notifyOnPulseReset}
+                onChange={(e) => setNotifyOnPulseReset(e.target.checked)}
+              />
+              <span>
+                {locale === "zh" ? "官方全局 Reset 推送" : "Official global reset notices"}
+              </span>
+            </label>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={notifyOnWarmup}
+                onChange={(e) => setNotifyOnWarmup(e.target.checked)}
+              />
+              <span>
+                {locale === "zh" ? "常规自动唤醒成功" : "Routine warmup success"}
+              </span>
+            </label>
+          </div>
+
+          <div className="quiet-hours-row block-mt-12">
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={quietHoursEnabled}
+                onChange={(e) => setQuietHoursEnabled(e.target.checked)}
+              />
+              <span>
+                {locale === "zh"
+                  ? "免打扰时段（静默常规与 Reset 提醒，保留异常告警）"
+                  : "Quiet hours (silence routine & reset alerts; keep critical)"}
+              </span>
+            </label>
+            {quietHoursEnabled ? (
+              <div className="btn-row">
+                <input
+                  className="field-input quiet-time-input"
+                  aria-label={locale === "zh" ? "免打扰开始时间" : "Quiet hours start"}
+                  value={quietHoursStart}
+                  onChange={(e) => setQuietHoursStart(e.target.value)}
+                  placeholder="23:00"
+                />
+                <span className="hint-text">—</span>
+                <input
+                  className="field-input quiet-time-input"
+                  aria-label={locale === "zh" ? "免打扰结束时间" : "Quiet hours end"}
+                  value={quietHoursEnd}
+                  onChange={(e) => setQuietHoursEnd(e.target.value)}
+                  placeholder="08:00"
+                />
+              </div>
+            ) : null}
+          </div>
 
           {feedback ? (
             <p className="hint-text" style={{ marginTop: 10 }}>

@@ -7,7 +7,7 @@ use crate::cli_runner::run_cli_invocation;
 use crate::db::AuditLogRecord;
 use crate::engine::DesktopEngine;
 use crate::models::{AccountProfile, AppSettings, ScopeBackoffState};
-use crate::notify::dispatch_notification;
+use crate::notify::{dispatch_notification_with_category, NotificationCategory};
 use crate::providers::isolation::resolve_account_sandbox_dir;
 use crate::providers::{classify_cli_failure, get_adapter, sanitized_prompt, FailureClass};
 use crate::recovery::{
@@ -54,6 +54,7 @@ fn spawn_notification(
     app: Option<&AppHandle>,
     http: &reqwest::Client,
     settings: &crate::models::AppSettings,
+    category: NotificationCategory,
     title: String,
     body: String,
 ) {
@@ -64,7 +65,15 @@ fn spawn_notification(
     let http_clone = http.clone();
     let settings_clone = settings.clone();
     tokio::spawn(async move {
-        dispatch_notification(&h_clone, &http_clone, &settings_clone, &title, &body).await;
+        dispatch_notification_with_category(
+            &h_clone,
+            &http_clone,
+            &settings_clone,
+            category,
+            &title,
+            &body,
+        )
+        .await;
     });
 }
 
@@ -150,6 +159,7 @@ impl DesktopEngine {
                     app,
                     &self.http,
                     settings,
+                    NotificationCategory::Critical,
                     format!("{} 自动唤醒已熔断", acc.alias),
                     format!("{scope_prefix}已进入熔断（{} 分钟后自动试探）: {safe_detail}", transition.delay_minutes),
                 );
@@ -326,7 +336,14 @@ impl DesktopEngine {
                 } else {
                     "窗口已成功激活"
                 };
-                spawn_notification(app, &self.http, &settings, notify_title.to_string(), msg.clone());
+                spawn_notification(
+                    app,
+                    &self.http,
+                    &settings,
+                    NotificationCategory::Warmup,
+                    notify_title.to_string(),
+                    msg.clone(),
+                );
                 if let Some(handle) = app {
                     let _ = handle.emit("dashboard-updated", ());
                 }
@@ -361,6 +378,7 @@ impl DesktopEngine {
                                 app,
                                 &self.http,
                                 &settings,
+                                NotificationCategory::Critical,
                                 format!("{} 自动唤醒已熔断", acc.alias),
                                 reason_text,
                             );
@@ -426,6 +444,7 @@ impl DesktopEngine {
                             app,
                             &self.http,
                             &settings,
+                            NotificationCategory::Critical,
                             format!("{} 自动唤醒已熔断", acc.alias),
                             reason_text,
                         );
