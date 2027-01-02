@@ -264,3 +264,18 @@ jobs:
             fi
             gh release create "$TAG" release-assets/* "${CREATE_ARGS[@]}"
           fi
+
+      - name: Notify Website to Sync Release & Broadcast
+        continue-on-error: true
+        env:
+          ADMIN_INGEST_TOKEN: ${{ secrets.ADMIN_INGEST_TOKEN }}
+        run: |
+          if [ -z "${ADMIN_INGEST_TOKEN:-}" ]; then
+            echo "ADMIN_INGEST_TOKEN secret not configured; skipping instant release broadcast (hourly cron will pick it up)."
+            exit 0
+          fi
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer ${ADMIN_INGEST_TOKEN}" \
+            --max-time 15 \
+            "https://quota-resets.com/api/v1/desktop/downloads/sync?force=1"
+          echo ""
