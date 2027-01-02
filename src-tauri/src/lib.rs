@@ -7,6 +7,7 @@ pub mod db_accounts;
 pub mod db_backoff;
 pub mod db_locks;
 pub mod db_logs;
+pub mod doctor;
 pub mod engine;
 pub mod engine_exec;
 pub mod engine_probe;
@@ -164,6 +165,7 @@ pub fn run() {
             commands::reorder_accounts,
             commands::set_accounts_paused,
             commands::open_audit_log_dir,
+            commands::run_environment_doctor,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Quota Resets");

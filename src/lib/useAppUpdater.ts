@@ -64,8 +64,14 @@ export function useAppUpdater(
       clearRetryTimer();
       checkingRef.current = true;
       lastAttemptAtRef.current = Date.now();
+      const checkedAt = new Date().toISOString();
       statusRef.current = "checking";
-      setUpdateState((prev) => ({ ...prev, status: "checking", error: null }));
+      setUpdateState((prev) => ({
+        ...prev,
+        status: "checking",
+        error: null,
+        lastCheckedAt: checkedAt,
+      }));
       try {
         const checker = api.checkAppUpdate ?? checkTauriAppUpdate;
         const info = await checker();
@@ -76,6 +82,7 @@ export function useAppUpdater(
           setUpdateState({
             ...INITIAL_UPDATE_STATE,
             status: "up_to_date",
+            lastCheckedAt: checkedAt,
           });
           if (fromMenu) {
             onToastRef.current(MESSAGES[localeRef.current].upToDateToast);
@@ -89,6 +96,7 @@ export function useAppUpdater(
           ...INITIAL_UPDATE_STATE,
           status: "available",
           info,
+          lastCheckedAt: checkedAt,
         });
         setUpdateModalOpen(true);
       } catch (err) {
@@ -155,12 +163,16 @@ export function useAppUpdater(
       }
       checkingRef.current = true;
       lastAttemptAtRef.current = Date.now();
+      const checkedAt = new Date().toISOString();
       const checker = api.checkAppUpdate ?? checkTauriAppUpdate;
       void checker()
         .then((info) => {
           if (!active) return;
           retryCountRef.current = 0;
-          if (!info) return;
+          if (!info) {
+            setUpdateState((prev) => ({ ...prev, lastCheckedAt: checkedAt }));
+            return;
+          }
           if (statusRef.current === "downloading" || statusRef.current === "ready_to_restart") {
             return;
           }
@@ -173,6 +185,7 @@ export function useAppUpdater(
             ...INITIAL_UPDATE_STATE,
             status: "available",
             info,
+            lastCheckedAt: checkedAt,
           });
         })
         .catch(() => {

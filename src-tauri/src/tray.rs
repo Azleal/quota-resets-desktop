@@ -12,7 +12,8 @@ use crate::models::TriggerMode;
 
 pub const TRAY_ID: &str = "quota-resets-tray";
 
-static LAST_TRAY_STATE: OnceLock<Mutex<Option<(TriggerMode, String)>>> = OnceLock::new();
+type TrayStateKey = (TriggerMode, String, usize, usize);
+static LAST_TRAY_STATE: OnceLock<Mutex<Option<TrayStateKey>>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static LAST_MACOS_MENU_LOCALE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
@@ -112,7 +113,12 @@ pub fn setup_tray(app: &AppHandle, engine: &std::sync::Arc<DesktopEngine>) -> Re
     let settings = engine.db.get_settings()?;
     let menu = build_tray_menu(app, engine)?;
     if let Ok(mut guard) = LAST_TRAY_STATE.get_or_init(|| Mutex::new(None)).lock() {
-        *guard = Some((settings.global_mode, settings.locale));
+        let accounts = engine.db.list_accounts().unwrap_or_default();
+        let attention = accounts
+            .iter()
+            .filter(|a| a.circuit_broken || !a.session_healthy)
+            .count();
+        *guard = Some((settings.global_mode, settings.locale, accounts.len(), attention));
     }
     let engine_ref = std::sync::Arc::clone(engine);
     let builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -149,7 +155,18 @@ pub fn refresh_tray_menu(app: &AppHandle, engine: &DesktopEngine) {
     let Ok(settings) = engine.db.get_settings() else {
         return;
     };
-    let next_tray_key = (settings.global_mode, settings.locale.clone());
+    let accounts = engine.db.list_accounts().unwrap_or_default();
+    let total_accounts = accounts.len();
+    let attention_count = accounts
+        .iter()
+        .filter(|a| a.circuit_broken || !a.session_healthy)
+        .count();
+    let next_tray_key = (
+        settings.global_mode,
+        settings.locale.clone(),
+        total_accounts,
+        attention_count,
+    );
     let tray_changed = LAST_TRAY_STATE
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -207,6 +224,26 @@ fn build_tray_menu(app: &AppHandle, engine: &DesktopEngine) -> Result<Menu<tauri
     };
 
     let status_item = MenuItem::with_id(app, "status_hdr", mode_label, false, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let accounts = engine.db.list_accounts().unwrap_or_default();
+    let attention_count = accounts
+        .iter()
+        .filter(|a| a.circuit_broken || !a.session_healthy)
+        .count();
+    let summary_label = if accounts.is_empty() {
+        if is_zh { "账号: 暂无配置".to_string() } else { "Accounts: none".to_string() }
+    } else if attention_count > 0 {
+        if is_zh {
+            format!("账号: {} 个 · 需关注 {}", accounts.len(), attention_count)
+        } else {
+            format!("Accounts: {} · {} need attention", accounts.len(), attention_count)
+        }
+    } else if is_zh {
+        format!("账号: {} 个 · 全部正常", accounts.len())
+    } else {
+        format!("Accounts: {} · all healthy", accounts.len())
+    };
+    let summary_item = MenuItem::with_id(app, "accounts_hdr", summary_label, false, None::<&str>)
         .map_err(|e| e.to_string())?;
     let sep1 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let open_ui = MenuItem::with_id(
@@ -288,6 +325,7 @@ fn build_tray_menu(app: &AppHandle, engine: &DesktopEngine) -> Result<Menu<tauri
         app,
         &[
             &status_item,
+            &summary_item,
             &sep1,
             &open_ui,
             &check_updates,

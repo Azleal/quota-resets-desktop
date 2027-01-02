@@ -515,3 +515,10 @@ pub fn open_audit_log_dir(
         .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|e| format!("打开日志目录失败: {e}"))
 }
+
+#[tauri::command]
+pub async fn run_environment_doctor(
+    engine: State<'_, Arc<DesktopEngine>>,
+) -> Result<Vec<crate::doctor::DoctorCheckItem>, String> {
+    Ok(crate::doctor::run_environment_doctor(&engine).await)
+}

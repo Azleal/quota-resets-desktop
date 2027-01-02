@@ -6,7 +6,7 @@ import { buildFeedbackIssueUrl, buildSanitizedDiagnostics } from "../lib/diagnos
 import { MESSAGES, formatBytes, localizeBackendText, type Locale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { INITIAL_UPDATE_STATE, hasPendingUpdate, type AppUpdateState } from "../lib/updater";
-import type { AppSettings, DashboardSnapshot } from "../types";
+import type { AppSettings, DashboardSnapshot, DoctorCheckItem } from "../types";
 
 export interface NotificationsPageProps {
   snapshot: DashboardSnapshot;
@@ -17,6 +17,7 @@ export interface NotificationsPageProps {
   onOpenWebsite: () => void;
   onOpenReleases?: () => void;
   onOpenIssues?: (url: string) => void;
+  onRunDoctor?: () => Promise<DoctorCheckItem[]>;
   onNotify?: (msg: string) => void;
   onCheckUpdate?: () => void;
   onOpenUpdateModal?: () => void;
@@ -34,6 +35,7 @@ export function NotificationsPage({
   onOpenWebsite,
   onOpenReleases,
   onOpenIssues,
+  onRunDoctor,
   onNotify,
   onCheckUpdate,
   onOpenUpdateModal,
@@ -50,6 +52,9 @@ export function NotificationsPage({
   const [webhookUrl, setWebhookUrl] = useState(snapshot.settings.webhookUrl);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [prefError, setPrefError] = useState<string | null>(null);
+  const [doctorItems, setDoctorItems] = useState<DoctorCheckItem[] | null>(null);
+  const [doctorBusy, setDoctorBusy] = useState(false);
+  const [doctorError, setDoctorError] = useState<string | null>(null);
 
   useEffect(() => {
     setProbeIntervalInput(String(snapshot.settings.probeIntervalSeconds));
@@ -186,11 +191,14 @@ export function NotificationsPage({
                   ? locale === "zh"
                     ? `发现新版本 v${updateState.info.version}`
                     : `Update available: v${updateState.info.version}`
-                    : updateState.status === "up_to_date"
-                      ? locale === "zh"
-                        ? `当前已是最新版本 (v${appVersion})`
-                        : `Up to date (v${appVersion})`
-                      : t.appSubtitle}
+                  : updateState.status === "up_to_date"
+                    ? locale === "zh"
+                      ? `当前已是最新版本 (v${appVersion})`
+                      : `Up to date (v${appVersion})`
+                    : t.appSubtitle}
+                {updateState.lastCheckedAt
+                  ? ` · ${locale === "zh" ? "上次检查" : "Checked"} ${updateState.lastCheckedAt.slice(11, 16)} UTC`
+                  : ""}
               </div>
             </div>
             <div className="btn-row">
@@ -319,6 +327,63 @@ export function NotificationsPage({
               </button>
             </div>
           </div>
+
+          {onRunDoctor ? (
+            <div className="settings-pref-row doctor-row">
+              <div className="doctor-main">
+                <div className="settings-pref-title">
+                  {locale === "zh" ? "环境与网络自检" : "Environment Diagnostics"}
+                </div>
+                <div className="hint-text">
+                  {locale === "zh"
+                    ? "检测本地 CLI 安装状态以及官网与 GitHub 更新源连通性。"
+                    : "Verify local CLI availability and reachability to website and GitHub Releases."}
+                </div>
+                {doctorError ? (
+                  <div className="error-box block-mt-10" role="alert">
+                    {doctorError}
+                  </div>
+                ) : null}
+                {doctorItems ? (
+                  <div className="doctor-list block-mt-10">
+                    {doctorItems.map((item) => (
+                      <div key={item.id} className="doctor-item">
+                        <span className={`doctor-dot status-${item.status}`} aria-hidden="true" />
+                        <span className="doctor-label">{item.label}</span>
+                        <span className="hint-text tabular">
+                          {item.detail}
+                          {item.latencyMs !== null ? ` · ${item.latencyMs}ms` : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="pill-btn compact"
+                disabled={doctorBusy}
+                onClick={() => {
+                  setDoctorBusy(true);
+                  setDoctorError(null);
+                  void onRunDoctor()
+                    .then((res) => setDoctorItems(res))
+                    .catch((err) =>
+                      setDoctorError(err instanceof Error ? err.message : String(err)),
+                    )
+                    .finally(() => setDoctorBusy(false));
+                }}
+              >
+                {doctorBusy
+                  ? locale === "zh"
+                    ? "检测中..."
+                    : "Checking..."
+                  : locale === "zh"
+                    ? "运行自检"
+                    : "Run Doctor"}
+              </button>
+            </div>
+          ) : null}
 
           <div className="settings-pref-row">
             <div>

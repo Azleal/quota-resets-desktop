@@ -850,6 +850,35 @@
 .table-empty-pad { padding: 14px 4px; }
 .settings-pref-row-last { border-bottom: 0; padding-bottom: 0; }
 
+.doctor-row { align-items: flex-start; }
+.doctor-main { flex: 1; min-width: 0; }
+.doctor-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+.doctor-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+.doctor-label { font-weight: 600; color: var(--text); }
+.doctor-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--tertiary);
+}
+.doctor-dot.status-ok { background: var(--accent); }
+.doctor-dot.status-warn { background: var(--warn); }
+.doctor-dot.status-error { background: var(--danger); }
+
 .accounts-col-alias { width: 16%; }
 .accounts-col-vendor { width: 54px; }
 .accounts-col-email { width: 26%; }

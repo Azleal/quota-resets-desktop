@@ -16,13 +16,15 @@ describe("Overview, live countdowns, batch actions & reorder", () => {
 
     expect(await screen.findByText("AGY Work")).toBeInTheDocument();
     expect(screen.getByText("2 Model Tiers")).toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: /All Vendors/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /All Vendors/i })).toBeInTheDocument();
     const vendorTabs = screen.getAllByRole("tab");
     expect(vendorTabs.map((tab) => tab.textContent?.replace(/\d+$/, "").trim())).toEqual([
       "Google Antigravity",
       "OpenAI Codex",
       "xAI Grok",
       "Claude Code",
+      "All Vendors",
+      "Attention",
     ]);
 
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));

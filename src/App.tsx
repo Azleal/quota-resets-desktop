@@ -275,6 +275,7 @@ export function App({ api = desktopApi }: AppProps) {
             onOpenIssues={(issueUrl) =>
               void ctrl.runGuardedAction(() => api.openExternalUrl(issueUrl))
             }
+            onRunDoctor={api.runEnvironmentDoctor}
             onNotify={ctrl.showToast}
             onCheckUpdate={() => void handleCheckUpdate()}
             onOpenUpdateModal={() => setUpdateModalOpen(true)}

@@ -4,6 +4,7 @@ import type {
   AppSettings,
   AuthSessionInfo,
   DashboardSnapshot,
+  DoctorCheckItem,
   ProbeActionResponse,
   StrategyTemplateRecord,
   TriggerMode,
@@ -77,6 +78,7 @@ export interface DesktopApi {
   reorderAccounts(accountIds: string[]): Promise<DashboardSnapshot>;
   setAccountsPaused(accountIds: string[], paused: boolean): Promise<DashboardSnapshot>;
   openAuditLogDir(): Promise<void>;
+  runEnvironmentDoctor?(): Promise<DoctorCheckItem[]>;
   checkAppUpdate?: () => Promise<AvailableUpdateInfo | null>;
   relaunchApp?: () => Promise<void>;
 }
@@ -123,4 +125,5 @@ export const desktopApi: DesktopApi = {
   setAccountsPaused: (accountIds, paused) =>
     invoke<DashboardSnapshot>("set_accounts_paused", { accountIds, paused }),
   openAuditLogDir: () => invoke<void>("open_audit_log_dir"),
+  runEnvironmentDoctor: () => invoke<DoctorCheckItem[]>("run_environment_doctor"),
 };

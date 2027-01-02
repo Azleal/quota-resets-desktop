@@ -147,6 +147,14 @@ export interface ProbeActionResponse {
   authRequired: boolean;
 }
 
+export interface DoctorCheckItem {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "error";
+  detail: string;
+  latencyMs: number | null;
+}
+
 export interface DashboardSnapshot {
   settings: AppSettings;
   accounts: AccountView[];

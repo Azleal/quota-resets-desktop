@@ -29,6 +29,7 @@ export interface AppUpdateState {
   downloadedBytes: number;
   totalBytes: number | null;
   error: string | null;
+  lastCheckedAt?: string | null;
 }
 
 export const INITIAL_UPDATE_STATE: AppUpdateState = {
@@ -38,6 +39,7 @@ export const INITIAL_UPDATE_STATE: AppUpdateState = {
   downloadedBytes: 0,
   totalBytes: null,
   error: null,
+  lastCheckedAt: null,
 };
 
 export function hasPendingUpdate(state?: AppUpdateState | null): boolean {

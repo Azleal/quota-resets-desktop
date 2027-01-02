@@ -50,7 +50,7 @@ export function OverviewPage({
   onSetAccountsPaused,
   onReorderAccounts,
 }: OverviewPageProps) {
-  const [activeVendor, setActiveVendor] = useState<ProviderId>(() => {
+  const [activeVendor, setActiveVendor] = useState<ProviderId | "all" | "attention">(() => {
     const firstActive = PROVIDER_META_LIST.find((m) =>
       snapshot.accounts.some((acc) => acc.providerId === m.id),
     );
@@ -63,8 +63,20 @@ export function OverviewPage({
   const [busyBatch, setBusyBatch] = useState(false);
   const t = MESSAGES[locale];
 
-  const activeMeta = PROVIDER_META_MAP[activeVendor];
-  const visibleAccounts = snapshot.accounts.filter((a) => a.providerId === activeVendor);
+  const isAggregateTab = activeVendor === "all" || activeVendor === "attention";
+  const addDefaultVendor: ProviderId = isAggregateTab
+    ? PROVIDER_META_LIST[0]!.id
+    : activeVendor;
+  const activeMeta = isAggregateTab ? null : PROVIDER_META_MAP[activeVendor];
+  const attentionAccounts = snapshot.accounts.filter(
+    (a) => a.circuitBroken || !a.sessionHealthy,
+  );
+  const visibleAccounts =
+    activeVendor === "all"
+      ? snapshot.accounts
+      : activeVendor === "attention"
+        ? attentionAccounts
+        : snapshot.accounts.filter((a) => a.providerId === activeVendor);
   const nowMs = useNowTick(visibleAccounts.length > 0 && !isReordering);
   const visibleIdSet = new Set(visibleAccounts.map((a) => a.id));
   const selectedVisibleIds = selectedIds.filter((id) => visibleIdSet.has(id));
@@ -79,7 +91,7 @@ export function OverviewPage({
         .concat(visibleAccounts.filter((a) => !draftOrderIds.includes(a.id)))
     : visibleAccounts;
 
-  function switchVendor(nextVendor: ProviderId) {
+  function switchVendor(nextVendor: ProviderId | "all" | "attention") {
     setActiveVendor(nextVendor);
     setSelectedIds([]);
     setIsSelecting(false);
@@ -113,6 +125,7 @@ export function OverviewPage({
   }
 
   async function saveReorder() {
+    if (isAggregateTab) return;
     setBusyBatch(true);
     try {
       const merged = mergeCategoryOrder(
@@ -164,7 +177,7 @@ export function OverviewPage({
                 ? "全局运行中"
                 : "Global Active"}
           </button>
-          <button type="button" className="primary-btn" onClick={() => onAddAccount(activeVendor)}>
+          <button type="button" className="primary-btn" onClick={() => onAddAccount(addDefaultVendor)}>
             {t.addAccountBtn}
           </button>
         </div>
@@ -191,6 +204,31 @@ export function OverviewPage({
               </button>
             );
           })}
+          {snapshot.accounts.length > 0 ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeVendor === "all"}
+              className={`vendor-tab ${activeVendor === "all" ? "active" : ""}`}
+              onClick={() => switchVendor("all")}
+            >
+              <span>{t.allProviders}</span>
+              <span className="vendor-tab-count tabular">{snapshot.accounts.length}</span>
+            </button>
+          ) : null}
+          {attentionAccounts.length > 0 ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeVendor === "attention"}
+              className={`vendor-tab ${activeVendor === "attention" ? "active" : ""}`}
+              onClick={() => switchVendor("attention")}
+            >
+              <span className="update-red-dot" aria-hidden="true" />
+              <span>{locale === "zh" ? "需关注" : "Attention"}</span>
+              <span className="vendor-tab-count tabular">{attentionAccounts.length}</span>
+            </button>
+          ) : null}
         </div>
 
         {visibleAccounts.length > 0 && !isSelecting && !isReordering ? (
@@ -208,7 +246,7 @@ export function OverviewPage({
             <button
               type="button"
               className="pill-btn compact"
-              disabled={visibleAccounts.length < 2}
+              disabled={isAggregateTab || visibleAccounts.length < 2}
               onClick={() => {
                 setDraftOrderIds(visibleAccounts.map((a) => a.id));
                 setIsReordering(true);
@@ -305,9 +343,13 @@ export function OverviewPage({
         {visibleAccounts.length === 0 ? (
           <div className="panel-card empty-state-card">
             <p className="hint-text">
-              {locale === "zh"
-                ? `暂无 ${activeMeta.displayName} 账号，点击右上角「${t.addAccountBtn}」添加。`
-                : `No ${activeMeta.displayName} accounts configured yet. Click "${t.addAccountBtn}" to add one.`}
+              {activeVendor === "attention"
+                ? locale === "zh"
+                  ? "当前没有需要关注的异常或待授权账号。"
+                  : "All accounts look healthy right now."
+                : locale === "zh"
+                  ? `暂无 ${activeMeta?.displayName ?? t.allProviders} 账号，点击右上角「${t.addAccountBtn}」添加。`
+                  : `No ${activeMeta?.displayName ?? t.allProviders} accounts configured yet. Click "${t.addAccountBtn}" to add one.`}
             </p>
           </div>
         ) : isReordering ? (
