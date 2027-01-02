@@ -488,12 +488,6 @@
   transition: width 0.2s ease;
 }
 
-.update-pill-banner {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .custom-select {
   position: relative;
   width: 100%;
@@ -611,20 +605,6 @@
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface);
-}
-
-.category-select-all {
-  font-size: 0.82rem;
-  margin: 0;
-}
-
-.account-select-checkbox {
-  width: 15px;
-  height: 15px;
-  margin: 0 2px 0 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-  flex-shrink: 0;
 }
 
 .status-paused {
@@ -859,6 +839,30 @@
 .skeleton-quota-row.short {
   width: 82%;
 }
+
+.hint-mt-4 { margin-top: 4px; }
+.block-mt-10 { margin-top: 10px; }
+.block-mt-12 { margin-top: 12px; }
+.error-box-my { margin: 10px 0; }
+.error-box-mb { margin-bottom: 12px; }
+.control-strip-mb { margin-bottom: 14px; }
+.table-empty-hint { margin: 12px 0; }
+.table-empty-pad { padding: 14px 4px; }
+.settings-pref-row-last { border-bottom: 0; padding-bottom: 0; }
+
+.accounts-col-alias { width: 16%; }
+.accounts-col-vendor { width: 54px; }
+.accounts-col-email { width: 26%; }
+.accounts-col-workspace { width: 18%; }
+.accounts-col-actions { width: 152px; }
+
+.logs-col-time { width: 146px; }
+.logs-col-vendor { width: 48px; }
+.logs-col-account { width: 13%; }
+.logs-col-action { width: 16%; }
+.logs-col-tokens { width: 92px; }
+.logs-col-outcome { width: 70px; }
+.logs-col-detail { width: 68px; }
 
 @media (prefers-reduced-motion: reduce) {
   .skeleton,

@@ -184,7 +184,7 @@ export function LogsPage({
               : "Separate activation/auth events from frequent /usage probes; all records persist append-only to your local log file."}
           </p>
           {logFilePath ? (
-            <p className="hint-text tabular" style={{ marginTop: 4 }}>
+            <p className="hint-text tabular hint-mt-4">
               {locale === "zh" ? "日志文件：" : "Log file: "}
               <code>{logFilePath}</code>
             </p>
@@ -207,7 +207,7 @@ export function LogsPage({
         </div>
       </header>
 
-      <div className="control-strip" style={{ marginBottom: 14 }}>
+      <div className="control-strip control-strip-mb">
         <div className="btn-row" role="tablist" aria-label={t.navLogs}>
           {(
             [
@@ -232,21 +232,21 @@ export function LogsPage({
 
       <div className="panel-card table-panel-card">
         {filteredLogs.length === 0 ? (
-          <p className="hint-text" style={{ padding: "14px 4px" }}>
+          <p className="hint-text table-empty-pad">
             {t.noLogsYet}
           </p>
         ) : (
           <div className="table-scroll-wrap">
             <table className="data-table fixed-table logs-table">
               <colgroup>
-                <col style={{ width: "146px" }} />
-                <col style={{ width: "48px" }} />
-                <col style={{ width: "13%" }} />
-                <col style={{ width: "16%" }} />
-                <col style={{ width: "92px" }} />
-                <col style={{ width: "70px" }} />
+                <col className="logs-col-time" />
+                <col className="logs-col-vendor" />
+                <col className="logs-col-account" />
+                <col className="logs-col-action" />
+                <col className="logs-col-tokens" />
+                <col className="logs-col-outcome" />
                 <col />
-                <col style={{ width: "68px" }} />
+                <col className="logs-col-detail" />
               </colgroup>
               <thead>
                 <tr>

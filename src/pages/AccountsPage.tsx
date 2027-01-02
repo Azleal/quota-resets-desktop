@@ -41,12 +41,12 @@ export function AccountsPage({
         <div className="table-scroll-wrap">
           <table className="data-table fixed-table accounts-table">
             <colgroup>
-              <col style={{ width: "16%" }} />
-              <col style={{ width: "54px" }} />
-              <col style={{ width: "26%" }} />
-              <col style={{ width: "18%" }} />
+              <col className="accounts-col-alias" />
+              <col className="accounts-col-vendor" />
+              <col className="accounts-col-email" />
+              <col className="accounts-col-workspace" />
               <col />
-              <col style={{ width: "152px" }} />
+              <col className="accounts-col-actions" />
             </colgroup>
             <thead>
               <tr>
@@ -62,7 +62,7 @@ export function AccountsPage({
               {accounts.length === 0 ? (
                 <tr>
                   <td colSpan={6}>
-                    <p className="hint-text" style={{ margin: "12px 0" }}>
+                    <p className="hint-text table-empty-hint">
                       {t.emptyAccountsHint}
                     </p>
                   </td>

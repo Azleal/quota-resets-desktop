@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { MarkdownNotes } from "../components/MarkdownNotes";
+import { WEBSITE_BASE_URL } from "../lib/constants";
 import { MESSAGES, formatBytes, localizeBackendText, type Locale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { INITIAL_UPDATE_STATE, hasPendingUpdate, type AppUpdateState } from "../lib/updater";
@@ -221,7 +222,7 @@ export function NotificationsPage({
           </div>
 
           {updateState.error && !updateState.info ? (
-            <div className="error-box" role="alert" style={{ margin: "10px 0" }}>
+            <div className="error-box error-box-my" role="alert">
               {updateState.error}
             </div>
           ) : null}
@@ -246,7 +247,7 @@ export function NotificationsPage({
                 <span className="tier-badge tabular">v{updateState.info.version}</span>
               </div>
               {updateState.info.body ? (
-                <div className="log-detail-block" style={{ marginTop: 10 }}>
+                <div className="log-detail-block block-mt-10">
                   <div className="log-detail-label">{t.updateDetailsLabel}</div>
                   <div className="log-detail-pre update-notes-md">
                     <MarkdownNotes content={updateState.info.body} />
@@ -254,12 +255,12 @@ export function NotificationsPage({
                 </div>
               ) : null}
               {updateState.error ? (
-                <div className="error-box" role="alert" style={{ marginTop: 10 }}>
+                <div className="error-box block-mt-10" role="alert">
                   {updateState.error}
                 </div>
               ) : null}
               {updateState.status === "downloading" || updateState.status === "ready_to_restart" ? (
-                <div className="update-progress-wrap" style={{ marginTop: 10 }}>
+                <div className="update-progress-wrap block-mt-10">
                   <div className="template-select-head">
                     <span className="hint-text">
                       {updateState.status === "ready_to_restart"
@@ -300,7 +301,7 @@ export function NotificationsPage({
               <div className="settings-pref-title">
                 {locale === "zh" ? "官方网站与版本发布" : "Official Website & Releases"}
               </div>
-              <div className="hint-text">https://quota-resets.com</div>
+              <div className="hint-text">{WEBSITE_BASE_URL}</div>
             </div>
             <div className="btn-row">
               {onOpenReleases ? (
@@ -335,7 +336,7 @@ export function NotificationsPage({
           </div>
 
           {prefError ? (
-            <div className="error-box" role="alert" style={{ marginTop: 10 }}>
+            <div className="error-box block-mt-10" role="alert">
               {prefError}
             </div>
           ) : null}
@@ -347,7 +348,7 @@ export function NotificationsPage({
       ) : section === "preferences" ? (
         <div className="panel-card settings-pref-card">
           {prefError ? (
-            <div className="error-box" role="alert" style={{ marginBottom: 12 }}>
+            <div className="error-box error-box-mb" role="alert">
               {prefError}
             </div>
           ) : null}
@@ -380,7 +381,7 @@ export function NotificationsPage({
             </div>
           </div>
 
-          <div className="settings-pref-row" style={{ borderBottom: 0, paddingBottom: 0 }}>
+          <div className="settings-pref-row settings-pref-row-last">
             <div>
               <div className="settings-pref-title">
                 {locale === "zh" ? "显示语言" : "Display Language"}
@@ -441,7 +442,7 @@ export function NotificationsPage({
             </label>
           </div>
 
-          <label className="check-row" style={{ marginTop: 12 }}>
+          <label className="check-row block-mt-12">
             <input
               type="checkbox"
               checked={osNotifications}
