@@ -459,7 +459,8 @@ body {
 }
 
 .pill-btn,
-.primary-btn {
+.primary-btn,
+.danger-btn {
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
@@ -472,6 +473,28 @@ body {
   cursor: pointer;
   transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease,
     transform 120ms ease, opacity 140ms ease;
+}
+
+.danger-btn {
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.danger-btn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--danger) 24%, transparent);
+  border-color: var(--danger);
+}
+
+.danger-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.danger-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 .pill-btn:not(:disabled):hover {
@@ -1691,8 +1714,8 @@ select.field-input.time-select {
 
 .sync-check-row {
   padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px dashed var(--accent);
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
   background: var(--accent-soft);
   color: var(--text);
 }
@@ -1998,8 +2021,9 @@ select.field-input.time-select {
 
 .md-quote {
   margin: 8px 0;
-  padding: 4px 10px;
-  border-left: 3px solid var(--accent);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
   color: var(--muted);
 }
 

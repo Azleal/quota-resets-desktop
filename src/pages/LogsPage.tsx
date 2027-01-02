@@ -378,8 +378,7 @@ export function LogsPage({
                   </button>
                   <button
                     type="button"
-                    className="primary-btn"
-                    style={{ background: "var(--danger)", borderColor: "var(--danger)" }}
+                    className="danger-btn"
                     disabled={clearing}
                     onClick={() => void handleConfirmClear()}
                   >
@@ -405,8 +404,7 @@ export function LogsPage({
                 </button>
                 <button
                   type="button"
-                  className="primary-btn"
-                  style={{ background: "var(--danger)", borderColor: "var(--danger)" }}
+                  className="danger-btn"
                   disabled={clearing}
                   onClick={() => void handleConfirmClear()}
                 >

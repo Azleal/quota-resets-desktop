@@ -6,6 +6,8 @@ export interface ProviderUiMeta {
   vendorName: string;
   accentDark: string;
   accentLight: string;
+  glowDark: string;
+  glowLight: string;
   isolationVarLabel: string;
   supportsAutoWarmup: boolean;
   detailUrl: string;
@@ -18,6 +20,8 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     vendorName: "Google DeepMind",
     accentDark: "#a78bfa",
     accentLight: "#7c3aed",
+    glowDark: "#a78bfa",
+    glowLight: "#7c3aed",
     isolationVarLabel: "Isolated HOME / Workspace",
     supportsAutoWarmup: true,
     detailUrl: "https://quota-resets.com/providers/agy",
@@ -28,6 +32,8 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     vendorName: "OpenAI",
     accentDark: "#fafafa",
     accentLight: "#0f0f0f",
+    glowDark: "#10a37f",
+    glowLight: "#10a37f",
     isolationVarLabel: "CODEX_HOME",
     supportsAutoWarmup: true,
     detailUrl: "https://quota-resets.com/providers/codex",
@@ -36,8 +42,10 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     id: "grok",
     displayName: "xAI Grok",
     vendorName: "xAI",
-    accentDark: "#a1a1aa",
-    accentLight: "#52525b",
+    accentDark: "#f4f4f5",
+    accentLight: "#18181b",
+    glowDark: "#f4f4f5",
+    glowLight: "#18181b",
     isolationVarLabel: "Official Reset Notice Only",
     supportsAutoWarmup: false,
     detailUrl: "https://quota-resets.com/providers/grok",
@@ -48,6 +56,8 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     vendorName: "Anthropic",
     accentDark: "#e08b6d",
     accentLight: "#d97757",
+    glowDark: "#e08b6d",
+    glowLight: "#d97757",
     isolationVarLabel: "CLAUDE_CONFIG_DIR",
     supportsAutoWarmup: true,
     detailUrl: "https://quota-resets.com/providers/claude",
