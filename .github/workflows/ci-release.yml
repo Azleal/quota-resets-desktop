@@ -17,11 +17,64 @@ on:
 permissions:
   contents: read
 
+# 按事件与 ref 类型隔离并发组，防止同 SHA 的 main push 取消高优先级的 tag 发布流水线
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref_type, github.sha) }}
+  cancel-in-progress: true
+
 env:
   GIT_DEFAULT_HASH: sha256
 
 jobs:
+  dedupe:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - name: Check Commit SHA Tag Priority
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SKIP="false"
+
+          if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == "refs/heads/main" ]]; then
+            # 同时兼容轻量 tag 与带注释 tag（^{} 解引用）
+            MATCHED_TAG=$(
+              git ls-remote --tags "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" 'refs/tags/v*' \
+                | awk -v sha="$TARGET_SHA" '$1 == sha { print $2; exit }' || true
+            )
+            if [[ -n "$MATCHED_TAG" ]]; then
+              echo "Commit ${TARGET_SHA} already has release tag ${MATCHED_TAG}; skipping main branch CI."
+              SKIP="true"
+            fi
+          elif [[ "$EVENT_NAME" == "push" && "$REF_NAME" == refs/tags/v* ]]; then
+            # tag 优先级最高：取消同 commit SHA 上仍在排队或运行中的 main 分支 CI
+            MAIN_RUN_IDS=$(
+              gh api "repos/${REPO}/actions/workflows/ci-release.yml/runs?head_sha=${TARGET_SHA}&event=push&per_page=20" \
+                --jq ".workflow_runs[] | select(.id != ${RUN_ID} and .head_branch == \"main\" and (.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\")) | .id" \
+                || true
+            )
+            for rid in $MAIN_RUN_IDS; do
+              echo "Cancelling lower-priority main CI run ${rid} for commit ${TARGET_SHA}"
+              gh api -X POST "repos/${REPO}/actions/runs/${rid}/cancel" || true
+            done
+          fi
+
+          echo "skip=${SKIP}" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: dedupe
+    if: needs.dedupe.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
