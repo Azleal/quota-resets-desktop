@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  exportSanitizedConfig,
+  parseImportedConfig,
+  toNewAccountProfile,
+} from "../lib/configBackup";
 import { buildSanitizedDiagnostics } from "../lib/diagnostics";
 import {
   formatCountdown,
@@ -99,5 +104,67 @@ describe("Security, formatting & localization invariants", () => {
     expect(localizeBackendText("测试通知已发送成功", "en")).toBe(
       "Webhook test notification sent",
     );
+  });
+
+  it("exports strictly sanitized account configs and rejects invalid imports", () => {
+    const snap = makeSnapshot();
+    const exported = exportSanitizedConfig(snap.accounts, new Date("2027-01-02T00:00:00Z"));
+    for (const acc of snap.accounts) {
+      if (acc.accountEmail) expect(exported).not.toContain(acc.accountEmail);
+      if (acc.isolationDir) expect(exported).not.toContain(acc.isolationDir);
+      if (acc.workspaceDir) expect(exported).not.toContain(acc.workspaceDir);
+      if (acc.planTier) expect(exported).not.toContain(acc.planTier);
+    }
+    expect(exported).not.toContain("isolationDir");
+    expect(exported).not.toContain("accountEmail");
+
+    const injected = JSON.stringify({
+      version: 1,
+      accounts: [
+        {
+          alias: "Work Claude",
+          providerId: "claude",
+          templateId: "preset:always_rolling",
+          template: "always_rolling",
+          triggerMode: "auto",
+          activeStartHhmm: "00:00",
+          activeEndHhmm: "23:59",
+          weekdaysOnly: false,
+          scheduledTimes: ["09:00"],
+          windowDurationMinutes: 300,
+          promptText: ".",
+          isolationDir: "/Users/evil/.claude",
+          accountEmail: "secret@example.com",
+        },
+      ],
+    });
+    const parsed = parseImportedConfig(injected);
+    expect(parsed).toHaveLength(1);
+    const profile = toNewAccountProfile(parsed[0], "unit-1");
+    expect(profile.id).toBe("claude-work-claude-unit-1");
+    expect(profile.isolationDir).toBe("");
+    expect(profile.accountEmail).toBeNull();
+    expect(profile.workspaceDir).toBeNull();
+
+    expect(() => parseImportedConfig("not-json")).toThrow(/Invalid JSON/);
+    expect(() => parseImportedConfig(JSON.stringify({ version: 2, accounts: [] }))).toThrow(
+      /Unsupported config version/,
+    );
+    expect(() =>
+      parseImportedConfig(
+        JSON.stringify({
+          version: 1,
+          accounts: [
+            {
+              alias: "Bad Time",
+              providerId: "codex",
+              template: "scheduled_times",
+              triggerMode: "scheduled",
+              scheduledTimes: ["25:99"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/invalid scheduled time/);
   });
 });

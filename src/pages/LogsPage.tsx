@@ -93,6 +93,8 @@ export function LogsPage({
 }: LogsPageProps) {
   const t = MESSAGES[locale];
   const [category, setCategory] = useState<LogCategory>("all");
+  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [accountFilter, setAccountFilter] = useState("all");
   const [selected, setSelected] = useState<AuditLogEntry | null>(null);
   const [confirmClearScope, setConfirmClearScope] = useState<LogCategory | null>(null);
   const [clearing, setClearing] = useState(false);
@@ -102,6 +104,28 @@ export function LogsPage({
     [accounts],
   );
 
+  const summary7d = useMemo(() => {
+    const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+    let warmups = 0;
+    let blocks = 0;
+    let probes = 0;
+    for (const entry of logs) {
+      const ts = new Date(entry.createdAt).getTime();
+      if (!Number.isNaN(ts) && ts < cutoff) continue;
+      if (entry.outcome === "error" || entry.outcome === "warn") blocks += 1;
+      if (entry.action === "probe" || entry.action === "pulse_probe") probes += 1;
+      else if (
+        entry.outcome === "ok" &&
+        (entry.action === "warmup_sent" ||
+          entry.action === "manual_trigger" ||
+          entry.action === "circuit_auto_recovered")
+      ) {
+        warmups += 1;
+      }
+    }
+    return { warmups, blocks, probes };
+  }, [logs]);
+
   const operationCount = useMemo(
     () => logs.filter((entry) => entry.action !== "probe").length,
     [logs],
@@ -110,11 +134,17 @@ export function LogsPage({
     () => logs.filter((entry) => entry.action === "probe").length,
     [logs],
   );
-  const filteredLogs = useMemo(() => {
-    if (category === "operations") return logs.filter((entry) => entry.action !== "probe");
-    if (category === "probe") return logs.filter((entry) => entry.action === "probe");
-    return logs;
-  }, [logs, category]);
+  const filteredLogs = useMemo(
+    () =>
+      logs.filter((entry) => {
+        if (category === "operations" && entry.action === "probe") return false;
+        if (category === "probe" && entry.action !== "probe") return false;
+        if (errorsOnly && entry.outcome !== "error" && entry.outcome !== "warn") return false;
+        if (accountFilter !== "all" && entry.accountId !== accountFilter) return false;
+        return true;
+      }),
+    [logs, category, errorsOnly, accountFilter],
+  );
 
   useEffect(() => {
     if (!selected && !confirmClearScope) return;
@@ -227,6 +257,36 @@ export function LogsPage({
               {label}
             </button>
           ))}
+        </div>
+        <div className="btn-row log-filter-right">
+          <span className="hint-text tabular log-summary-line">
+            {locale === "zh"
+              ? `近 7 天：唤醒 ${summary7d.warmups} · 异常 ${summary7d.blocks} · 探测 ${summary7d.probes}`
+              : `7d: Warmups ${summary7d.warmups} · Issues ${summary7d.blocks} · Probes ${summary7d.probes}`}
+          </span>
+          <button
+            type="button"
+            aria-pressed={errorsOnly}
+            className={`pill-btn compact ${errorsOnly ? "active" : ""}`}
+            onClick={() => setErrorsOnly((v) => !v)}
+          >
+            {locale === "zh" ? "仅异常" : "Errors Only"}
+          </button>
+          {accounts.length > 0 ? (
+            <select
+              className="log-filter-select"
+              aria-label={locale === "zh" ? "按账号筛选" : "Filter by account"}
+              value={accountFilter}
+              onChange={(e) => setAccountFilter(e.target.value)}
+            >
+              <option value="all">{locale === "zh" ? "全部账号" : "All Accounts"}</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.alias}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </div>
       </div>
 

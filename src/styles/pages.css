@@ -902,6 +902,36 @@
 .accounts-col-workspace { width: 18%; }
 .accounts-col-actions { width: 152px; }
 
+.file-input-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.log-filter-right {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.log-summary-line {
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.log-filter-select {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.8rem;
+  outline: none;
+}
+.log-filter-select:focus-visible {
+  border-color: var(--accent);
+}
+
 .logs-col-time { width: 146px; }
 .logs-col-vendor { width: 48px; }
 .logs-col-account { width: 13%; }

@@ -228,6 +228,8 @@ export function App({ api = desktopApi }: AppProps) {
               setShowAddModal(true);
             }}
             onDeleteAccount={(id) => void ctrl.handleDeleteAccount(id)}
+            onImportAccount={ctrl.handleSaveAccount}
+            onNotify={ctrl.showToast}
           />
         ) : null}
 

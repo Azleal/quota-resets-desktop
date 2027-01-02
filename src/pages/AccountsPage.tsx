@@ -1,8 +1,14 @@
+import { useRef } from "react";
 import { ProviderIcon } from "../components/ProviderIcon";
+import {
+  exportSanitizedConfig,
+  parseImportedConfig,
+  toNewAccountProfile,
+} from "../lib/configBackup";
 import { MESSAGES, type Locale } from "../lib/i18n";
 import { PROVIDER_META_MAP } from "../lib/providers";
 import { resolveTemplateDisplayName } from "../lib/templateUtils";
-import type { AccountView, StrategyTemplateRecord } from "../types";
+import type { AccountProfile, AccountView, StrategyTemplateRecord } from "../types";
 
 export interface AccountsPageProps {
   accounts: AccountView[];
@@ -12,6 +18,8 @@ export interface AccountsPageProps {
   onAddAccount: () => void;
   onEditAccount: (acc: AccountView) => void;
   onDeleteAccount: (accountId: string) => void;
+  onImportAccount?: (acc: AccountProfile) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 export function AccountsPage({
@@ -22,8 +30,47 @@ export function AccountsPage({
   onAddAccount,
   onEditAccount,
   onDeleteAccount,
+  onImportAccount,
+  onNotify,
 }: AccountsPageProps) {
   const t = MESSAGES[locale];
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  function handleExport() {
+    const json = exportSanitizedConfig(accounts);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const day = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `quota-resets-config-${day}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify?.(
+      locale === "zh"
+        ? `已导出 ${accounts.length} 个账号的脱敏策略配置`
+        : `Exported ${accounts.length} sanitized account configs`,
+    );
+  }
+
+  async function handleImportFile(file: File | undefined) {
+    if (!file || !onImportAccount) return;
+    try {
+      const items = parseImportedConfig(await file.text());
+      const stamp = Date.now().toString(36);
+      for (let i = 0; i < items.length; i += 1) {
+        await onImportAccount(toNewAccountProfile(items[i], `${stamp}-${i}`));
+      }
+      onNotify?.(
+        locale === "zh"
+          ? `已导入 ${items.length} 个账号配置，请逐个完成 CLI 授权登录`
+          : `Imported ${items.length} account configs; sign in to each CLI`,
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      onNotify?.(locale === "zh" ? `导入失败：${detail}` : `Import failed: ${detail}`);
+    }
+  }
 
   return (
     <div className="page-wrap">
@@ -32,9 +79,42 @@ export function AccountsPage({
           <h1>{t.navAccounts}</h1>
           <p className="hint-text">{t.zeroCustodyNote}</p>
         </div>
-        <button type="button" className="primary-btn" onClick={onAddAccount}>
-          {t.addAccountBtn}
-        </button>
+        <div className="btn-row">
+          <button
+            type="button"
+            className="pill-btn"
+            disabled={accounts.length === 0}
+            onClick={handleExport}
+          >
+            {locale === "zh" ? "导出配置" : "Export"}
+          </button>
+          {onImportAccount ? (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="file-input-hidden"
+                aria-label={locale === "zh" ? "导入脱敏配置文件" : "Import sanitized config"}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  void handleImportFile(file);
+                }}
+              />
+              <button
+                type="button"
+                className="pill-btn"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {locale === "zh" ? "导入配置" : "Import"}
+              </button>
+            </>
+          ) : null}
+          <button type="button" className="primary-btn" onClick={onAddAccount}>
+            {t.addAccountBtn}
+          </button>
+        </div>
       </header>
 
       <div className="panel-card table-panel-card accounts-panel-card">
