@@ -11,6 +11,7 @@ import type {
 import {
   ALLOWED_EXTERNAL_URL_ERR,
   GITHUB_HOST,
+  GITHUB_ISSUES_PATH,
   GITHUB_RELEASES_PATH,
   WEBSITE_HOST,
   WEBSITE_WWW_HOST,
@@ -34,11 +35,12 @@ export function normalizeSafeOfficialUrl(raw: string): string | null {
     }
     const host = parsed.hostname.toLowerCase();
     const isWebsite = host === WEBSITE_HOST || host === WEBSITE_WWW_HOST;
-    const isOfficialRelease =
+    const isOfficialRepoPath = (prefix: string) =>
+      parsed.pathname === prefix || parsed.pathname.startsWith(`${prefix}/`);
+    const isOfficialGithub =
       host === GITHUB_HOST &&
-      (parsed.pathname === GITHUB_RELEASES_PATH ||
-        parsed.pathname.startsWith(`${GITHUB_RELEASES_PATH}/`));
-    if (!isWebsite && !isOfficialRelease) {
+      (isOfficialRepoPath(GITHUB_RELEASES_PATH) || isOfficialRepoPath(GITHUB_ISSUES_PATH));
+    if (!isWebsite && !isOfficialGithub) {
       return null;
     }
     return parsed.href;

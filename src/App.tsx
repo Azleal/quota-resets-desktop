@@ -272,6 +272,10 @@ export function App({ api = desktopApi }: AppProps) {
             onOpenReleases={() =>
               void ctrl.runGuardedAction(() => api.openExternalUrl(RELEASES_PAGE_URL))
             }
+            onOpenIssues={(issueUrl) =>
+              void ctrl.runGuardedAction(() => api.openExternalUrl(issueUrl))
+            }
+            onNotify={ctrl.showToast}
             onCheckUpdate={() => void handleCheckUpdate()}
             onOpenUpdateModal={() => setUpdateModalOpen(true)}
             onRelaunchUpdate={() => void handleRelaunchUpdate()}

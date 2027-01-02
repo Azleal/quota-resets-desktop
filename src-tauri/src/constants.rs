@@ -5,6 +5,8 @@ pub const WEBSITE_BASE_URL: &str = "https://quota-resets.com";
 
 pub const GITHUB_HOST: &str = "github.com";
 pub const GITHUB_RELEASES_PATH: &str = "/Azleal/quota-resets-desktop/releases";
+pub const GITHUB_ISSUES_PATH: &str = "/Azleal/quota-resets-desktop/issues";
+pub const GITHUB_ISSUES_URL: &str = "https://github.com/Azleal/quota-resets-desktop/issues";
 
 pub const BUILTIN_PULSE_URL: &str = "https://quota-resets.com/api/v1/pulse.json";
 pub const BUILTIN_PULSE_STREAM_URL: &str = "wss://quota-resets.com/api/v1/pulse/stream";
@@ -14,4 +16,4 @@ pub const BUILTIN_TELEMETRY_URL: &str = "https://quota-resets.com/api/v1/desktop
 pub const APP_USER_AGENT: &str = concat!("quota-resets-desktop/", env!("CARGO_PKG_VERSION"));
 
 pub const ALLOWED_EXTERNAL_URL_ERR: &str =
-    "Only https://quota-resets.com or official release URLs are permitted.";
+    "Only https://quota-resets.com or official release/issue URLs are permitted.";

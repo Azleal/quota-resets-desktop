@@ -233,6 +233,14 @@ fn build_tray_menu(app: &AppHandle, engine: &DesktopEngine) -> Result<Menu<tauri
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let open_issues = MenuItem::with_id(
+        app,
+        "open_issues",
+        if is_zh { "反馈问题 (GitHub) ↗" } else { "Report Issue (GitHub) ↗" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep2 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let m_auto = MenuItem::with_id(
         app,
@@ -284,6 +292,7 @@ fn build_tray_menu(app: &AppHandle, engine: &DesktopEngine) -> Result<Menu<tauri
             &open_ui,
             &check_updates,
             &open_web,
+            &open_issues,
             &sep2,
             &m_auto,
             &m_sched,
@@ -304,6 +313,11 @@ fn handle_tray_menu_action(app: &AppHandle, engine: &DesktopEngine, id: &str) {
             let _ = app
                 .opener()
                 .open_url(crate::constants::WEBSITE_BASE_URL, None::<&str>);
+        }
+        "open_issues" => {
+            let _ = app
+                .opener()
+                .open_url(crate::constants::GITHUB_ISSUES_URL, None::<&str>);
         }
         "mode_auto" => set_mode(app, engine, TriggerMode::Auto),
         "mode_scheduled" => set_mode(app, engine, TriggerMode::Scheduled),

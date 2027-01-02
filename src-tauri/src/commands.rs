@@ -5,7 +5,8 @@ use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::constants::{
-    ALLOWED_EXTERNAL_URL_ERR, GITHUB_HOST, GITHUB_RELEASES_PATH, WEBSITE_HOST, WEBSITE_WWW_HOST,
+    ALLOWED_EXTERNAL_URL_ERR, GITHUB_HOST, GITHUB_ISSUES_PATH, GITHUB_RELEASES_PATH, WEBSITE_HOST,
+    WEBSITE_WWW_HOST,
 };
 use crate::db::AuditLogRecord;
 use crate::engine::DesktopEngine;
@@ -41,6 +42,10 @@ fn is_allowed_external_url(url: &reqwest::Url) -> bool {
         return path == GITHUB_RELEASES_PATH
             || path
                 .strip_prefix(GITHUB_RELEASES_PATH)
+                .is_some_and(|rest| rest.starts_with('/'))
+            || path == GITHUB_ISSUES_PATH
+            || path
+                .strip_prefix(GITHUB_ISSUES_PATH)
                 .is_some_and(|rest| rest.starts_with('/'));
     }
     false

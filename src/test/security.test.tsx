@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildSanitizedDiagnostics } from "../lib/diagnostics";
 import {
   formatCountdown,
   localizeBackendText,
@@ -20,12 +21,36 @@ describe("Security, formatting & localization invariants", () => {
     expect(
       normalizeSafeOfficialUrl("https://github.com/Azleal/quota-resets-desktop/releases"),
     ).toBe("https://github.com/Azleal/quota-resets-desktop/releases");
+    expect(
+      normalizeSafeOfficialUrl("https://github.com/Azleal/quota-resets-desktop/issues"),
+    ).toBe("https://github.com/Azleal/quota-resets-desktop/issues");
+    expect(
+      normalizeSafeOfficialUrl(
+        "https://github.com/Azleal/quota-resets-desktop/issues/new?template=bug_report.yml&version=1.0.2",
+      ),
+    ).toContain("/Azleal/quota-resets-desktop/issues/new");
     expect(normalizeSafeOfficialUrl("https://github.com/other/repo/releases")).toBeNull();
+    expect(normalizeSafeOfficialUrl("https://github.com/other/repo/issues")).toBeNull();
+    expect(normalizeSafeOfficialUrl("http://github.com/Azleal/quota-resets-desktop/issues")).toBeNull();
     expect(normalizeSafeOfficialUrl("javascript:alert(1)")).toBeNull();
     expect(normalizeSafeOfficialUrl("https://evil.example/providers/claude")).toBeNull();
     await expect(desktopApi.openExternalUrl("javascript:alert(1)")).rejects.toThrow(
       /Only https:\/\/quota-resets\.com/,
     );
+
+    const snap = makeSnapshot();
+    const diag = buildSanitizedDiagnostics({
+      appVersion: "1.0.2",
+      platform: "macOS",
+      snapshot: snap,
+    });
+    expect(diag).toContain("App Version: 1.0.2");
+    expect(diag).toContain("Configured Accounts:");
+    for (const acc of snap.accounts) {
+      if (acc.accountEmail) expect(diag).not.toContain(acc.accountEmail);
+      if (acc.isolationDir) expect(diag).not.toContain(acc.isolationDir);
+      if (acc.alias) expect(diag).not.toContain(acc.alias);
+    }
   });
 
   it("formats sub-minute countdowns accurately and rejects invalid HH:MM times", () => {

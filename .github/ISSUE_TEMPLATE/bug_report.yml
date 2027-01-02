@@ -1,0 +1,54 @@
+name: 问题反馈（Bug Report）
+description: 反馈异常、闪退、探测失败或自动更新问题（请勿粘贴 Token / 邮箱 / 私有路径）。
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **安全提醒**：请**不要**在此粘贴任何 OAuth Token、Cookie、API Key、个人邮箱或完整本地路径。可直接在客户端「设置 → 关于」点击「复制诊断」粘贴脱敏环境信息。
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      placeholder: 例如 v1.0.2
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x86_64)
+        - Windows (x64)
+        - Linux (AppImage / deb / rpm)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 相关模块 / 厂商
+      options:
+        - Google Antigravity (AGY)
+        - OpenAI Codex
+        - xAI Grok
+        - Claude Code
+        - 自动更新 / 安装
+        - 通知 / 托盘 / 界面
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: 描述你做了什么、实际发生了什么、预期应该发生什么。
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 脱敏诊断信息（可选）
+      placeholder: 可粘贴「设置 → 关于 → 复制诊断」输出的内容（已自动脱敏）。
+      render: text

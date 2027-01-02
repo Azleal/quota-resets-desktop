@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { MarkdownNotes } from "../components/MarkdownNotes";
 import { WEBSITE_BASE_URL } from "../lib/constants";
+import { buildFeedbackIssueUrl, buildSanitizedDiagnostics } from "../lib/diagnostics";
 import { MESSAGES, formatBytes, localizeBackendText, type Locale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { INITIAL_UPDATE_STATE, hasPendingUpdate, type AppUpdateState } from "../lib/updater";
@@ -15,6 +16,8 @@ export interface NotificationsPageProps {
   onTestWebhook: (url: string) => Promise<string>;
   onOpenWebsite: () => void;
   onOpenReleases?: () => void;
+  onOpenIssues?: (url: string) => void;
+  onNotify?: (msg: string) => void;
   onCheckUpdate?: () => void;
   onOpenUpdateModal?: () => void;
   onRelaunchUpdate?: () => void;
@@ -30,6 +33,8 @@ export function NotificationsPage({
   onTestWebhook,
   onOpenWebsite,
   onOpenReleases,
+  onOpenIssues,
+  onNotify,
   onCheckUpdate,
   onOpenUpdateModal,
   onRelaunchUpdate,
@@ -37,7 +42,7 @@ export function NotificationsPage({
   const t = MESSAGES[locale];
   const hasUpgrade = hasPendingUpdate(updateState);
   const [section, setSection] = useState<SettingsSection>("alerts");
-  const [appVersion, setAppVersion] = useState("0.1.4");
+  const [appVersion, setAppVersion] = useState("--");
   const [probeIntervalInput, setProbeIntervalInput] = useState(
     String(snapshot.settings.probeIntervalSeconds),
   );
@@ -312,6 +317,59 @@ export function NotificationsPage({
               <button type="button" className="pill-btn compact" onClick={onOpenWebsite}>
                 {t.openWebsite}
               </button>
+            </div>
+          </div>
+
+          <div className="settings-pref-row">
+            <div>
+              <div className="settings-pref-title">{t.feedbackRowTitle}</div>
+              <div className="hint-text">{t.feedbackRowDesc}</div>
+            </div>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="pill-btn compact"
+                onClick={() => {
+                  const text = buildSanitizedDiagnostics({
+                    appVersion,
+                    platform:
+                      typeof navigator !== "undefined" ? navigator.platform : "unknown",
+                    snapshot,
+                    updateState,
+                  });
+                  if (typeof navigator !== "undefined" && navigator.clipboard) {
+                    void navigator.clipboard
+                      .writeText(text)
+                      .then(() => onNotify?.(t.diagnosticsCopiedToast))
+                      .catch(() => undefined);
+                  }
+                }}
+              >
+                {t.copyDiagnosticsBtn}
+              </button>
+              {onOpenIssues ? (
+                <button
+                  type="button"
+                  className="pill-btn compact"
+                  onClick={() => {
+                    const diagnostics = buildSanitizedDiagnostics({
+                      appVersion,
+                      platform:
+                        typeof navigator !== "undefined" ? navigator.platform : "unknown",
+                      snapshot,
+                      updateState,
+                    });
+                    onOpenIssues(
+                      buildFeedbackIssueUrl({
+                        appVersion: appVersion === "--" ? undefined : appVersion,
+                        diagnostics,
+                      }),
+                    );
+                  }}
+                >
+                  {t.openIssuesBtn}
+                </button>
+              ) : null}
             </div>
           </div>
 
