@@ -34,7 +34,16 @@ pub fn sanitize_webhook_detail(raw: &str) -> String {
             || has_win_drive_path
         {
             "<local-path>"
-        } else if lower.contains("sk-") || lower.contains("bearer") {
+        } else if lower.contains("sk-")
+            || lower.contains("bearer")
+            || lower.contains("ghp_")
+            || lower.contains("gho_")
+            || lower.contains("xai-")
+            || stripped.starts_with("AIza")
+            || stripped.starts_with("eyJ")
+            || lower.contains("token=")
+            || lower.contains("key=")
+        {
             "<redacted>"
         } else {
             word

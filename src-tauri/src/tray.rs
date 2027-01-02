@@ -12,7 +12,7 @@ use crate::models::TriggerMode;
 
 pub const TRAY_ID: &str = "quota-resets-tray";
 
-type TrayStateKey = (TriggerMode, String, usize, usize);
+type TrayStateKey = (TriggerMode, String, usize, usize, usize);
 static LAST_TRAY_STATE: OnceLock<Mutex<Option<TrayStateKey>>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static LAST_MACOS_MENU_LOCALE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
@@ -118,7 +118,11 @@ pub fn setup_tray(app: &AppHandle, engine: &std::sync::Arc<DesktopEngine>) -> Re
             .iter()
             .filter(|a| a.circuit_broken || !a.session_healthy)
             .count();
-        *guard = Some((settings.global_mode, settings.locale, accounts.len(), attention));
+        let paused = accounts
+            .iter()
+            .filter(|a| a.trigger_mode == TriggerMode::Paused)
+            .count();
+        *guard = Some((settings.global_mode, settings.locale, accounts.len(), attention, paused));
     }
     let engine_ref = std::sync::Arc::clone(engine);
     let builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -161,11 +165,16 @@ pub fn refresh_tray_menu(app: &AppHandle, engine: &DesktopEngine) {
         .iter()
         .filter(|a| a.circuit_broken || !a.session_healthy)
         .count();
+    let paused_count = accounts
+        .iter()
+        .filter(|a| a.trigger_mode == TriggerMode::Paused)
+        .count();
     let next_tray_key = (
         settings.global_mode,
         settings.locale.clone(),
         total_accounts,
         attention_count,
+        paused_count,
     );
     let tray_changed = LAST_TRAY_STATE
         .get_or_init(|| Mutex::new(None))
@@ -230,6 +239,10 @@ fn build_tray_menu(app: &AppHandle, engine: &DesktopEngine) -> Result<Menu<tauri
         .iter()
         .filter(|a| a.circuit_broken || !a.session_healthy)
         .count();
+    let paused_count = accounts
+        .iter()
+        .filter(|a| a.trigger_mode == TriggerMode::Paused)
+        .count();
     let summary_label = if accounts.is_empty() {
         if is_zh { "账号: 暂无配置".to_string() } else { "Accounts: none".to_string() }
     } else if attention_count > 0 {
@@ -237,6 +250,12 @@ fn build_tray_menu(app: &AppHandle, engine: &DesktopEngine) -> Result<Menu<tauri
             format!("账号: {} 个 · 需关注 {}", accounts.len(), attention_count)
         } else {
             format!("Accounts: {} · {} need attention", accounts.len(), attention_count)
+        }
+    } else if paused_count > 0 {
+        if is_zh {
+            format!("账号: {} 个 · 已暂停 {}", accounts.len(), paused_count)
+        } else {
+            format!("Accounts: {} · {} paused", accounts.len(), paused_count)
         }
     } else if is_zh {
         format!("账号: {} 个 · 全部正常", accounts.len())
@@ -373,6 +392,7 @@ pub fn trigger_check_updates(app: &AppHandle) {
 
 fn set_mode(app: &AppHandle, engine: &DesktopEngine, mode: TriggerMode) {
     if engine.db.set_global_mode_atomic(mode).is_ok() {
+        engine.notify_reset_schedule_changed();
         refresh_tray_menu(app, engine);
         let _ = app.emit("dashboard-updated", ());
     }

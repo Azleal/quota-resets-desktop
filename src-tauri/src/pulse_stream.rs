@@ -7,13 +7,14 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter};
 use tokio::time::{Instant, MissedTickBehavior};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::db::AuditLogRecord;
 use crate::engine::DesktopEngine;
 use crate::models::{ProviderId, PulseProviderState};
 use crate::notify::{dispatch_notification_with_category, NotificationCategory};
-use crate::pulse::{is_forbidden_ip, PULSE_RESET_FRESH_WINDOW_SECS};
+use crate::pulse::{is_forbidden_hostname, is_forbidden_ip, PULSE_RESET_FRESH_WINDOW_SECS};
 
 /// 匿名只读全局 Reset 实时推送通道（CF Durable Object WebSocket Hibernation）。
 pub use crate::constants::BUILTIN_PULSE_STREAM_URL;
@@ -65,12 +66,7 @@ pub fn validate_stream_url_with_opts(raw: &str, allow_loopback: bool) -> Result<
     if parsed.scheme() != "wss" {
         return Err("Remote pulse stream must use wss://.".to_string());
     }
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host.ends_with(".home.arpa")
-    {
+    if is_forbidden_hostname(&host) {
         return Err("Local/internal hostnames are blocked for pulse stream.".to_string());
     }
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
@@ -297,9 +293,12 @@ pub async fn run_pulse_stream_once(
         }
     }
 
+    let mut ws_cfg = WebSocketConfig::default();
+    ws_cfg.max_message_size = Some(16 * 1024);
+    ws_cfg.max_frame_size = Some(16 * 1024);
     let (ws_stream, _) = tokio::time::timeout(
         Duration::from_secs(15),
-        tokio_tungstenite::connect_async(&safe_url),
+        tokio_tungstenite::connect_async_with_config(&safe_url, Some(ws_cfg), false),
     )
     .await
     .map_err(|_| "pulse stream connect timeout".to_string())?

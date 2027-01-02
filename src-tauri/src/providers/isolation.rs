@@ -138,7 +138,17 @@ fn check_forbidden_normalized_path(normalized: &str, check_exact_target: bool) -
         if check_exact_target && normalized == norm_home {
             return Err("Isolation directory cannot be the user home directory".to_string());
         }
-        for sub in [".claude", ".codex", ".gemini", ".config", ".local/share"] {
+        for sub in [
+            ".claude",
+            ".codex",
+            ".gemini",
+            ".config",
+            ".local/share",
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            "library/keychains",
+        ] {
             let host_cli_dir = format!("{norm_home}/{sub}");
             if normalized == host_cli_dir || normalized.starts_with(&format!("{host_cli_dir}/")) {
                 return Err(
@@ -315,8 +325,23 @@ pub fn cleanup_internal_account_dirs(
             continue;
         };
         let path = PathBuf::from(candidate);
-        if path.starts_with(base) && path != *base && path.exists() {
-            let _ = std::fs::remove_dir_all(path);
+        if path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        if let (Ok(canon_base), Ok(canon_target)) = (std::fs::canonicalize(base), std::fs::canonicalize(&path)) {
+            if canon_target.starts_with(&canon_base) && canon_target != canon_base {
+                let _ = std::fs::remove_dir_all(canon_target);
+            }
         }
     }
 }

@@ -147,6 +147,8 @@ impl DesktopEngine {
         let templates = self.db.list_templates()?;
         let pulses = self.db.list_pulses()?;
         let logs = self.db.list_logs(500)?;
+        let cutoff_7d = (Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+        let log_summary_7d = self.db.log_summary_7d(&cutoff_7d).ok();
         let log_file_path = self
             .db
             .log_file_path()
@@ -204,6 +206,7 @@ impl DesktopEngine {
             templates,
             pulses,
             logs,
+            log_summary_7d,
             log_file_path,
             last_pulse_sync_at,
             last_pulse_status,
@@ -211,10 +214,10 @@ impl DesktopEngine {
     }
 
     pub async fn run_scheduler_tick(&self, app: &AppHandle) -> Result<(), String> {
+        let settings = self.db.get_settings()?;
         let accounts = self.db.list_accounts()?;
         for acc in accounts {
             let _guard = self.lock_account(&acc.id).await;
-            let settings = self.db.get_settings()?;
             let Some(latest) = self
                 .db
                 .list_accounts()?

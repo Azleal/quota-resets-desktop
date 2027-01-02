@@ -104,7 +104,7 @@ fn ensure_agy_profile_initialized(app_data_dir: &Path, sandbox_dir: &Path) -> Re
             if let Some(obj) = val.as_object_mut() {
                 let mut dirty = false;
                 if !obj.contains_key("allowNonWorkspaceAccess") {
-                    obj.insert("allowNonWorkspaceAccess".to_string(), Value::Bool(true));
+                    obj.insert("allowNonWorkspaceAccess".to_string(), Value::Bool(false));
                     dirty = true;
                 }
                 if !obj.contains_key("model") {
@@ -133,7 +133,7 @@ fn ensure_agy_profile_initialized(app_data_dir: &Path, sandbox_dir: &Path) -> Re
         }
     } else {
         let initial = serde_json::json!({
-            "allowNonWorkspaceAccess": true,
+            "allowNonWorkspaceAccess": false,
             "model": "Gemini 4 Hydrogen (Low)",
             "trustedWorkspaces": [ws_str],
         });

@@ -299,6 +299,14 @@ pub struct AuditLogEntry {
     pub duration_ms: Option<i64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSummary7d {
+    pub warmups: u64,
+    pub blocks: u64,
+    pub probes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSnapshot {
@@ -307,6 +315,8 @@ pub struct DashboardSnapshot {
     pub templates: Vec<StrategyTemplateRecord>,
     pub pulses: Vec<PulseProviderState>,
     pub logs: Vec<AuditLogEntry>,
+    #[serde(default)]
+    pub log_summary_7d: Option<LogSummary7d>,
     pub log_file_path: Option<String>,
     pub last_pulse_sync_at: Option<String>,
     pub last_pulse_status: Option<String>,

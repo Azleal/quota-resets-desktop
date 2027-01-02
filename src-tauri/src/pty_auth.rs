@@ -40,7 +40,7 @@ struct AuthPtySession {
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    pid: Option<u32>,
+    pid: Mutex<Option<u32>>,
     exit_signal: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -173,7 +173,7 @@ impl AuthPtyManager {
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
             killer: Mutex::new(killer),
-            pid: child_pid,
+            pid: Mutex::new(child_pid),
             exit_signal: Arc::clone(&exit_signal),
         });
 
@@ -233,6 +233,12 @@ impl AuthPtyManager {
             }
             if exit_code.is_none() {
                 let _ = child.kill();
+            }
+            // 先清空 PID 再调用 wait()，消除 close_session/close_all 对已回收复用 PID 发送 SIGKILL 的竞态
+            if let Ok(mut pid_guard) = session.pid.lock() {
+                *pid_guard = None;
+            }
+            if exit_code.is_none() {
                 exit_code = child.wait().ok().map(|s| s.exit_code() as i32);
             }
             {
@@ -322,7 +328,8 @@ impl AuthPtyManager {
             map.remove(account_id)
         };
         if let Some(session) = removed {
-            kill_process_tree(session.pid);
+            let live_pid = session.pid.lock().ok().and_then(|mut g| g.take());
+            kill_process_tree(live_pid);
             if let Ok(mut killer) = session.killer.lock() {
                 let _ = killer.kill();
             }
@@ -344,7 +351,8 @@ impl AuthPtyManager {
             map.drain().map(|(_, s)| s).collect()
         };
         for session in drained {
-            kill_process_tree(session.pid);
+            let live_pid = session.pid.lock().ok().and_then(|mut g| g.take());
+            kill_process_tree(live_pid);
             if let Ok(mut killer) = session.killer.lock() {
                 let _ = killer.kill();
             }

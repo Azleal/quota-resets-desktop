@@ -1,20 +1,29 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use rusqlite::{params, Connection};
 
-use crate::models::AuditLogEntry;
+use crate::models::{AuditLogEntry, LogSummary7d};
+
+fn open_private_file(opts: &mut OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
 
 pub fn append_entry(path: &Path, entry: &AuditLogEntry) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create audit log dir: {e}"))?;
     }
     let line = serde_json::to_string(entry).map_err(|e| format!("serialize audit log: {e}"))?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    let mut file = open_private_file(&mut opts, path)
         .map_err(|e| format!("open audit log file: {e}"))?;
     writeln!(file, "{line}").map_err(|e| format!("write audit log file: {e}"))?;
     Ok(())
@@ -49,13 +58,11 @@ pub fn write_all_entries(path: &Path, entries: &[AuditLogEntry]) -> Result<(), S
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create audit log dir: {e}"))?;
     }
-    let tmp = path.with_extension("jsonl.tmp");
+    let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
     {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp)
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        let mut file = open_private_file(&mut opts, &tmp)
             .map_err(|e| format!("create temp audit log file: {e}"))?;
         for entry in entries {
             let line = serde_json::to_string(entry).map_err(|e| format!("serialize log: {e}"))?;
@@ -216,14 +223,37 @@ pub fn list_balanced_logs(conn: &Connection, limit: usize) -> Result<Vec<AuditLo
     Ok(out)
 }
 
+pub fn compute_log_summary_7d(conn: &Connection, cutoff_iso: &str) -> Result<LogSummary7d, String> {
+    let (warmups, blocks, probes): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT
+               COALESCE(SUM(CASE WHEN outcome = 'ok' AND action IN ('warmup_sent', 'manual_trigger', 'circuit_auto_recovered') THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN outcome IN ('error', 'warn') THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN action IN ('probe', 'pulse_probe') THEN 1 ELSE 0 END), 0)
+             FROM audit_logs
+             WHERE created_at >= ?1",
+            params![cutoff_iso],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| format!("compute 7d log summary: {e}"))?;
+    Ok(LogSummary7d {
+        warmups: warmups.max(0) as u64,
+        blocks: blocks.max(0) as u64,
+        probes: probes.max(0) as u64,
+    })
+}
+
 pub fn clear_logs(conn: &mut Connection, log_path: Option<&Path>, scope: &str) -> Result<usize, String> {
     let tx = conn.transaction().map_err(|e| format!("clear logs tx: {e}"))?;
     let deleted = match scope {
         "probe" => tx.execute("DELETE FROM audit_logs WHERE action = 'probe'", []),
         "operations" => tx.execute("DELETE FROM audit_logs WHERE action != 'probe'", []),
-        _ => tx.execute("DELETE FROM audit_logs", []),
+        "all" => tx.execute("DELETE FROM audit_logs", []),
+        other => return Err(format!("Unknown log clear scope: {other}")),
     }
     .map_err(|e| format!("clear logs: {e}"))?;
+    // 仅在数据库事务提交成功后再覆盖本地 JSONL 文件，避免事务回滚导致双端不一致
+    tx.commit().map_err(|e| format!("commit clear logs: {e}"))?;
     if let Some(lp) = log_path {
         if scope == "all" {
             write_all_entries(lp, &[])?;
@@ -234,12 +264,11 @@ pub fn clear_logs(conn: &mut Connection, log_path: Option<&Path>, scope: &str) -
                 .filter(|e| match scope {
                     "probe" => e.action != "probe",
                     "operations" => e.action == "probe",
-                    _ => false,
+                    _ => true,
                 })
                 .collect();
             write_all_entries(lp, &kept)?;
         }
     }
-    tx.commit().map_err(|e| format!("commit clear logs: {e}"))?;
     Ok(deleted)
 }

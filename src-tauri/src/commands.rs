@@ -379,6 +379,12 @@ pub fn update_settings(
     if !settings.webhook_url.trim().is_empty() {
         settings.webhook_url = validate_feed_url(&settings.webhook_url)?;
     }
+    if settings.quiet_hours_enabled
+        && (crate::scheduler::parse_hhmm(&settings.quiet_hours_start).is_none()
+            || crate::scheduler::parse_hhmm(&settings.quiet_hours_end).is_none())
+    {
+        return Err("免打扰时段格式无效，请使用 00:00–23:59 (HH:MM)".to_string());
+    }
     settings.probe_interval_seconds = settings.probe_interval_seconds.clamp(30, 3600);
     engine.db.save_settings(&settings)?;
     refresh_tray_menu(&app, &engine);

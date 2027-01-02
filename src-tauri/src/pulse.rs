@@ -123,14 +123,7 @@ pub fn validate_feed_url_with_opts(raw: &str, allow_loopback: bool) -> Result<St
     if parsed.scheme() != "https" {
         return Err("Remote URLs must use https://.".to_string());
     }
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host == "localhost.localdomain"
-        || host.ends_with(".localhost.localdomain")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host.ends_with(".home.arpa")
-    {
+    if is_forbidden_hostname(&host) {
         return Err("Local/internal hostnames are blocked.".to_string());
     }
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
@@ -139,6 +132,17 @@ pub fn validate_feed_url_with_opts(raw: &str, allow_loopback: bool) -> Result<St
         }
     }
     Ok(parsed.to_string())
+}
+
+pub fn is_forbidden_hostname(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h == "localhost.localdomain"
+        || h.ends_with(".localhost.localdomain")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+        || h.ends_with(".home.arpa")
 }
 
 /// 校检 URL 与解析后的远端 IP，并构造强制禁重定向且绑定已校验 SocketAddr 的 HTTP 客户端（消除 DNS Rebinding TOCTOU 与 302 跳转 SSRF）。

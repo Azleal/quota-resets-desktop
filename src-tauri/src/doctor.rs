@@ -3,12 +3,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::cli_runner::resolve_cli_program;
-use crate::constants::APP_USER_AGENT;
-use crate::constants::WEBSITE_BASE_URL;
+use crate::constants::{APP_USER_AGENT, GITHUB_LATEST_MANIFEST_URL, WEBSITE_BASE_URL};
 use crate::engine::DesktopEngine;
-
-const GITHUB_LATEST_MANIFEST_URL: &str =
-    "https://github.com/Azleal/quota-resets-desktop/releases/latest/download/latest.json";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,8 +87,24 @@ pub async fn run_environment_doctor(engine: &DesktopEngine) -> Vec<DoctorCheckIt
         });
     }
 
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        let target = attempt.url();
+        let host = target.host_str().unwrap_or_default().to_ascii_lowercase();
+        let allowed_host = matches!(
+            host.as_str(),
+            "quota-resets.com" | "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+        );
+        if target.scheme() == "https" && allowed_host {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    });
     let doctor_client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(redirect_policy)
         .timeout(Duration::from_secs(6))
         .build()
         .unwrap_or_else(|_| engine.http.clone());

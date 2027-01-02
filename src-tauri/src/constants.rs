@@ -7,6 +7,8 @@ pub const GITHUB_HOST: &str = "github.com";
 pub const GITHUB_RELEASES_PATH: &str = "/Azleal/quota-resets-desktop/releases";
 pub const GITHUB_ISSUES_PATH: &str = "/Azleal/quota-resets-desktop/issues";
 pub const GITHUB_ISSUES_URL: &str = "https://github.com/Azleal/quota-resets-desktop/issues";
+pub const GITHUB_LATEST_MANIFEST_URL: &str =
+    "https://github.com/Azleal/quota-resets-desktop/releases/latest/download/latest.json";
 
 pub const BUILTIN_PULSE_URL: &str = "https://quota-resets.com/api/v1/pulse.json";
 pub const BUILTIN_PULSE_STREAM_URL: &str = "wss://quota-resets.com/api/v1/pulse/stream";

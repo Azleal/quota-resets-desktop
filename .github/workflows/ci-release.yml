@@ -48,10 +48,11 @@ jobs:
           SKIP="false"
 
           if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == "refs/heads/main" ]]; then
-            # 同时兼容轻量 tag 与带注释 tag（^{} 解引用）
+            # 通过 gh api 检查同 commit SHA 是否已存在 v* tag（兼容轻量与带注释 tag，避免命令行泄露 token）
             MATCHED_TAG=$(
-              git ls-remote --tags "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" 'refs/tags/v*' \
-                | awk -v sha="$TARGET_SHA" '$1 == sha { print $2; exit }' || true
+              gh api "repos/${REPO}/tags?per_page=100" \
+                --jq ".[] | select(.name | startswith(\"v\")) | select(.commit.sha == \"${TARGET_SHA}\") | .name" \
+                | head -n 1 || true
             )
             if [[ -n "$MATCHED_TAG" ]]; then
               echo "Commit ${TARGET_SHA} already has release tag ${MATCHED_TAG}; skipping main branch CI."
@@ -119,10 +120,17 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Verify Release Version & Changelog Consistency
         shell: bash
+        env:
+          GH_REF: ${{ github.ref }}
+          GH_REF_NAME: ${{ github.ref_name }}
         run: |
           TAG_ARG=""
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG_ARG="${{ github.ref_name }}"
+          if [[ "$GH_REF" == refs/tags/v* ]]; then
+            if [[ ! "$GH_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid release tag format: $GH_REF_NAME"
+              exit 1
+            fi
+            TAG_ARG="$GH_REF_NAME"
           fi
           node scripts/check-release-version.mjs "$TAG_ARG"
 
@@ -223,29 +231,49 @@ jobs:
 
       - name: Resolve Release Tag & Generate Updater Manifest
         id: meta
+        env:
+          GH_EVENT_NAME: ${{ github.event_name }}
+          GH_REF: ${{ github.ref }}
+          GH_REF_NAME: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          TAG="${{ github.ref_name }}"
-          if [[ "${{ github.event_name }}" != "push" || "${{ github.ref }}" != refs/tags/v* ]]; then
+          TAG="$GH_REF_NAME"
+          if [[ "$GH_EVENT_NAME" != "push" || "$GH_REF" != refs/tags/v* ]]; then
             VER=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")
             TAG="v${VER}"
           fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $TAG"
+            exit 1
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          node scripts/generate-updater-manifest.mjs staged-bundles release-assets "${{ github.repository }}" "${TAG}" release-notes.md
+          node scripts/generate-updater-manifest.mjs staged-bundles release-assets "$GH_REPO" "$TAG" release-notes.md
 
       - name: Create or Update GitHub Release
+        id: rel
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_EVENT_NAME: ${{ github.event_name }}
+          GH_SHA: ${{ github.sha }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
+          TAG="$RELEASE_TAG"
           NOTES_ARGS=(--generate-notes)
           if [ -s release-notes.md ]; then
             NOTES_ARGS=(--notes-file release-notes.md)
           fi
           IS_DRAFT="false"
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.publish_release }}" != "true" ]]; then
+          if [[ "$GH_EVENT_NAME" == "workflow_dispatch" && "$INPUT_PUBLISH_RELEASE" != "true" ]]; then
             IS_DRAFT="true"
           fi
+          echo "is_draft=${IS_DRAFT}" >> "$GITHUB_OUTPUT"
           if gh release view "$TAG" >/dev/null 2>&1; then
+            EXISTING_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
+            if [[ "$EXISTING_DRAFT" == "false" && "$IS_DRAFT" == "true" ]]; then
+              echo "::error::Refusing to downgrade already-published release ${TAG} to draft."
+              exit 1
+            fi
             gh release upload "$TAG" release-assets/* --clobber
             EDIT_ARGS=(--title "Quota Resets ${TAG}" --draft="$IS_DRAFT")
             if [ -s release-notes.md ]; then
@@ -257,7 +285,7 @@ jobs:
             if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
               CREATE_ARGS+=(--verify-tag)
             else
-              CREATE_ARGS+=(--target "${{ github.sha }}")
+              CREATE_ARGS+=(--target "$GH_SHA")
             fi
             if [[ "$IS_DRAFT" == "true" ]]; then
               CREATE_ARGS+=(--draft)
@@ -266,6 +294,7 @@ jobs:
           fi
 
       - name: Notify Website to Sync Release & Broadcast
+        if: steps.rel.outputs.is_draft != 'true'
         continue-on-error: true
         env:
           ADMIN_INGEST_TOKEN: ${{ secrets.ADMIN_INGEST_TOKEN }}

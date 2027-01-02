@@ -3,7 +3,7 @@ use rusqlite::params;
 
 use crate::audit_file;
 use crate::db::{AuditLogRecord, DbHandle};
-use crate::models::AuditLogEntry;
+use crate::models::{AuditLogEntry, LogSummary7d};
 
 impl DbHandle {
     pub fn append_log_record(&self, rec: &AuditLogRecord<'_>) -> Result<(), String> {
@@ -68,6 +68,11 @@ impl DbHandle {
     pub fn list_logs(&self, limit: usize) -> Result<Vec<AuditLogEntry>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         audit_file::list_balanced_logs(&conn, limit)
+    }
+
+    pub fn log_summary_7d(&self, cutoff_iso: &str) -> Result<LogSummary7d, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        audit_file::compute_log_summary_7d(&conn, cutoff_iso)
     }
 
     pub fn clear_audit_logs(&self, scope: &str) -> Result<usize, String> {
