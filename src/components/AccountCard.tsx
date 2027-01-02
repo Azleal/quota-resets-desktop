@@ -109,6 +109,7 @@ export function AccountCard({
   const t = MESSAGES[locale];
   const meta = PROVIDER_META_MAP[account.providerId];
   const accent = theme === "light" ? meta.accentLight : meta.accentDark;
+  const glowColor = account.providerId === "codex" ? "#10b981" : accent;
   const isBusy = busyAction !== null;
   const [editingAlias, setEditingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState(account.alias);
@@ -213,7 +214,10 @@ export function AccountCard({
   return (
     <article
       className={`account-card ${selectionMode ? "selectable" : ""} ${selected ? "selected" : ""}`}
-      style={{ ["--card-accent" as string]: accent }}
+      style={{
+        ["--card-accent" as string]: accent,
+        ["--card-glow" as string]: glowColor,
+      }}
       role={selectionMode ? "checkbox" : undefined}
       aria-checked={selectionMode ? selected : undefined}
       tabIndex={selectionMode ? 0 : undefined}
@@ -236,6 +240,7 @@ export function AccountCard({
           : undefined
       }
     >
+      <span className="card-glow" aria-hidden="true" />
       <header className="card-head">
         <div className="card-identity">
           {selectionMode ? (

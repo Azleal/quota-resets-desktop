@@ -187,7 +187,48 @@ export function App({ api = desktopApi }: AppProps) {
       typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("zh")
         ? "zh"
         : "en";
-    return <div className="loading-screen">{toast ?? MESSAGES[initialLocale].loadingDashboard}</div>;
+    return (
+      <div
+        className="loading-screen desktop-shell"
+        aria-busy="true"
+        aria-label={toast ?? MESSAGES[initialLocale].loadingDashboard}
+      >
+        <div className="ambient-backdrop" aria-hidden="true" />
+        <aside className="sidebar skeleton-sidebar" aria-hidden="true">
+          <div className="skeleton skeleton-brand" />
+          <div className="skeleton-nav-list">
+            {Array.from({ length: 5 }, (_, idx) => (
+              <div key={idx} className="skeleton skeleton-nav-item" />
+            ))}
+          </div>
+        </aside>
+        <main className="main-pane">
+          <div className="page-wrap">
+            <div className="page-head">
+              <div className="skeleton skeleton-title" />
+              <div className="skeleton skeleton-btn-pair" />
+            </div>
+            <div className="overview-toolbar">
+              <div className="skeleton skeleton-tabs" />
+            </div>
+            <div className="accounts-stack">
+              {Array.from({ length: 3 }, (_, idx) => (
+                <div key={idx} className="account-card skeleton-account-card">
+                  <div className="skeleton skeleton-card-head" />
+                  <div className="skeleton skeleton-quota-row" />
+                  <div className="skeleton skeleton-quota-row short" />
+                </div>
+              ))}
+            </div>
+            {toast ? (
+              <div className="toast-banner toast-floating" role="status">
+                <span>{toast}</span>
+              </div>
+            ) : null}
+          </div>
+        </main>
+      </div>
+    );
   }
 
   const locale = snapshot.settings.locale;
@@ -319,6 +360,7 @@ export function App({ api = desktopApi }: AppProps) {
       data-theme={snapshot.settings.theme}
       data-floating-tooltips="true"
     >
+      <div className="ambient-backdrop" aria-hidden="true" />
       <Sidebar
         activeTab={tab}
         onSelectTab={setTab}

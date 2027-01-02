@@ -68,7 +68,14 @@ export function Sidebar({
     >
       <div className="sidebar-brand">
         <div className="sidebar-brand-left">
-          <span className="brand-dot" aria-hidden="true" />
+          <img
+            src="/app-icon.png"
+            alt=""
+            width={26}
+            height={26}
+            className="brand-icon"
+            aria-hidden="true"
+          />
           {!collapsed ? (
             <div className="brand-text">
               <div className="brand-title-row">
@@ -157,10 +164,10 @@ export function Sidebar({
       </nav>
 
       <div className="sidebar-foot">
-        <div className="sidebar-toggles">
+        <div className={collapsed ? "sidebar-toggles is-collapsed" : "sidebar-toggles"}>
           <button
             type="button"
-            className="pill-btn compact"
+            className="ghost-btn"
             data-tooltip={collapsed ? (locale === "zh" ? "切换语言" : "Switch language") : undefined}
             data-tooltip-align="left"
             onClick={onToggleLocale}
@@ -168,7 +175,7 @@ export function Sidebar({
             {locale === "zh" ? "EN" : "中"}
           </button>
           {!collapsed ? (
-            <button type="button" className="pill-btn compact" onClick={onToggleTheme}>
+            <button type="button" className="ghost-btn" onClick={onToggleTheme}>
               {theme === "light" ? (locale === "zh" ? "深色" : "Dark") : locale === "zh" ? "浅色" : "Light"}
             </button>
           ) : null}
