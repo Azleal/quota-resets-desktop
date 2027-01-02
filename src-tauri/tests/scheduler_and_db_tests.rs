@@ -164,18 +164,14 @@ fn db_templates_log_hydration_gaps_wildcard_locks_and_probe_recovery_work() {
     acc.isolation_dir = tmp.path().join("iso-wild").to_string_lossy().into_owned();
     acc.next_reset_at = Some((now - Duration::minutes(5)).to_rfc3339());
     db.upsert_account(&acc).unwrap();
-    db.record_probe_result(
-        "acc_wild%1",
-        false,
-        Some(80.0),
-        None,
-        None,
-        true,
-        &now.to_rfc3339(),
-        None,
-        None,
-        &[],
-    )
+    let now_str = now.to_rfc3339();
+    db.record_probe_result(&quota_resets_desktop_lib::db_accounts::ProbeResultRecord {
+        account_id: "acc_wild%1",
+        remaining_percent: Some(80.0),
+        session_healthy: true,
+        probed_at: &now_str,
+        ..Default::default()
+    })
     .unwrap();
     let after_probe = db.list_accounts().unwrap().into_iter().find(|a| a.id == "acc_wild%1").unwrap();
     assert_eq!(after_probe.next_reset_at, None);
@@ -201,18 +197,18 @@ fn db_templates_log_hydration_gaps_wildcard_locks_and_probe_recovery_work() {
         }),
         weekly: None,
     };
-    db.record_probe_result(
-        "acc_wild%1",
-        false,
-        Some(100.0),
-        None,
-        Some(&(now + Duration::minutes(43_200)).to_rfc3339()),
-        true,
-        &now.to_rfc3339(),
-        None,
-        Some("ChatGPT Free"),
-        &[unstarted_30d_group],
-    )
+    let reset_30d_str = (now + Duration::minutes(43_200)).to_rfc3339();
+    let now_str2 = now.to_rfc3339();
+    db.record_probe_result(&quota_resets_desktop_lib::db_accounts::ProbeResultRecord {
+        account_id: "acc_wild%1",
+        remaining_percent: Some(100.0),
+        next_reset_at: Some(&reset_30d_str),
+        session_healthy: true,
+        probed_at: &now_str2,
+        plan_tier: Some("ChatGPT Free"),
+        quota_groups: &[unstarted_30d_group],
+        ..Default::default()
+    })
     .unwrap();
     let stored_free = db.list_accounts().unwrap().into_iter().find(|a| a.id == "acc_wild%1").unwrap();
     assert_eq!(stored_free.window_duration_minutes, 43_200);

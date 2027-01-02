@@ -347,7 +347,7 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
         .and_then(extract_codex_window_duration_mins)
         .unwrap_or(10_080);
     let now = Utc::now();
-    parse_codex_payload_with_now(
+    build_codex_snapshot_from_input(CodexSnapshotInput {
         primary_rem,
         secondary_rem,
         next_reset_at,
@@ -357,32 +357,23 @@ pub fn parse_codex_rate_limits_ndjson(stdout: &str) -> ProbeOutcome {
         account_email,
         plan_tier,
         now,
-    )
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_codex_snapshot_at(
-    primary_rem: Option<f64>,
-    secondary_rem: Option<f64>,
-    next_reset_at: Option<String>,
-    secondary_reset_at: Option<String>,
-    primary_window_mins: u32,
-    secondary_window_mins: u32,
-    account_email: Option<String>,
-    plan_tier: Option<String>,
-    now: DateTime<Utc>,
-) -> ProbeOutcome {
-    parse_codex_payload_with_now(
-        primary_rem,
-        secondary_rem,
-        next_reset_at,
-        secondary_reset_at,
-        primary_window_mins,
-        secondary_window_mins,
-        account_email,
-        plan_tier,
-        now,
-    )
+pub struct CodexSnapshotInput {
+    pub primary_rem: Option<f64>,
+    pub secondary_rem: Option<f64>,
+    pub next_reset_at: Option<String>,
+    pub secondary_reset_at: Option<String>,
+    pub primary_window_mins: u32,
+    pub secondary_window_mins: u32,
+    pub account_email: Option<String>,
+    pub plan_tier: Option<String>,
+    pub now: DateTime<Utc>,
+}
+
+pub fn build_codex_snapshot_at(input: CodexSnapshotInput) -> ProbeOutcome {
+    build_codex_snapshot_from_input(input)
 }
 
 /// 判断 Codex 主限流池是否处于未开窗状态：
@@ -415,18 +406,18 @@ fn format_window_summary_label(mins: u32) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn parse_codex_payload_with_now(
-    primary_rem: Option<f64>,
-    secondary_rem: Option<f64>,
-    next_reset_at: Option<String>,
-    secondary_reset_at: Option<String>,
-    primary_window_mins: u32,
-    secondary_window_mins: u32,
-    account_email: Option<String>,
-    plan_tier: Option<String>,
-    now: DateTime<Utc>,
-) -> ProbeOutcome {
+fn build_codex_snapshot_from_input(input: CodexSnapshotInput) -> ProbeOutcome {
+    let CodexSnapshotInput {
+        primary_rem,
+        secondary_rem,
+        next_reset_at,
+        secondary_reset_at,
+        primary_window_mins,
+        secondary_window_mins,
+        account_email,
+        plan_tier,
+        now,
+    } = input;
     let weekly_depleted = secondary_rem.is_some_and(|w| w < WEEKLY_EXHAUSTED_PCT);
     let primary_depleted = primary_rem.is_some_and(|p| p < FIVE_HOUR_EXHAUSTED_PCT);
     let exhausted = primary_depleted || weekly_depleted;

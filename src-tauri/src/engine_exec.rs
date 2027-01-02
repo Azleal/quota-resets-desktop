@@ -89,20 +89,19 @@ impl DesktopEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn handle_retryable_failure(
-        &self,
-        app: Option<&AppHandle>,
-        acc: &AccountProfile,
-        scope_key: &str,
-        group_label: Option<&str>,
-        window_key: &str,
-        pending_reason: &str,
-        logged_prompt: &str,
-        detail: &str,
-        elapsed_ms: i64,
-        settings: &AppSettings,
-    ) {
+    fn handle_retryable_failure(&self, ctx: RetryableFailureCtx<'_>) {
+        let RetryableFailureCtx {
+            app,
+            acc,
+            scope_key,
+            group_label,
+            window_key,
+            pending_reason,
+            logged_prompt,
+            detail,
+            elapsed_ms,
+            settings,
+        } = ctx;
         let _ = self.db.delete_idempotency_lock(window_key);
         let now = Utc::now();
         let prev = self.db.get_backoff_state(&acc.id, scope_key).ok().flatten();
@@ -436,37 +435,50 @@ impl DesktopEngine {
                         Err(detail)
                     }
                     FailureClass::SelfHealable | FailureClass::Retryable => {
-                        self.handle_retryable_failure(
+                        self.handle_retryable_failure(RetryableFailureCtx {
                             app,
                             acc,
-                            &scope_key,
+                            scope_key: &scope_key,
                             group_label,
                             window_key,
-                            reason,
-                            &logged_prompt,
-                            &detail,
+                            pending_reason: reason,
+                            logged_prompt: &logged_prompt,
+                            detail: &detail,
                             elapsed_ms,
-                            &settings,
-                        );
+                            settings: &settings,
+                        });
                         Err(detail)
                     }
                 }
             }
             Err(err) => {
-                self.handle_retryable_failure(
+                self.handle_retryable_failure(RetryableFailureCtx {
                     app,
                     acc,
-                    &scope_key,
+                    scope_key: &scope_key,
                     group_label,
                     window_key,
-                    reason,
-                    &logged_prompt,
-                    &err,
+                    pending_reason: reason,
+                    logged_prompt: &logged_prompt,
+                    detail: &err,
                     elapsed_ms,
-                    &settings,
-                );
+                    settings: &settings,
+                });
                 Err(err)
             }
         }
     }
+}
+
+struct RetryableFailureCtx<'a> {
+    app: Option<&'a AppHandle>,
+    acc: &'a AccountProfile,
+    scope_key: &'a str,
+    group_label: Option<&'a str>,
+    window_key: &'a str,
+    pending_reason: &'a str,
+    logged_prompt: &'a str,
+    detail: &'a str,
+    elapsed_ms: i64,
+    settings: &'a AppSettings,
 }

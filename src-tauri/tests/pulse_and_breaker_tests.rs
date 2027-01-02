@@ -234,18 +234,16 @@ async fn circuit_breaker_isolation_swap_and_auth_streak_recovery_behave_safely()
     // Active window preserves real start timestamp unless within 30s of expiry
     let future_reset = Utc::now() + Duration::hours(4);
     let expected_start = future_reset - Duration::minutes(300);
-    db.record_probe_result(
-        "claude-test",
-        false,
-        Some(80.0),
-        None,
-        Some(&future_reset.to_rfc3339()),
-        true,
-        &Utc::now().to_rfc3339(),
-        None,
-        None,
-        &[],
-    )
+    let probed_at_str = Utc::now().to_rfc3339();
+    let future_reset_str = future_reset.to_rfc3339();
+    db.record_probe_result(&quota_resets_desktop_lib::db_accounts::ProbeResultRecord {
+        account_id: "claude-test",
+        remaining_percent: Some(80.0),
+        next_reset_at: Some(&future_reset_str),
+        session_healthy: true,
+        probed_at: &probed_at_str,
+        ..Default::default()
+    })
     .unwrap();
     let probed = db.list_accounts().unwrap().into_iter().find(|a| a.id == "claude-test").unwrap();
     let (resolved_start, _) = resolve_warmup_window_timestamps(&probed, Utc::now());
@@ -268,18 +266,16 @@ async fn circuit_breaker_isolation_swap_and_auth_streak_recovery_behave_safely()
     future_acc.window_started_at = Some((Utc::now() + Duration::days(3)).to_rfc3339());
     db.upsert_account(&future_acc).unwrap();
     let valid_next = Utc::now() + Duration::hours(3);
-    db.record_probe_result(
-        "future-start-acc",
-        false,
-        Some(70.0),
-        None,
-        Some(&valid_next.to_rfc3339()),
-        true,
-        &Utc::now().to_rfc3339(),
-        None,
-        None,
-        &[],
-    )
+    let valid_next_str = valid_next.to_rfc3339();
+    let probed_at_fut = Utc::now().to_rfc3339();
+    db.record_probe_result(&quota_resets_desktop_lib::db_accounts::ProbeResultRecord {
+        account_id: "future-start-acc",
+        remaining_percent: Some(70.0),
+        next_reset_at: Some(&valid_next_str),
+        session_healthy: true,
+        probed_at: &probed_at_fut,
+        ..Default::default()
+    })
     .unwrap();
     let healed = db.list_accounts().unwrap().into_iter().find(|a| a.id == "future-start-acc").unwrap();
     let healed_start = chrono::DateTime::parse_from_rfc3339(healed.window_started_at.as_deref().unwrap())

@@ -196,20 +196,33 @@ pub fn set_accounts_paused(
     Ok(updated)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn record_probe_result(
-    conn: &Connection,
-    account_id: &str,
-    exhausted: bool,
-    remaining_percent: Option<f64>,
-    weekly_remaining_percent: Option<f64>,
-    next_reset_at: Option<&str>,
-    session_healthy: bool,
-    probed_at: &str,
-    account_email: Option<&str>,
-    plan_tier: Option<&str>,
-    quota_groups: &[ModelQuotaGroup],
-) -> Result<bool, String> {
+#[derive(Debug, Clone, Default)]
+pub struct ProbeResultRecord<'a> {
+    pub account_id: &'a str,
+    pub exhausted: bool,
+    pub remaining_percent: Option<f64>,
+    pub weekly_remaining_percent: Option<f64>,
+    pub next_reset_at: Option<&'a str>,
+    pub session_healthy: bool,
+    pub probed_at: &'a str,
+    pub account_email: Option<&'a str>,
+    pub plan_tier: Option<&'a str>,
+    pub quota_groups: &'a [ModelQuotaGroup],
+}
+
+pub fn record_probe_result(conn: &Connection, rec: &ProbeResultRecord<'_>) -> Result<bool, String> {
+    let ProbeResultRecord {
+        account_id,
+        exhausted,
+        remaining_percent,
+        weekly_remaining_percent,
+        next_reset_at,
+        session_healthy,
+        probed_at,
+        account_email,
+        plan_tier,
+        quota_groups,
+    } = *rec;
     let groups_json = if quota_groups.is_empty() {
         None
     } else {

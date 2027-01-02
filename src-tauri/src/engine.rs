@@ -36,6 +36,13 @@ pub struct DesktopEngine {
 }
 
 /// 判定账号在常规轮询周期中是否应执行只读 `/usage` 探测（与是否允许发唤醒消息彻底解耦）。
+pub struct GroupWarmupEvalCtx<'a> {
+    pub prev_groups: &'a [ModelQuotaGroup],
+    pub quota_groups: &'a [ModelQuotaGroup],
+    pub now: chrono::DateTime<Utc>,
+    pub pulse_ctx: Option<&'a PulseResetContext>,
+}
+
 pub fn should_run_readonly_probe(
     acc: &AccountProfile,
     supports_auto_warmup: bool,
@@ -384,25 +391,29 @@ impl DesktopEngine {
             app,
             acc,
             settings,
-            prev_groups,
-            quota_groups,
-            now,
-            None,
+            GroupWarmupEvalCtx {
+                prev_groups,
+                quota_groups,
+                now,
+                pulse_ctx: None,
+            },
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn evaluate_and_run_group_warmups_with_origin(
         &self,
         app: Option<&AppHandle>,
         acc: &AccountProfile,
         settings: &AppSettings,
-        prev_groups: &[ModelQuotaGroup],
-        quota_groups: &[ModelQuotaGroup],
-        now: chrono::DateTime<Utc>,
-        pulse_ctx: Option<&PulseResetContext>,
+        eval: GroupWarmupEvalCtx<'_>,
     ) -> (bool, bool) {
+        let GroupWarmupEvalCtx {
+            prev_groups,
+            quota_groups,
+            now,
+            pulse_ctx,
+        } = eval;
         if acc.exhausted || !acc.session_healthy {
             return (false, false);
         }

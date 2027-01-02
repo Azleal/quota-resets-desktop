@@ -3,10 +3,10 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::db_accounts;
+use crate::db_accounts::{self, ProbeResultRecord};
 use crate::models::{
-    AccountProfile, AppSettings, ModelQuotaGroup, ProviderId, PulseProviderState,
-    StrategyTemplate, StrategyTemplateRecord, TokenUsage, TriggerMode,
+    AccountProfile, AppSettings, ProviderId, PulseProviderState, StrategyTemplate,
+    StrategyTemplateRecord, TokenUsage, TriggerMode,
 };
 use crate::pulse;
 use crate::templates;
@@ -471,34 +471,9 @@ impl DbHandle {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_probe_result(
-        &self,
-        account_id: &str,
-        exhausted: bool,
-        remaining_percent: Option<f64>,
-        weekly_remaining_percent: Option<f64>,
-        next_reset_at: Option<&str>,
-        session_healthy: bool,
-        probed_at: &str,
-        account_email: Option<&str>,
-        plan_tier: Option<&str>,
-        quota_groups: &[ModelQuotaGroup],
-    ) -> Result<bool, String> {
+    pub fn record_probe_result(&self, rec: &ProbeResultRecord<'_>) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db_accounts::record_probe_result(
-            &conn,
-            account_id,
-            exhausted,
-            remaining_percent,
-            weekly_remaining_percent,
-            next_reset_at,
-            session_healthy,
-            probed_at,
-            account_email,
-            plan_tier,
-            quota_groups,
-        )
+        db_accounts::record_probe_result(&conn, rec)
     }
 
     pub fn save_pulses(&self, pulses: &[PulseProviderState]) -> Result<(), String> {

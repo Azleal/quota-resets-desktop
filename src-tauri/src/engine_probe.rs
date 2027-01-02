@@ -267,18 +267,18 @@ impl DesktopEngine {
                     .filter(|raw| parse_rfc3339_utc(Some(raw)).map(|d| d > now).unwrap_or(false));
                 self.reset_auth_failure_streak(&acc.id);
                 self.clear_probe_failure(&acc.id);
-                let _ = self.db.record_probe_result(
-                    &acc.id,
-                    *exhausted,
-                    *remaining_percent,
-                    *weekly_remaining_percent,
-                    future_reset,
-                    true,
-                    &now_iso,
-                    account_email.as_deref(),
-                    plan_tier.as_deref(),
+                let _ = self.db.record_probe_result(&crate::db_accounts::ProbeResultRecord {
+                    account_id: &acc.id,
+                    exhausted: *exhausted,
+                    remaining_percent: *remaining_percent,
+                    weekly_remaining_percent: *weekly_remaining_percent,
+                    next_reset_at: future_reset,
+                    session_healthy: true,
+                    probed_at: &now_iso,
+                    account_email: account_email.as_deref(),
+                    plan_tier: plan_tier.as_deref(),
                     quota_groups,
-                );
+                });
                 self.notify_reset_schedule_changed();
                 if acc.circuit_broken && !*exhausted {
                     let remaining = self
@@ -306,18 +306,12 @@ impl DesktopEngine {
                 self.clear_probe_failure(&acc.id);
                 let invalidate = self.record_auth_failure_and_should_invalidate(acc);
                 if invalidate {
-                    let _ = self.db.record_probe_result(
-                        &acc.id,
-                        false,
-                        None,
-                        None,
-                        None,
-                        false,
-                        &now_iso,
-                        None,
-                        None,
-                        &[],
-                    );
+                    let _ = self.db.record_probe_result(&crate::db_accounts::ProbeResultRecord {
+                        account_id: &acc.id,
+                        session_healthy: false,
+                        probed_at: &now_iso,
+                        ..Default::default()
+                    });
                 }
                 let warn_msg;
                 let (log_outcome, log_msg): (&str, &str) = if invalidate {
@@ -339,18 +333,14 @@ impl DesktopEngine {
             ProbeOutcome::RateLimited(msg) => {
                 self.reset_auth_failure_streak(&acc.id);
                 self.clear_probe_failure(&acc.id);
-                let _ = self.db.record_probe_result(
-                    &acc.id,
-                    true,
-                    Some(0.0),
-                    None,
-                    None,
-                    true,
-                    &now_iso,
-                    None,
-                    None,
-                    &[],
-                );
+                let _ = self.db.record_probe_result(&crate::db_accounts::ProbeResultRecord {
+                    account_id: &acc.id,
+                    exhausted: true,
+                    remaining_percent: Some(0.0),
+                    session_healthy: true,
+                    probed_at: &now_iso,
+                    ..Default::default()
+                });
                 let _ = self.db.append_log_record(&AuditLogRecord {
                     account_id: Some(&acc.id),
                     provider_id: acc.provider_id,
@@ -448,10 +438,12 @@ impl DesktopEngine {
                 app,
                 &fresh,
                 &settings,
-                &prev_groups,
-                quota_groups,
-                now,
-                pulse_ctx,
+                crate::engine::GroupWarmupEvalCtx {
+                    prev_groups: &prev_groups,
+                    quota_groups,
+                    now,
+                    pulse_ctx,
+                },
             )
             .await
         } else {

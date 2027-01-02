@@ -235,18 +235,17 @@ async fn backoff_state_db_lifecycle_snapshot_and_breaker_reset_work() {
     assert!(db.has_due_half_open("agy-db", now + Duration::minutes(46)));
 
     // Regression (Finding #1): healthy /usage probe on account with partial group circuit-break MUST NOT wipe group backoff_state
-    db.record_probe_result(
-        "agy-db",
-        false,
-        Some(98.0),
-        Some(40.0),
-        Some(&(now + Duration::hours(4)).to_rfc3339()),
-        true,
-        &now.to_rfc3339(),
-        None,
-        None,
-        &[],
-    )
+    let next_4h_str = (now + Duration::hours(4)).to_rfc3339();
+    let now_str = now.to_rfc3339();
+    db.record_probe_result(&quota_resets_desktop_lib::db_accounts::ProbeResultRecord {
+        account_id: "agy-db",
+        remaining_percent: Some(98.0),
+        weekly_remaining_percent: Some(40.0),
+        next_reset_at: Some(&next_4h_str),
+        session_healthy: true,
+        probed_at: &now_str,
+        ..Default::default()
+    })
     .unwrap();
     let preserved = db.list_backoff_states_for_account("agy-db").unwrap();
     assert_eq!(preserved.len(), 1);
@@ -256,18 +255,14 @@ async fn backoff_state_db_lifecycle_snapshot_and_breaker_reset_work() {
     // Account-level auth/rate breaker recovery via record_probe_result DOES clear backoff_state
     db.record_circuit_break("agy-db", "仍处于官方限流中，已熔断等待下次 Reset", true, true)
         .unwrap();
-    db.record_probe_result(
-        "agy-db",
-        false,
-        Some(100.0),
-        Some(100.0),
-        None,
-        true,
-        &now.to_rfc3339(),
-        None,
-        None,
-        &[],
-    )
+    db.record_probe_result(&quota_resets_desktop_lib::db_accounts::ProbeResultRecord {
+        account_id: "agy-db",
+        remaining_percent: Some(100.0),
+        weekly_remaining_percent: Some(100.0),
+        session_healthy: true,
+        probed_at: &now_str,
+        ..Default::default()
+    })
     .unwrap();
     assert!(db.list_backoff_states_for_account("agy-db").unwrap().is_empty());
 
