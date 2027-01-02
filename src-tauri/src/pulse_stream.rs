@@ -81,22 +81,94 @@ pub fn validate_stream_url_with_opts(raw: &str, allow_loopback: bool) -> Result<
     Ok(parsed.to_string())
 }
 
-pub fn parse_pulse_stream_message(raw: &str) -> Option<PulseStreamResetEvent> {
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopReleaseEvent {
+    pub tag: String,
+    pub published_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PulseStreamEvent {
+    Reset(PulseStreamResetEvent),
+    DesktopRelease(DesktopReleaseEvent),
+}
+
+pub fn compute_release_check_jitter_secs(seed: u64) -> u64 {
+    seed % 31 // 0..=30s 随机抖动，防止发版瞬间惊群请求 GitHub latest.json
+}
+
+fn is_valid_release_tag(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.len() < 6 || trimmed.len() > 32 {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix('v') else {
+        return false;
+    };
+    let core = rest.split('-').next().unwrap_or("");
+    let mut parts = core.split('.');
+    let valid_core = matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(a), Some(b), Some(c), None)
+            if !a.is_empty()
+                && !b.is_empty()
+                && !c.is_empty()
+                && a.chars().all(|ch| ch.is_ascii_digit())
+                && b.chars().all(|ch| ch.is_ascii_digit())
+                && c.chars().all(|ch| ch.is_ascii_digit())
+    );
+    if !valid_core {
+        return false;
+    }
+    if let Some((_, pre)) = rest.split_once('-') {
+        return !pre.is_empty()
+            && pre
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-');
+    }
+    true
+}
+
+pub fn parse_pulse_stream_event(raw: &str) -> Option<PulseStreamEvent> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "pong" || trimmed.len() > 8192 {
         return None;
     }
-    let ev: PulseStreamResetEvent = serde_json::from_str(trimmed).ok()?;
-    if ev.kind != "reset" {
-        return None;
+    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let kind = value.get("type")?.as_str()?;
+    match kind {
+        "reset" => {
+            let ev: PulseStreamResetEvent = serde_json::from_value(value).ok()?;
+            let _ = ProviderId::from_str_id(&ev.provider_id)?;
+            let rid = ev.reset_id.trim();
+            if rid.is_empty() || rid.len() > 160 {
+                return None;
+            }
+            let _ = DateTime::parse_from_rfc3339(ev.announced_at.trim()).ok()?;
+            Some(PulseStreamEvent::Reset(ev))
+        }
+        "desktop_release" => {
+            let tag = value.get("tag")?.as_str()?.trim();
+            let published_at = value.get("publishedAt")?.as_str()?.trim();
+            if !is_valid_release_tag(tag) {
+                return None;
+            }
+            let _ = DateTime::parse_from_rfc3339(published_at).ok()?;
+            Some(PulseStreamEvent::DesktopRelease(DesktopReleaseEvent {
+                tag: tag.to_string(),
+                published_at: published_at.to_string(),
+            }))
+        }
+        _ => None,
     }
-    let _ = ProviderId::from_str_id(&ev.provider_id)?;
-    let rid = ev.reset_id.trim();
-    if rid.is_empty() || rid.len() > 160 {
-        return None;
+}
+
+pub fn parse_pulse_stream_message(raw: &str) -> Option<PulseStreamResetEvent> {
+    match parse_pulse_stream_event(raw) {
+        Some(PulseStreamEvent::Reset(ev)) => Some(ev),
+        _ => None,
     }
-    let _ = DateTime::parse_from_rfc3339(ev.announced_at.trim()).ok()?;
-    Some(ev)
 }
 
 impl DesktopEngine {
@@ -249,8 +321,24 @@ pub async fn run_pulse_stream_once(
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         last_activity = Instant::now();
-                        if let Some(ev) = parse_pulse_stream_message(&text) {
-                            let _ = engine.apply_stream_reset_event(app, &ev, Utc::now()).await;
+                        if let Some(stream_ev) = parse_pulse_stream_event(&text) {
+                            match stream_ev {
+                                PulseStreamEvent::Reset(ev) => {
+                                    let _ = engine.apply_stream_reset_event(app, &ev, Utc::now()).await;
+                                }
+                                PulseStreamEvent::DesktopRelease(rel) => {
+                                    if let Some(handle) = app {
+                                        let h_clone = handle.clone();
+                                        let tag = rel.tag;
+                                        let delay_secs = compute_release_check_jitter_secs(next_jitter_seed());
+                                        // 仅作敲门信号：随机抖动后通知前端绕过冷却去官方 latest.json 验签检查
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+                                            let _ = h_clone.emit("desktop-release-available", tag);
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                     Some(Ok(Message::Pong(_))) | Some(Ok(Message::Ping(_))) => {

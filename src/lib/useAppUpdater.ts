@@ -11,8 +11,8 @@ import {
 
 const DEFAULT_INITIAL_DELAY_MS = 1500;
 const DEFAULT_RETRY_DELAYS_MS = [30_000, 120_000] as const;
-const DEFAULT_PERIODIC_INTERVAL_MS = 4 * 60 * 60 * 1000;
-const DEFAULT_FOCUS_COOLDOWN_MS = 30 * 60 * 1000;
+const DEFAULT_PERIODIC_INTERVAL_MS = 2 * 60 * 60 * 1000;
+const DEFAULT_FOCUS_COOLDOWN_MS = 10 * 60 * 1000;
 
 export interface UseAppUpdaterOptions {
   enableAutoCheck?: boolean;
@@ -208,11 +208,30 @@ export function useAppUpdater(
     window.addEventListener("focus", handleResumeCheck);
     document.addEventListener("visibilitychange", handleResumeCheck);
 
+    // 收到服务端 WebSocket 新版本敲门信号后，绕过冷却立即静默触发一次官方 latest.json 验签检查
+    let unlistenRelease: (() => void) | undefined;
+    if (isTauriRuntime()) {
+      void listen("desktop-release-available", () => {
+        if (active) {
+          runSilentCheck();
+        }
+      })
+        .then((fn) => {
+          if (!active) {
+            fn();
+            return;
+          }
+          unlistenRelease = fn;
+        })
+        .catch(() => undefined);
+    }
+
     return () => {
       active = false;
       window.clearTimeout(initialTimer);
       window.clearInterval(periodicTimer);
       clearRetryTimer();
+      unlistenRelease?.();
       window.removeEventListener("focus", handleResumeCheck);
       document.removeEventListener("visibilitychange", handleResumeCheck);
     };

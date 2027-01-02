@@ -663,3 +663,45 @@ async fn exact_reset_timer_collects_waves_resolves_and_enforces_readonly_for_pau
     let logs = db.list_logs(10).unwrap();
     assert!(logs.iter().any(|l| l.action == "reset_timer"));
 }
+
+#[test]
+fn desktop_release_stream_event_parsing_and_jitter_guards() {
+    use quota_resets_desktop_lib::pulse_stream::{
+        compute_release_check_jitter_secs, parse_pulse_stream_event, parse_pulse_stream_message,
+        PulseStreamEvent,
+    };
+
+    let valid = r#"{"type":"desktop_release","tag":"v1.0.2","publishedAt":"2027-01-02T05:30:00.000Z"}"#;
+    match parse_pulse_stream_event(valid) {
+        Some(PulseStreamEvent::DesktopRelease(ev)) => {
+            assert_eq!(ev.tag, "v1.0.2");
+            assert_eq!(ev.published_at, "2027-01-02T05:30:00.000Z");
+        }
+        other => panic!("expected DesktopRelease, got {other:?}"),
+    }
+    // Backward compatibility: legacy reset-only parser must ignore desktop_release silently
+    assert!(parse_pulse_stream_message(valid).is_none());
+
+    // Pre-release semver allowed
+    let pre = r#"{"type":"desktop_release","tag":"v1.2.0-beta.1","publishedAt":"2027-01-02T05:30:00Z"}"#;
+    assert!(matches!(
+        parse_pulse_stream_event(pre),
+        Some(PulseStreamEvent::DesktopRelease(_))
+    ));
+
+    // Reject malformed tags, URLs, or invalid timestamps
+    for bad in [
+        r#"{"type":"desktop_release","tag":"1.0.2","publishedAt":"2027-01-02T05:30:00Z"}"#,
+        r#"{"type":"desktop_release","tag":"v1.0","publishedAt":"2027-01-02T05:30:00Z"}"#,
+        r#"{"type":"desktop_release","tag":"v1.0.2;rm","publishedAt":"2027-01-02T05:30:00Z"}"#,
+        r#"{"type":"desktop_release","tag":"v1.0.2","publishedAt":"not-a-date"}"#,
+        r#"{"type":"desktop_release","tag":"v1.0.2-this-prerelease-tag-is-far-too-long","publishedAt":"2027-01-02T05:30:00Z"}"#,
+    ] {
+        assert!(parse_pulse_stream_event(bad).is_none(), "should reject: {bad}");
+    }
+
+    for seed in [0_u64, 1, 30, 31, 999_999] {
+        let j = compute_release_check_jitter_secs(seed);
+        assert!(j <= 30, "jitter {j} out of 0..=30 bounds");
+    }
+}
