@@ -1,6 +1,7 @@
 pub mod agy;
 pub mod agy_parser;
 pub mod claude;
+pub mod claude_parser;
 pub mod codex;
 pub mod grok;
 pub mod isolation;
