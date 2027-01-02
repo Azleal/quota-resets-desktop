@@ -58,6 +58,22 @@ describe("Settings, Audit Logs, Accounts & App lifecycle", () => {
       );
     });
 
+    const autostartGroup = screen.getByRole("group", { name: "Launch at Login" });
+    await waitFor(() => {
+      expect(within(autostartGroup).getByRole("button", { name: "Off" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+    fireEvent.click(within(autostartGroup).getByRole("button", { name: "On" }));
+    await waitFor(() => {
+      expect(api.setAutostartEnabled).toHaveBeenCalledWith(true);
+      expect(within(autostartGroup).getByRole("button", { name: "On" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
     fireEvent.click(screen.getByRole("tab", { name: "About" }));
     expect(within(screen.getByRole("main")).getByText("Quota Resets")).toBeInTheDocument();
     expect(screen.getByText("v--")).toBeInTheDocument();

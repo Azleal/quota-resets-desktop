@@ -15,6 +15,8 @@ export interface NotificationsPageProps {
   onOpenReleases?: () => void;
   onOpenIssues?: (url: string) => void;
   onRunDoctor?: () => Promise<DoctorCheckItem[]>;
+  onGetAutostart?: () => Promise<boolean>;
+  onSetAutostart?: (enabled: boolean) => Promise<boolean>;
   onNotify?: (msg: string) => void;
   onCheckUpdate?: () => void;
   onOpenUpdateModal?: () => void;
@@ -33,6 +35,8 @@ export function NotificationsPage({
   onOpenReleases,
   onOpenIssues,
   onRunDoctor,
+  onGetAutostart,
+  onSetAutostart,
   onNotify,
   onCheckUpdate,
   onOpenUpdateModal,
@@ -64,6 +68,23 @@ export function NotificationsPage({
   );
   const [feedback, setFeedback] = useState<string | null>(null);
   const [prefError, setPrefError] = useState<string | null>(null);
+  const [autostartEnabled, setAutostartEnabled] = useState<boolean | null>(null);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+
+  useEffect(() => {
+    if (!onGetAutostart) return;
+    let cancelled = false;
+    void onGetAutostart()
+      .then((enabled) => {
+        if (!cancelled) setAutostartEnabled(Boolean(enabled));
+      })
+      .catch(() => {
+        if (!cancelled) setAutostartEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onGetAutostart]);
 
   useEffect(() => {
     setProbeIntervalInput(String(snapshot.settings.probeIntervalSeconds));
@@ -143,6 +164,20 @@ export function NotificationsPage({
     }
   }
 
+  async function handleToggleAutostart(nextEnabled: boolean) {
+    if (!onSetAutostart) return;
+    setPrefError(null);
+    setAutostartBusy(true);
+    try {
+      const actual = await onSetAutostart(nextEnabled);
+      setAutostartEnabled(Boolean(actual));
+    } catch (err) {
+      setPrefError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutostartBusy(false);
+    }
+  }
+
   const subtitleText =
     section === "alerts"
       ? locale === "zh"
@@ -150,8 +185,8 @@ export function NotificationsPage({
         : "Quotas are probed via local official CLI /usage; official resets push live over WebSocket (5m ±10s fallback poll) and trigger immediate verification."
       : section === "preferences"
         ? locale === "zh"
-          ? "调整界面主题与显示语言。"
-          : "Customize appearance theme and interface language."
+          ? "调整界面主题、显示语言与开机启动行为。"
+          : "Customize appearance theme, display language, and launch-at-login behavior."
         : locale === "zh"
           ? "版本信息、官方站点与安全零托管说明。"
           : "Version info, official site, and zero-custody architecture notes.";
@@ -255,7 +290,7 @@ export function NotificationsPage({
             </div>
           </div>
 
-          <div className="settings-pref-row settings-pref-row-last">
+          <div className={`settings-pref-row ${onSetAutostart ? "" : "settings-pref-row-last"}`}>
             <div>
               <div className="settings-pref-title">
                 {locale === "zh" ? "显示语言" : "Display Language"}
@@ -282,6 +317,45 @@ export function NotificationsPage({
               ))}
             </div>
           </div>
+
+          {onSetAutostart ? (
+            <div
+              className="settings-pref-row settings-pref-row-last"
+              role="group"
+              aria-label={locale === "zh" ? "开机自动启动" : "Launch at Login"}
+            >
+              <div>
+                <div className="settings-pref-title">
+                  {locale === "zh" ? "开机自动启动" : "Launch at Login"}
+                </div>
+                <div className="hint-text">
+                  {locale === "zh"
+                    ? "登录系统后自动在托盘/菜单栏静默运行"
+                    : "Start silently in the menu bar / system tray on login"}
+                </div>
+              </div>
+              <div className="btn-row">
+                {([true, false] as const).map((enabledVal) => (
+                  <button
+                    key={String(enabledVal)}
+                    type="button"
+                    disabled={autostartBusy || autostartEnabled === null}
+                    aria-pressed={autostartEnabled === enabledVal}
+                    className={`pill-btn ${autostartEnabled === enabledVal ? "active" : ""}`}
+                    onClick={() => void handleToggleAutostart(enabledVal)}
+                  >
+                    {enabledVal
+                      ? locale === "zh"
+                        ? "开启"
+                        : "On"
+                      : locale === "zh"
+                        ? "关闭"
+                        : "Off"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : (
         <form className="panel-card" noValidate onSubmit={(e) => void handleSave(e)}>

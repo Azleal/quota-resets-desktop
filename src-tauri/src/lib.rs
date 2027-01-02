@@ -41,6 +41,10 @@ use crate::pulse::next_pulse_interval_secs;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
@@ -67,6 +71,13 @@ pub fn run() {
 
             tray::setup_app_menu(app.handle(), &engine)?;
             tray::setup_tray(app.handle(), &engine)?;
+
+            // 开机自启时静默驻留托盘，避免登录后弹出主窗口打断用户
+            if std::env::args().any(|arg| arg == "--autostart") {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
 
             // 独立四条异步循环：实时推送 + 5m±10s 轮询兜底 + 调度/复探波次 + 本地 /usage 探测
             let stream_app = app.handle().clone();
@@ -166,6 +177,8 @@ pub fn run() {
             commands::set_accounts_paused,
             commands::open_audit_log_dir,
             commands::run_environment_doctor,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Quota Resets");

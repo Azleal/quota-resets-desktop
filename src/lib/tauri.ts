@@ -79,6 +79,8 @@ export interface DesktopApi {
   setAccountsPaused(accountIds: string[], paused: boolean): Promise<DashboardSnapshot>;
   openAuditLogDir(): Promise<void>;
   runEnvironmentDoctor?(): Promise<DoctorCheckItem[]>;
+  getAutostartEnabled?(): Promise<boolean>;
+  setAutostartEnabled?(enabled: boolean): Promise<boolean>;
   checkAppUpdate?: () => Promise<AvailableUpdateInfo | null>;
   relaunchApp?: () => Promise<void>;
 }
@@ -126,4 +128,6 @@ export const desktopApi: DesktopApi = {
     invoke<DashboardSnapshot>("set_accounts_paused", { accountIds, paused }),
   openAuditLogDir: () => invoke<void>("open_audit_log_dir"),
   runEnvironmentDoctor: () => invoke<DoctorCheckItem[]>("run_environment_doctor"),
+  getAutostartEnabled: () => invoke<boolean>("get_autostart_enabled"),
+  setAutostartEnabled: (enabled) => invoke<boolean>("set_autostart_enabled", { enabled }),
 };

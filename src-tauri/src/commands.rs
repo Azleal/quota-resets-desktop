@@ -522,3 +522,24 @@ pub async fn run_environment_doctor(
 ) -> Result<Vec<crate::doctor::DoctorCheckItem>, String> {
     Ok(crate::doctor::run_environment_doctor(&engine).await)
 }
+
+#[tauri::command]
+pub fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|e| format!("读取开机启动状态失败: {e}"))
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable().map_err(|e| format!("开启开机启动失败: {e}"))?;
+    } else {
+        mgr.disable().map_err(|e| format!("关闭开机启动失败: {e}"))?;
+    }
+    mgr.is_enabled()
+        .map_err(|e| format!("校验开机启动状态失败: {e}"))
+}

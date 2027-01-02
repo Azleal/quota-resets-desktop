@@ -454,6 +454,8 @@ export function makeMockApi(initialState = makeSnapshot()): DesktopApi {
       return Promise.resolve(state);
     }),
     openAuditLogDir: vi.fn(() => Promise.resolve()),
+    getAutostartEnabled: vi.fn(() => Promise.resolve(false)),
+    setAutostartEnabled: vi.fn((enabled: boolean) => Promise.resolve(enabled)),
     checkAppUpdate: vi.fn(() => Promise.resolve(null)),
     relaunchApp: vi.fn(() => Promise.resolve()),
   };
