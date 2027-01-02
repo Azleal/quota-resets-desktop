@@ -227,18 +227,8 @@ impl DbHandle {
             .map_err(|e| format!("read kv: {e}"))?;
         match raw {
             Some(text) => {
-                // 兼容读取旧版 settings JSON，只保留当前结构字段，平滑忽略已废弃字段
-                let merged = serde_json::from_str::<serde_json::Value>(&text)
-                    .map_err(|e| format!("parse settings: {e}"))?;
-                let mut base = serde_json::to_value(AppSettings::default()).unwrap();
-                if let (Some(base_obj), Some(in_obj)) = (base.as_object_mut(), merged.as_object()) {
-                    for (k, v) in in_obj {
-                        if base_obj.contains_key(k) {
-                            base_obj.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
-                serde_json::from_value::<AppSettings>(base).map_err(|e| format!("decode settings: {e}"))
+                serde_json::from_str::<AppSettings>(&text)
+                    .map_err(|e| format!("decode settings: {e}"))
             }
             None => Ok(AppSettings::default()),
         }

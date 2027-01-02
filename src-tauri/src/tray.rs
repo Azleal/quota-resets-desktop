@@ -301,7 +301,9 @@ fn handle_tray_menu_action(app: &AppHandle, engine: &DesktopEngine, id: &str) {
         "open_dashboard" => show_main_window(app),
         "tray_check_updates" => trigger_check_updates(app),
         "open_website" => {
-            let _ = app.opener().open_url("https://quota-resets.com", None::<&str>);
+            let _ = app
+                .opener()
+                .open_url(crate::constants::WEBSITE_BASE_URL, None::<&str>);
         }
         "mode_auto" => set_mode(app, engine, TriggerMode::Auto),
         "mode_scheduled" => set_mode(app, engine, TriggerMode::Scheduled),

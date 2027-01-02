@@ -10,7 +10,10 @@ fn derive_restored_trigger_mode(
     tpl: StrategyTemplate,
     linked_mode: Option<TriggerMode>,
 ) -> &'static str {
-    if provider_id == "grok" {
+    let supports_warmup = ProviderId::from_str_id(provider_id)
+        .map(|pid| crate::providers::get_adapter(pid).supports_auto_warmup())
+        .unwrap_or(false);
+    if !supports_warmup {
         return "manual";
     }
     let resolved = linked_mode.unwrap_or(match tpl {

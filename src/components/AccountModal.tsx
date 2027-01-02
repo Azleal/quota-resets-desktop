@@ -14,6 +14,7 @@ import type {
   StrategyTemplateRecord,
   TriggerMode,
 } from "../types";
+import { DEFAULT_PROVIDER_ID } from "../lib/constants";
 import { CustomSelect } from "./CustomSelect";
 import { ProviderIcon } from "./ProviderIcon";
 import { TimeSelectPair } from "./TimeSelectPair";
@@ -30,7 +31,7 @@ export interface AccountModalProps {
 
 export function AccountModal({
   initial,
-  defaultProviderId = "codex",
+  defaultProviderId = DEFAULT_PROVIDER_ID,
   templates,
   locale,
   onSave,

@@ -4,6 +4,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::constants::{
+    ALLOWED_EXTERNAL_URL_ERR, GITHUB_HOST, GITHUB_RELEASES_PATH, WEBSITE_HOST, WEBSITE_WWW_HOST,
+};
 use crate::db::AuditLogRecord;
 use crate::engine::DesktopEngine;
 use crate::models::{
@@ -30,13 +33,15 @@ pub struct ProbeActionResponse {
 
 fn is_allowed_external_url(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    if matches!(host.as_str(), "quota-resets.com" | "www.quota-resets.com") {
+    if host == WEBSITE_HOST || host == WEBSITE_WWW_HOST {
         return true;
     }
-    if host == "github.com" {
+    if host == GITHUB_HOST {
         let path = url.path();
-        return path == "/Azleal/quota-resets-desktop/releases"
-            || path.starts_with("/Azleal/quota-resets-desktop/releases/");
+        return path == GITHUB_RELEASES_PATH
+            || path
+                .strip_prefix(GITHUB_RELEASES_PATH)
+                .is_some_and(|rest| rest.starts_with('/'));
     }
     false
 }
@@ -399,9 +404,7 @@ pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
         || parsed.port().is_some()
         || !is_allowed_external_url(&parsed)
     {
-        return Err(
-            "Only https://quota-resets.com or official release URLs are permitted.".to_string(),
-        );
+        return Err(ALLOWED_EXTERNAL_URL_ERR.to_string());
     }
     app.opener()
         .open_url(parsed.as_str(), None::<&str>)

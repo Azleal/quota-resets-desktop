@@ -8,6 +8,13 @@ import type {
   StrategyTemplateRecord,
   TriggerMode,
 } from "../types";
+import {
+  ALLOWED_EXTERNAL_URL_ERR,
+  GITHUB_HOST,
+  GITHUB_RELEASES_PATH,
+  WEBSITE_HOST,
+  WEBSITE_WWW_HOST,
+} from "./constants";
 import type { AvailableUpdateInfo } from "./updater";
 
 export function isTauriRuntime(): boolean {
@@ -26,11 +33,11 @@ export function normalizeSafeOfficialUrl(raw: string): string | null {
       return null;
     }
     const host = parsed.hostname.toLowerCase();
-    const isWebsite = host === "quota-resets.com" || host === "www.quota-resets.com";
+    const isWebsite = host === WEBSITE_HOST || host === WEBSITE_WWW_HOST;
     const isOfficialRelease =
-      host === "github.com" &&
-      (parsed.pathname === "/Azleal/quota-resets-desktop/releases" ||
-        parsed.pathname.startsWith("/Azleal/quota-resets-desktop/releases/"));
+      host === GITHUB_HOST &&
+      (parsed.pathname === GITHUB_RELEASES_PATH ||
+        parsed.pathname.startsWith(`${GITHUB_RELEASES_PATH}/`));
     if (!isWebsite && !isOfficialRelease) {
       return null;
     }
@@ -94,9 +101,7 @@ export const desktopApi: DesktopApi = {
   openExternalUrl: (url) => {
     const safe = normalizeSafeOfficialUrl(url);
     if (!safe) {
-      return Promise.reject(
-        new Error("Only https://quota-resets.com or official release URLs are permitted."),
-      );
+      return Promise.reject(new Error(ALLOWED_EXTERNAL_URL_ERR));
     }
     if (!isTauriRuntime()) {
       window.open(safe, "_blank", "noopener,noreferrer");

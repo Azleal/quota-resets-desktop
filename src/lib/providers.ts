@@ -1,4 +1,5 @@
 import type { ProviderId } from "../types";
+import { WEBSITE_BASE_URL } from "./constants";
 
 export interface ProviderUiMeta {
   id: ProviderId;
@@ -24,7 +25,7 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     glowLight: "#7c3aed",
     isolationVarLabel: "Isolated HOME / Workspace",
     supportsAutoWarmup: true,
-    detailUrl: "https://quota-resets.com/providers/agy",
+    detailUrl: `${WEBSITE_BASE_URL}/providers/agy`,
   },
   {
     id: "codex",
@@ -36,7 +37,7 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     glowLight: "#10a37f",
     isolationVarLabel: "CODEX_HOME",
     supportsAutoWarmup: true,
-    detailUrl: "https://quota-resets.com/providers/codex",
+    detailUrl: `${WEBSITE_BASE_URL}/providers/codex`,
   },
   {
     id: "grok",
@@ -48,7 +49,7 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     glowLight: "#18181b",
     isolationVarLabel: "Official Reset Notice Only",
     supportsAutoWarmup: false,
-    detailUrl: "https://quota-resets.com/providers/grok",
+    detailUrl: `${WEBSITE_BASE_URL}/providers/grok`,
   },
   {
     id: "claude",
@@ -60,7 +61,7 @@ export const PROVIDER_META_LIST: readonly ProviderUiMeta[] = [
     glowLight: "#d97757",
     isolationVarLabel: "CLAUDE_CONFIG_DIR",
     supportsAutoWarmup: true,
-    detailUrl: "https://quota-resets.com/providers/claude",
+    detailUrl: `${WEBSITE_BASE_URL}/providers/claude`,
   },
 ];
 

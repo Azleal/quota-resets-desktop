@@ -1,6 +1,7 @@
+import { RELEASES_PAGE_URL } from "./constants";
 import { isTauriRuntime } from "./tauri";
 
-export const RELEASES_PAGE_URL = "https://github.com/Azleal/quota-resets-desktop/releases";
+export { RELEASES_PAGE_URL };
 
 export type UpdateStatus =
   | "idle"

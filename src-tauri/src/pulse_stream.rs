@@ -16,7 +16,7 @@ use crate::notify::dispatch_notification;
 use crate::pulse::{is_forbidden_ip, PULSE_RESET_FRESH_WINDOW_SECS};
 
 /// 匿名只读全局 Reset 实时推送通道（CF Durable Object WebSocket Hibernation）。
-pub const BUILTIN_PULSE_STREAM_URL: &str = "wss://quota-resets.com/api/v1/pulse/stream";
+pub use crate::constants::BUILTIN_PULSE_STREAM_URL;
 pub const STREAM_RECONNECT_BACKOFF_SECS: [u64; 5] = [5, 15, 45, 120, 300];
 pub const STREAM_PING_INTERVAL_SECS: u64 = 55;
 const STREAM_IDLE_TIMEOUT_SECS: u64 = 130;

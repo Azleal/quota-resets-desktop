@@ -2,15 +2,11 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AccountModal } from "./components/AccountModal";
 import { FloatingTooltip } from "./components/FloatingTooltip";
-
-const AuthTerminalModal = lazy(() =>
-  import("./components/AuthTerminalModal").then((mod) => ({ default: mod.AuthTerminalModal })),
-);
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { UpdateModal } from "./components/UpdateModal";
+import { DEFAULT_PROVIDER_ID, RELEASES_PAGE_URL, WEBSITE_BASE_URL } from "./lib/constants";
 import { MESSAGES, type Locale } from "./lib/i18n";
 import { desktopApi, isTauriRuntime, type DesktopApi } from "./lib/tauri";
-import { RELEASES_PAGE_URL } from "./lib/updater";
 import { useAppUpdater } from "./lib/useAppUpdater";
 import { AccountsPage } from "./pages/AccountsPage";
 import { LogsPage } from "./pages/LogsPage";
@@ -26,6 +22,10 @@ import type {
   StrategyTemplateRecord,
   TriggerMode,
 } from "./types";
+
+const AuthTerminalModal = lazy(() =>
+  import("./components/AuthTerminalModal").then((mod) => ({ default: mod.AuthTerminalModal })),
+);
 
 const EMPTY_BROWSER_SNAPSHOT: DashboardSnapshot = {
   settings: {
@@ -55,7 +55,7 @@ export function App({ api = desktopApi }: AppProps) {
   const [tab, setTab] = useState<NavTab>("overview");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountProfile | null>(null);
-  const [modalDefaultVendor, setModalDefaultVendor] = useState<ProviderId>("codex");
+  const [modalDefaultVendor, setModalDefaultVendor] = useState<ProviderId>(DEFAULT_PROVIDER_ID);
   const [showAddModal, setShowAddModal] = useState(false);
   const [authTarget, setAuthTarget] = useState<AccountView | null>(null);
   const [busyAccounts, setBusyAccounts] = useState<Record<string, "probing" | "triggering">>({});
@@ -395,7 +395,7 @@ export function App({ api = desktopApi }: AppProps) {
             }),
           )
         }
-        onOpenWebsite={() => void runGuardedAction(() => api.openExternalUrl("https://quota-resets.com"))}
+        onOpenWebsite={() => void runGuardedAction(() => api.openExternalUrl(WEBSITE_BASE_URL))}
       />
 
       <main className="main-pane">
@@ -527,7 +527,7 @@ export function App({ api = desktopApi }: AppProps) {
             onUpdateSettings={handleUpdateSettings}
             onTestWebhook={(url) => api.testWebhook(url)}
             onOpenWebsite={() =>
-              void runGuardedAction(() => api.openExternalUrl("https://quota-resets.com"))
+              void runGuardedAction(() => api.openExternalUrl(WEBSITE_BASE_URL))
             }
             onOpenReleases={() =>
               void runGuardedAction(() => api.openExternalUrl(RELEASES_PAGE_URL))

@@ -528,7 +528,7 @@ fn extract_reset_iso_hint(line: &str) -> Option<String> {
     for pair in tokens.windows(2) {
         if let (Some(month), Ok(day)) = (parse_month_name(&pair[0]), pair[1].parse::<u32>()) {
             let mut year = today.year();
-            let time = clock.unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+            let time = clock.unwrap_or(NaiveTime::MIN);
             if let Some(mut date) = NaiveDate::from_ymd_opt(year, month, day) {
                 if date < today || (date == today && now_local.time() >= time) {
                     year += 1;
@@ -542,7 +542,7 @@ fn extract_reset_iso_hint(line: &str) -> Option<String> {
 
     // 解析带星期写法（如 "Resets Thu 6pm"）
     if let Some(wd) = tokens.iter().find_map(|t| parse_weekday_name(t)) {
-        let time = clock.unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+        let time = clock.unwrap_or(NaiveTime::MIN);
         let today_num = today.weekday().num_days_from_monday() as i64;
         let target_num = wd.num_days_from_monday() as i64;
         let mut delta = (target_num - today_num + 7) % 7;

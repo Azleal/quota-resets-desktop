@@ -1,11 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+use crate::constants::WEBSITE_BASE_URL;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderId {
-    #[default]
     Claude,
     Codex,
+    #[default]
     Agy,
     Grok,
 }
@@ -31,7 +33,7 @@ impl ProviderId {
     }
 
     pub fn detail_url(self) -> String {
-        format!("https://quota-resets.com/providers/{}", self.as_str())
+        format!("{WEBSITE_BASE_URL}/providers/{}", self.as_str())
     }
 
     pub fn display_name(self) -> &'static str {
@@ -205,7 +207,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub global_mode: TriggerMode,
     pub probe_interval_seconds: u64,

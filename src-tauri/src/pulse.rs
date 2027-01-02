@@ -4,10 +4,11 @@ use chrono::{DateTime, Duration, Utc};
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use reqwest::StatusCode;
 
+use crate::constants::{APP_USER_AGENT, WEBSITE_HOST};
+pub use crate::constants::BUILTIN_PULSE_URL;
 use crate::models::{ProviderId, PulseProviderState, PulseResponsePayload};
 
 /// 内置低频官网脉冲同步地址：每 5 分钟同步一次并叠加 ±10s 随机偏移，配合 ETag / 304 边缘缓存实现低延迟感知。
-pub const BUILTIN_PULSE_URL: &str = "https://quota-resets.com/api/v1/pulse.json";
 pub const BUILTIN_PULSE_FALLBACK_INTERVAL_SECS: u64 = 300;
 pub const PULSE_JITTER_MAX_SECS: u64 = 10;
 pub const PULSE_RESET_FRESH_WINDOW_SECS: i64 = 24 * 3600;
@@ -221,7 +222,7 @@ pub fn sanitize_detail_url(raw: &str, provider_id: ProviderId) -> String {
             && parsed.username().is_empty()
             && parsed.password().is_none()
             && parsed.port().is_none()
-            && host == "quota-resets.com"
+            && host == WEBSITE_HOST
             && parsed.path().starts_with("/providers/")
         {
             return parsed.to_string();
@@ -249,7 +250,7 @@ pub async fn fetch_pulse_json_with_opts(
     let mut req = verified_client
         .get(&safe_url)
         .header("Accept", "application/json")
-        .header("User-Agent", "quota-resets-desktop/0.1");
+        .header("User-Agent", APP_USER_AGENT);
     if let Some(etag) = previous_etag.filter(|s| !s.trim().is_empty()) {
         req = req.header(IF_NONE_MATCH, etag);
     }
@@ -300,7 +301,7 @@ pub async fn fetch_rss_pulse(
     let mut req = verified_client
         .get(&safe_url)
         .header("Accept", "application/rss+xml, application/xml")
-        .header("User-Agent", "quota-resets-desktop/0.1");
+        .header("User-Agent", APP_USER_AGENT);
     if let Some(etag) = previous_etag.filter(|s| !s.trim().is_empty()) {
         req = req.header(IF_NONE_MATCH, etag);
     }

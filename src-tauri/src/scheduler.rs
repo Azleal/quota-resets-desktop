@@ -101,9 +101,7 @@ pub fn is_within_hhmm_range(now_time: NaiveTime, start_raw: &str, end_raw: &str)
     if start == end {
         return true;
     }
-    if start == NaiveTime::from_hms_opt(0, 0, 0).unwrap()
-        && end == NaiveTime::from_hms_opt(23, 59, 0).unwrap()
-    {
+    if start == NaiveTime::MIN && Some(end) == NaiveTime::from_hms_opt(23, 59, 0) {
         return true;
     }
     if start < end {

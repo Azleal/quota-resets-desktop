@@ -6,10 +6,11 @@ use std::time::Duration;
 use chrono::Utc;
 use serde::Serialize;
 
+use crate::constants::APP_USER_AGENT;
+pub use crate::constants::BUILTIN_TELEMETRY_URL;
 use crate::engine::DesktopEngine;
 use crate::pulse::build_verified_http_client;
 
-pub const BUILTIN_TELEMETRY_URL: &str = "https://quota-resets.com/api/v1/desktop/telemetry";
 pub const KV_TELEMETRY_INSTALL_ID: &str = "anonymous_install_id_v1";
 pub const KV_TELEMETRY_LAST_VERSION: &str = "telemetry_last_version_v1";
 pub const KV_TELEMETRY_LAST_ACTIVE_DATE: &str = "telemetry_last_active_date_v1";
@@ -124,7 +125,7 @@ pub async fn report_telemetry_with_opts(
         let resp = verified_client
             .post(&safe_url)
             .timeout(Duration::from_secs(8))
-            .header("User-Agent", "quota-resets-desktop/0.1")
+            .header("User-Agent", APP_USER_AGENT)
             .json(&payload)
             .send()
             .await
