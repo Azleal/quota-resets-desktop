@@ -1,6 +1,6 @@
 [package]
 name = "quota-resets-desktop"
-version = "1.0.2"
+version = "1.0.3"
 description = "Cross-platform Quota Resets companion for multi-account AI coding agents"
 authors = ["Quota Resets Contributors"]
 edition = "2021"
