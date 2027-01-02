@@ -1,79 +1,38 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { Suspense, lazy, useState } from "react";
 import { AccountModal } from "./components/AccountModal";
 import { FloatingTooltip } from "./components/FloatingTooltip";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { UpdateModal } from "./components/UpdateModal";
 import { DEFAULT_PROVIDER_ID, RELEASES_PAGE_URL, WEBSITE_BASE_URL } from "./lib/constants";
 import { MESSAGES, type Locale } from "./lib/i18n";
-import { desktopApi, isTauriRuntime, type DesktopApi } from "./lib/tauri";
+import { desktopApi, type DesktopApi } from "./lib/tauri";
 import { useAppUpdater } from "./lib/useAppUpdater";
+import { useDashboardController } from "./lib/useDashboardController";
 import { AccountsPage } from "./pages/AccountsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { TemplatesPage } from "./pages/TemplatesPage";
-import type {
-  AccountProfile,
-  AccountView,
-  AppSettings,
-  DashboardSnapshot,
-  ProviderId,
-  StrategyTemplateRecord,
-  TriggerMode,
-} from "./types";
+import type { AccountProfile, AccountView, ProviderId } from "./types";
 
 const AuthTerminalModal = lazy(() =>
   import("./components/AuthTerminalModal").then((mod) => ({ default: mod.AuthTerminalModal })),
 );
-
-const EMPTY_BROWSER_SNAPSHOT: DashboardSnapshot = {
-  settings: {
-    globalMode: "auto",
-    probeIntervalSeconds: 60,
-    osNotifications: true,
-    webhookUrl: "",
-    locale: "zh",
-    theme: "dark",
-    telemetryEnabled: true,
-  },
-  accounts: [],
-  templates: [],
-  pulses: [],
-  logs: [],
-  logFilePath: null,
-  lastPulseSyncAt: null,
-  lastPulseStatus: null,
-};
 
 export interface AppProps {
   api?: DesktopApi;
 }
 
 export function App({ api = desktopApi }: AppProps) {
-  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [tab, setTab] = useState<NavTab>("overview");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountProfile | null>(null);
   const [modalDefaultVendor, setModalDefaultVendor] = useState<ProviderId>(DEFAULT_PROVIDER_ID);
   const [showAddModal, setShowAddModal] = useState(false);
   const [authTarget, setAuthTarget] = useState<AccountView | null>(null);
-  const [busyAccounts, setBusyAccounts] = useState<Record<string, "probing" | "triggering">>({});
-  const [toast, setToast] = useState<string | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-  const snapshotEpochRef = useRef(0);
 
-  function showToast(msg: string) {
-    setToast(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 3600);
-  }
-
+  const ctrl = useDashboardController(api);
+  const { snapshot, busyAccounts, toast } = ctrl;
   const activeLocale = snapshot?.settings.locale ?? "en";
 
   const {
@@ -85,105 +44,7 @@ export function App({ api = desktopApi }: AppProps) {
     handleCheckUpdate,
     handleDownloadAndInstall,
     handleRelaunchUpdate,
-  } = useAppUpdater(api, activeLocale, showToast);
-
-  function commitSnapshot(next: DashboardSnapshot) {
-    snapshotEpochRef.current += 1;
-    setSnapshot(next);
-  }
-
-  function commitMutationSnapshot(expectedEpoch: number, next: DashboardSnapshot) {
-    if (snapshotEpochRef.current === expectedEpoch) {
-      snapshotEpochRef.current += 1;
-      setSnapshot(next);
-      return;
-    }
-    const pollEpoch = snapshotEpochRef.current;
-    void api
-      .getDashboard()
-      .then((latest) => {
-        if (snapshotEpochRef.current === pollEpoch) {
-          commitSnapshot(latest);
-        }
-      })
-      .catch(() => undefined);
-  }
-
-  useEffect(() => {
-    let active = true;
-    const initEpoch = snapshotEpochRef.current;
-    const load =
-      isTauriRuntime() || api !== desktopApi
-        ? api.getDashboard()
-        : Promise.resolve(EMPTY_BROWSER_SNAPSHOT);
-
-    load
-      .then((res) => {
-        if (active && snapshotEpochRef.current === initEpoch) {
-          commitSnapshot(res);
-        }
-      })
-      .catch((err) => {
-        if (active) setToast(err instanceof Error ? err.message : String(err));
-      });
-
-    let unlisten: (() => void) | undefined;
-    if (isTauriRuntime() && api === desktopApi) {
-      void listen("dashboard-updated", () => {
-        const pollEpoch = snapshotEpochRef.current;
-        void api
-          .getDashboard()
-          .then((res) => {
-            if (active && snapshotEpochRef.current === pollEpoch) {
-              commitSnapshot(res);
-            }
-          })
-          .catch(() => undefined);
-      })
-        .then((fn) => {
-          if (!active) {
-            fn();
-            return;
-          }
-          unlisten = fn;
-        })
-        .catch(() => undefined);
-    }
-
-    const timer = window.setInterval(() => {
-      if (isTauriRuntime() || api !== desktopApi) {
-        const pollEpoch = snapshotEpochRef.current;
-        void api
-          .getDashboard()
-          .then((res) => {
-            if (active && snapshotEpochRef.current === pollEpoch) {
-              commitSnapshot(res);
-            }
-          })
-          .catch(() => undefined);
-      }
-    }, 15_000);
-
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      unlisten?.();
-    };
-  }, [api]);
-
-  useEffect(() => {
-    if (!snapshot) return;
-    document.documentElement.dataset.theme = snapshot.settings.theme;
-    document.documentElement.lang = snapshot.settings.locale === "zh" ? "zh-CN" : "en";
-  }, [snapshot]);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-    };
-  }, []);
+  } = useAppUpdater(api, activeLocale, ctrl.showToast);
 
   if (!snapshot) {
     const initialLocale: Locale =
@@ -236,127 +97,6 @@ export function App({ api = desktopApi }: AppProps) {
 
   const locale = snapshot.settings.locale;
 
-  async function runGuardedAction(action: () => Promise<void>) {
-    try {
-      await action();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function handleUpdateSettings(next: AppSettings) {
-    const callEpoch = (snapshotEpochRef.current += 1);
-    commitMutationSnapshot(callEpoch, await api.updateSettings(next));
-  }
-
-  async function handleSetMode(mode: TriggerMode) {
-    await runGuardedAction(async () => {
-      const callEpoch = (snapshotEpochRef.current += 1);
-      commitMutationSnapshot(callEpoch, await api.setGlobalMode(mode));
-    });
-  }
-
-  async function handleSaveAccount(acc: AccountProfile) {
-    const callEpoch = (snapshotEpochRef.current += 1);
-    commitMutationSnapshot(callEpoch, await api.upsertAccount(acc));
-  }
-
-  async function handleDeleteAccount(id: string) {
-    await runGuardedAction(async () => {
-      const callEpoch = (snapshotEpochRef.current += 1);
-      commitMutationSnapshot(callEpoch, await api.deleteAccount(id));
-    });
-  }
-
-  async function handleSaveTemplate(tpl: StrategyTemplateRecord, syncAccounts: boolean) {
-    const callEpoch = (snapshotEpochRef.current += 1);
-    commitMutationSnapshot(callEpoch, await api.upsertStrategyTemplate(tpl, syncAccounts));
-  }
-
-  async function handleDeleteTemplate(id: string) {
-    const callEpoch = (snapshotEpochRef.current += 1);
-    commitMutationSnapshot(callEpoch, await api.deleteStrategyTemplate(id));
-  }
-
-  async function handleResetTemplate(id: string, syncAccounts: boolean) {
-    const callEpoch = (snapshotEpochRef.current += 1);
-    commitMutationSnapshot(
-      callEpoch,
-      await api.resetBuiltinStrategyTemplate(id, syncAccounts),
-    );
-    showToast(
-      locale === "zh"
-        ? "已恢复内置模板默认配置"
-        : "Built-in template restored to defaults",
-    );
-  }
-
-  async function handleSetAccountsPaused(ids: string[], paused: boolean) {
-    await runGuardedAction(async () => {
-      const callEpoch = (snapshotEpochRef.current += 1);
-      commitMutationSnapshot(callEpoch, await api.setAccountsPaused(ids, paused));
-      showToast(
-        locale === "zh"
-          ? paused
-            ? `已暂停 ${ids.length} 个账号运行`
-            : `已恢复 ${ids.length} 个账号运行`
-          : paused
-            ? `Paused ${ids.length} account(s)`
-            : `Resumed ${ids.length} account(s)`,
-      );
-    });
-  }
-
-  async function handleReorderAccounts(orderedIds: string[]) {
-    await runGuardedAction(async () => {
-      const callEpoch = (snapshotEpochRef.current += 1);
-      commitMutationSnapshot(callEpoch, await api.reorderAccounts(orderedIds));
-    });
-  }
-
-  async function handleTriggerNow(id: string) {
-    setBusyAccounts((prev) => ({ ...prev, [id]: "triggering" }));
-    const callEpoch = (snapshotEpochRef.current += 1);
-    try {
-      const res = await api.triggerAccountNow(id);
-      commitMutationSnapshot(callEpoch, res.dashboard);
-      showToast(res.summary);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-      try {
-        if (snapshotEpochRef.current === callEpoch) {
-          commitMutationSnapshot(callEpoch, await api.getDashboard());
-        }
-      } catch {
-        // ignore secondary fetch error after surfacing primary trigger failure
-      }
-    } finally {
-      setBusyAccounts((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
-  }
-
-  async function handleProbeUsage(id: string) {
-    setBusyAccounts((prev) => ({ ...prev, [id]: "probing" }));
-    const callEpoch = (snapshotEpochRef.current += 1);
-    try {
-      const res = await api.probeAccountUsage(id);
-      commitMutationSnapshot(callEpoch, res.dashboard);
-      showToast(res.summary);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAccounts((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
-  }
-
   return (
     <div
       className={sidebarCollapsed ? "desktop-shell collapsed" : "desktop-shell"}
@@ -380,22 +120,22 @@ export function App({ api = desktopApi }: AppProps) {
           setUpdateModalOpen(true);
         }}
         onToggleLocale={() =>
-          void runGuardedAction(() =>
-            handleUpdateSettings({
+          void ctrl.runGuardedAction(() =>
+            ctrl.handleUpdateSettings({
               ...snapshot.settings,
               locale: locale === "zh" ? "en" : "zh",
             }),
           )
         }
         onToggleTheme={() =>
-          void runGuardedAction(() =>
-            handleUpdateSettings({
+          void ctrl.runGuardedAction(() =>
+            ctrl.handleUpdateSettings({
               ...snapshot.settings,
               theme: snapshot.settings.theme === "dark" ? "light" : "dark",
             }),
           )
         }
-        onOpenWebsite={() => void runGuardedAction(() => api.openExternalUrl(WEBSITE_BASE_URL))}
+        onOpenWebsite={() => void ctrl.runGuardedAction(() => api.openExternalUrl(WEBSITE_BASE_URL))}
       />
 
       <main className="main-pane">
@@ -406,7 +146,7 @@ export function App({ api = desktopApi }: AppProps) {
               type="button"
               className="toast-close-btn"
               aria-label={locale === "zh" ? "关闭提示" : "Dismiss notification"}
-              onClick={() => setToast(null)}
+              onClick={ctrl.dismissToast}
             >
               ×
             </button>
@@ -446,21 +186,21 @@ export function App({ api = desktopApi }: AppProps) {
             snapshot={snapshot}
             locale={locale}
             busyAccounts={busyAccounts}
-            onSetGlobalMode={(m) => void handleSetMode(m)}
-            onTriggerNow={(id) => void handleTriggerNow(id)}
-            onProbeUsage={(id) => void handleProbeUsage(id)}
+            onSetGlobalMode={(m) => void ctrl.handleSetMode(m)}
+            onTriggerNow={(id) => void ctrl.handleTriggerNow(id)}
+            onProbeUsage={(id) => void ctrl.handleProbeUsage(id)}
             onStartAuth={(acc) => setAuthTarget(acc)}
             onEdit={(acc) => {
               setEditingAccount(acc);
               setShowAddModal(true);
             }}
             onRenameAlias={(acc, nextAlias) =>
-              void runGuardedAction(() => handleSaveAccount({ ...acc, alias: nextAlias }))
+              void ctrl.runGuardedAction(() => ctrl.handleSaveAccount({ ...acc, alias: nextAlias }))
             }
             onResetBreaker={(id) =>
-              void runGuardedAction(async () => {
-                const callEpoch = (snapshotEpochRef.current += 1);
-                commitMutationSnapshot(callEpoch, await api.resetCircuitBreaker(id));
+              void ctrl.runGuardedAction(async () => {
+                const callEpoch = ctrl.nextEpoch();
+                ctrl.commitMutationSnapshot(callEpoch, await api.resetCircuitBreaker(id));
               })
             }
             onAddAccount={(vendor) => {
@@ -468,8 +208,8 @@ export function App({ api = desktopApi }: AppProps) {
               setModalDefaultVendor(vendor);
               setShowAddModal(true);
             }}
-            onSetAccountsPaused={handleSetAccountsPaused}
-            onReorderAccounts={handleReorderAccounts}
+            onSetAccountsPaused={ctrl.handleSetAccountsPaused}
+            onReorderAccounts={ctrl.handleReorderAccounts}
           />
         ) : null}
 
@@ -487,7 +227,7 @@ export function App({ api = desktopApi }: AppProps) {
               setEditingAccount(acc);
               setShowAddModal(true);
             }}
-            onDeleteAccount={(id) => void handleDeleteAccount(id)}
+            onDeleteAccount={(id) => void ctrl.handleDeleteAccount(id)}
           />
         ) : null}
 
@@ -496,9 +236,9 @@ export function App({ api = desktopApi }: AppProps) {
             templates={snapshot.templates}
             accounts={snapshot.accounts}
             locale={locale}
-            onSaveTemplate={handleSaveTemplate}
-            onDeleteTemplate={handleDeleteTemplate}
-            onResetTemplate={handleResetTemplate}
+            onSaveTemplate={ctrl.handleSaveTemplate}
+            onDeleteTemplate={ctrl.handleDeleteTemplate}
+            onResetTemplate={ctrl.handleResetTemplate}
           />
         ) : null}
 
@@ -510,12 +250,12 @@ export function App({ api = desktopApi }: AppProps) {
             locale={locale}
             theme={snapshot.settings.theme}
             onClearLogs={(scope) =>
-              runGuardedAction(async () => {
-                const callEpoch = (snapshotEpochRef.current += 1);
-                commitMutationSnapshot(callEpoch, await api.clearAuditLogs(scope));
+              ctrl.runGuardedAction(async () => {
+                const callEpoch = ctrl.nextEpoch();
+                ctrl.commitMutationSnapshot(callEpoch, await api.clearAuditLogs(scope));
               })
             }
-            onOpenLogDir={() => void runGuardedAction(() => api.openAuditLogDir())}
+            onOpenLogDir={() => void ctrl.runGuardedAction(() => api.openAuditLogDir())}
           />
         ) : null}
 
@@ -524,13 +264,13 @@ export function App({ api = desktopApi }: AppProps) {
             snapshot={snapshot}
             locale={locale}
             updateState={updateState}
-            onUpdateSettings={handleUpdateSettings}
+            onUpdateSettings={ctrl.handleUpdateSettings}
             onTestWebhook={(url) => api.testWebhook(url)}
             onOpenWebsite={() =>
-              void runGuardedAction(() => api.openExternalUrl(WEBSITE_BASE_URL))
+              void ctrl.runGuardedAction(() => api.openExternalUrl(WEBSITE_BASE_URL))
             }
             onOpenReleases={() =>
-              void runGuardedAction(() => api.openExternalUrl(RELEASES_PAGE_URL))
+              void ctrl.runGuardedAction(() => api.openExternalUrl(RELEASES_PAGE_URL))
             }
             onCheckUpdate={() => void handleCheckUpdate()}
             onOpenUpdateModal={() => setUpdateModalOpen(true)}
@@ -548,7 +288,7 @@ export function App({ api = desktopApi }: AppProps) {
           onDownloadInstall={() => void handleDownloadAndInstall()}
           onRelaunch={() => void handleRelaunchUpdate()}
           onOpenReleases={() =>
-            void runGuardedAction(() => api.openExternalUrl(RELEASES_PAGE_URL))
+            void ctrl.runGuardedAction(() => api.openExternalUrl(RELEASES_PAGE_URL))
           }
           onClose={() => setUpdateModalOpen(false)}
         />
@@ -560,7 +300,7 @@ export function App({ api = desktopApi }: AppProps) {
           defaultProviderId={modalDefaultVendor}
           templates={snapshot.templates}
           locale={locale}
-          onSave={handleSaveAccount}
+          onSave={ctrl.handleSaveAccount}
           onManageTemplates={() => setTab("templates")}
           onClose={() => setShowAddModal(false)}
         />
@@ -573,8 +313,8 @@ export function App({ api = desktopApi }: AppProps) {
             locale={locale}
             api={api}
             onVerified={(dashboard, summary) => {
-              commitSnapshot(dashboard);
-              showToast(summary);
+              ctrl.commitSnapshot(dashboard);
+              ctrl.showToast(summary);
             }}
             onClose={() => setAuthTarget(null)}
           />
