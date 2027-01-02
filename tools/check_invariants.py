@@ -69,6 +69,7 @@ SENSITIVE_EXTENSIONS = {
 }
 
 ALPINE_IMAGE_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*([^\s]*alpine[^\s]*)", re.IGNORECASE)
+HARDCODED_UA_RE = re.compile(r'"quota-resets-desktop/\d+\.\d+(?:\.\d+)?"')
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
 
@@ -210,6 +211,26 @@ def check_markdown_dead_links(root_dir: str, rel_files: Optional[Iterable[str]] 
     return errors
 
 
+def check_hardcoded_user_agent(root_dir: str, rel_files: Iterable[str]) -> List[str]:
+    """禁止在 Rust 源码中硬编码版本号 User-Agent（须使用 constants::APP_USER_AGENT）。"""
+    errors: List[str] = []
+    for rel_path in rel_files:
+        norm = rel_path.replace("\\", "/")
+        if not norm.startswith("src-tauri/src/") or not norm.endswith(".rs"):
+            continue
+        full_path = os.path.join(root_dir, rel_path)
+        if not os.path.isfile(full_path):
+            continue
+        with open(full_path, "r", encoding="utf-8", errors="ignore") as fp:
+            for idx, line in enumerate(fp, start=1):
+                match = HARDCODED_UA_RE.search(line)
+                if match:
+                    errors.append(
+                        f"[硬编码UA版本] {rel_path}:{idx}: {match.group(0)} 应改为 constants::APP_USER_AGENT"
+                    )
+    return errors
+
+
 def check_python_syntax(root_dir: str, rel_files: Iterable[str]) -> List[str]:
     """对 Python 源码执行基础编译语法检查。"""
     errors: List[str] = []
@@ -238,6 +259,7 @@ def run_all_checks(root_dir: str, staged_only: bool = False) -> Tuple[List[str],
         errors.extend(check_sensitive_files(get_tracked_files(root_dir)))
     errors.extend(check_line_limits(root_dir, target_files))
     errors.extend(check_alpine_images(root_dir, target_files))
+    errors.extend(check_hardcoded_user_agent(root_dir, target_files))
     errors.extend(check_python_syntax(root_dir, target_files))
     errors.extend(check_markdown_dead_links(root_dir, all_repo_files))
     return errors, len(target_files)
@@ -272,6 +294,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return proc.returncode
 
     scope = "暂存区变更" if args.staged else "全仓"
+    for rel_path in (get_staged_files(root_dir) if args.staged else iter_repo_files(root_dir)):
+        if rel_path.lower().endswith(".css"):
+            full_path = os.path.join(root_dir, rel_path)
+            if os.path.isfile(full_path):
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as fp:
+                    css_lines = sum(1 for _ in fp)
+                if css_lines > 1000:
+                    print(
+                        f"⚠️  [CSS体积提示] {rel_path}: {css_lines} 行 > 建议上限 1000 行（非阻塞）",
+                        file=sys.stderr,
+                    )
     print(f"✅ [工程门禁通过] 已检查 {scope} {checked_count} 个文件，零违规。")
     return 0
 

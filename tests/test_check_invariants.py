@@ -4,6 +4,7 @@ import unittest
 
 from tools.check_invariants import (
     check_alpine_images,
+    check_hardcoded_user_agent,
     check_line_limits,
     check_markdown_dead_links,
     check_sensitive_files,
@@ -38,6 +39,21 @@ class DesktopInvariantsTests(unittest.TestCase):
             self.assertEqual(len(check_sensitive_files([".env", "secret.key"])), 2)
             self.assertEqual(len(check_alpine_images(tmp, ["Dockerfile"])), 1)
             self.assertEqual(len(check_markdown_dead_links(tmp, ["README.md"])), 1)
+
+    def test_hardcoded_user_agent_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_rs = os.path.join(tmp, "src-tauri", "src", "pulse.rs")
+            ok_rs = os.path.join(tmp, "src-tauri", "src", "constants.rs")
+            os.makedirs(os.path.dirname(bad_rs), exist_ok=True)
+            with open(bad_rs, "w", encoding="utf-8") as fp:
+                fp.write('let ua = "quota-resets-desktop/0.1";\n')
+            with open(ok_rs, "w", encoding="utf-8") as fp:
+                fp.write('pub const APP_USER_AGENT: &str = concat!("quota-resets-desktop/", env!("CARGO_PKG_VERSION"));\n')
+
+            rel_bad = os.path.join("src-tauri", "src", "pulse.rs")
+            rel_ok = os.path.join("src-tauri", "src", "constants.rs")
+            self.assertEqual(check_hardcoded_user_agent(tmp, [rel_ok]), [])
+            self.assertEqual(len(check_hardcoded_user_agent(tmp, [rel_bad])), 1)
 
 
 if __name__ == "__main__":
